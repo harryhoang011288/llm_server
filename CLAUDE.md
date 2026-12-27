@@ -73,11 +73,12 @@ a change there (names in `llmserver/` stand without the folder):
 |---|---|---|
 | Start and settings | `llm_server.py` (entry point), `cli.py`, `settings.py`, `state.py`, `paths.py`, `server.py`, `measure.py` | `test_settings.py`, `test_units.py`, `test_reading_steps.py` |
 | Addresses (each `api_*.py` has `register(app, deps)`) | `api.py` (puts the app together), `api_*.py`, `app_events.py`, `ollama.py`, `response_*.py` | `test_api_*.py`, `test_access.py`, `test_response*.py`, `test_chat.py` |
+| Desktop sharing | `server.py`, `api_admin.py`, `tailscale.py` | `test_lan.py`, `test_tailscale.py`, `test_ui.py` |
 | Accounts and limits | `accounts.py`, `roles.py`, `second_step.py`, `scopes.py`, `quota.py`, `audit.py`, `stats.py` | `test_auth.py`, `test_roles.py`, `test_role_managers.py`, `test_second_step.py`, `test_key_usage.py`, `test_quota.py` |
 | One reply and saved chats | `chat_service.py`, `generation.py`, `runs.py`, `turns.py`, `conversations.py`, `chat_*.py`, `tokens.py`, `verification.py`, `quality.py` | `test_chat*.py`, `test_generation*.py`, `test_context_size.py`, `test_app_runs.py`, `test_durability.py` |
 | The line for the model | `scheduler.py`, `admission.py`, `overflow.py`, `routing.py`, `workers.py`, `worker_job.py` | `test_load_policy.py`, `test_fair_line.py`, `test_shared_context.py`, `test_overflow.py`, `test_long_waits.py` |
 | Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py` |
-| SQL Server tables | `sql_server.py` (connection, login, rights), `sql_tool.py` (what the model is offered), `sql_lookup.py` (the answer), `api_database.py` | `test_sql_server.py`; `test_sql_server_real.py` needs LocalDB (Windows) |
+| SQL Server tables | `sql_server.py` (connection, login, rights), `sql_tool.py` (what the model is offered), `sql_lookup.py` (the answer), `api_database.py` | `test_sql_server.py`, `test_question.py`; `test_sql_server_real.py` needs LocalDB (Windows) |
 | Answer plans | `planning.py`, `plan_*.py` | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` |
 | Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `word_text.py`, `raw_files.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_reading_files.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
 | Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py`, `test_word_steps.py`, `test_long_files.py`, `test_translation.py`, `test_business_steps.py` |
@@ -97,7 +98,7 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
 - **Request path**: middleware `guard` → `Auth.allowed()` sets `request.state.user/client/via`
   (`local` = loopback without forwarding headers and not cross-site = admin; `key`; `session`) → admin-only check
   (`ADMIN_PATHS`, KB mutations; keys never pass) → endpoint → `enforce()` member limits →
-  `GenerationService` → scheduler (`max_queue` 64 → 503) → worker thread runs the
+  `GenerationService` → scheduler (`max_queue` 96 → 503) → worker thread runs the
   backend (or `stream_with_tools` when Web/Docs/Tools or app tools are on) → SSE; `rec()` logs usage per user.
 - Backends yield **str** pieces plus **dict** metadata (`usage`, `tokens_per_second`,
   `finish_reason`, `tool_calls`, `search`). Reasoning is normalized to `<think>…</think>`;

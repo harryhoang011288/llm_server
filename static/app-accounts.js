@@ -7,16 +7,18 @@ async function loadMe() {
 }
 
 function applyPermissions() {
-  const admin = isAdmin(), l = lim();
+  const admin = canAdminister(), l = lim();
   const hide = (el, h) => { if (el) el.hidden = h; };
   hide($("modelsBtn"), !admin);
-  for (const row of $("settings").querySelectorAll("[data-admin]"))
-    if (row.dataset.pane !== "phone" || !admin) hide(row, !admin);      // loadPhone() shows that one
+  for (const row of $("settings").querySelectorAll("[data-admin]")) hide(row, !admin);
   hide($("kbBtn"), !canManage("documents"));
   hide($("usersBtn"), !canManage("members"));
-  hide($("checkUpdate"), !admin || me?.via === "key");
+  hide($("checkUpdate"), !admin);
   hide($("releases"), !admin);
-  if (!admin && me) {
+  hide($("accountAdvanced"), !admin && !browserKey);
+  hide($("attachmentSettings"), !isAdmin() && !l.uploads);
+  if ($("settings").open && $("settings").querySelector("[aria-current][hidden]")) openPane("general", false);
+  if (!isAdmin() && me) {
     if (!l.docs) { docsOn = false; showDocs(); }
     hide($("docs"), !l.docs);
     hide($("attachBtn"), !l.uploads);
@@ -27,17 +29,22 @@ function applyPermissions() {
     box.querySelector(".who").textContent = name || "Account";
     box.querySelector(".avatar").textContent = name.slice(0, 1).toUpperCase();
   }
-  $("settings").querySelector(".me .role").textContent = !me ? "" : !admin ? me.user.role_name || "Member" : me.local ? "Admin on this PC" : "Admin";
+  $("settings").querySelector(".me .role").textContent = browserKey ? "Browser API key" :
+    !me ? "" : !admin ? me.user.role_name || "Member" : me.local ? "Admin on this PC" : "Admin";
 }
 $("accountBtn").onclick = () => openSettings("account");
 
 function renderAccount() {
   const box = $("account"); box.innerHTML = "";
+  if (!me && browserKey) {
+    box.textContent = "Couldn’t load this account. Check the server or clear the browser key under Advanced.";
+    $("accountAdvanced").open = true;
+  }
   if (!me) return;
   const u = me.user, l = lim(), t = me.usage_today || { messages: 0, tokens: 0 };
   const hero = document.createElement("div"); hero.className = "hero";
   hero.append(Object.assign(document.createElement("span"), { className: "avatar", textContent: u.username.slice(0, 1).toUpperCase() }),
-    Object.assign(document.createElement("strong"), { textContent: me.local && u.role === "admin" ? "On this PC you're the admin" : `Signed in as ${u.username}` }));
+    Object.assign(document.createElement("strong"), { textContent: me.local && canAdminister() ? "On this PC you're the admin" : `Signed in as ${u.username}` }));
   if (u.role !== "admin") {
     const use = document.createElement("div"); use.className = "use";
     use.textContent = "Today: " + [l.messages_per_day ? `${t.messages}/${l.messages_per_day} messages` : `${t.messages} messages`,
@@ -52,11 +59,75 @@ function renderAccount() {
   };
   if (me.via !== "key") rows.append(row("Change password", "nav", () => fromSettings(openPassword)));
   if (me.via !== "key" && u.has_password) rows.append(row("Second sign-in step", "nav", () => fromSettings(openStep), u.second_step ? "On" : "Off"));
-  if (me.via === "session") out.append(row("Sign out", "action danger", async () => {
-    await fetch("/logout", { method: "POST" }); location.href = "/login"; }));
+  if (me.via === "session") out.append(row("Sign out", "action danger", async b => {
+    b.disabled = true; b.textContent = "Signing out…";
+    try {
+      const reply = await fetch("/logout", { method: "POST" });
+      if (reply.ok) { location.replace("/login"); return; }
+    } catch {}    // A lost connection also leaves the session uncertain.
+    b.disabled = false; b.textContent = "Sign out";
+    say("Your session may still be active. Try again before leaving this device.", "Couldn’t sign out");
+  }));
   box.append(hero, rows, out);
 }
 
+// The saved key never goes into the editable field. Check a replacement before changing accounts.
+function browserKeyActions() {
+  const input = $("apiKey");
+  $("browserKeySave").disabled = input.disabled || !input.value.trim();
+  $("browserKeyClear").disabled = input.disabled || !!input.value.trim();
+}
+$("apiKey").placeholder = browserKey ? "Enter a replacement key" : "Optional";
+$("apiKey").oninput = browserKeyActions;
+$("browserKeyClear").hidden = !browserKey;
+$("settings").addEventListener("close", () => {
+  $("apiKey").value = "";
+  browserKeyActions();
+});
+async function changeBrowserKey(key) {
+  const input = $("apiKey");
+  if (input.disabled) return;
+  input.disabled = true;
+  browserKeyActions();
+  try {
+    let message = "Chat will reload using your sign-in or this PC’s local access.";
+    if (key) {
+      const result = await fetch("/api/me", { headers: { Authorization: "Bearer " + key } });
+      if (!result.ok) throw new Error("This key can’t access web chat. Check the key and its permissions.");
+      const account = await result.json();
+      if (account.via !== "key") throw new Error("The server didn’t recognize this key.");
+      message = `Chat will reload as ${account.user.username}. This browser will remember the key.`;
+    }
+    if (!$("settings").open || !await ask({ title: key ? "Save browser key?" : "Clear browser key?",
+      message, action: key ? "Save and reload" : "Clear and reload" })) return;
+    if (key) localStorage.setItem("llm_apiKey", key);
+    else localStorage.removeItem("llm_apiKey");
+    location.reload();
+  } catch (e) { say(e.message); }
+  finally { input.disabled = false; browserKeyActions(); }
+}
+$("browserKeyForm").onsubmit = e => {
+  e.preventDefault();
+  const key = $("apiKey").value.trim();
+  if (key) changeBrowserKey(key);
+};
+$("browserKeyClear").onclick = () => changeBrowserKey("");
+
+function accountForm(form, save) {
+  const error = form.querySelector(".err"), go = form.querySelector("[type=submit]"), label = go.textContent;
+  form.oninput = () => { error.textContent = ""; };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (go.disabled) return;
+    error.textContent = "";
+    const data = Object.fromEntries(new FormData(form));
+    go.disabled = true; go.textContent = "Saving…";
+    for (const input of form.querySelectorAll("input")) input.readOnly = true;
+    try { await save(data); } catch (x) { error.textContent = x.message; }
+    for (const input of form.querySelectorAll("input")) input.readOnly = false;
+    go.disabled = false; go.textContent = label;
+  };
+}
 function openPassword() {
   $("passwordForm").reset();
   $("passwordError").textContent = "";
@@ -65,27 +136,44 @@ function openPassword() {
   $("passwordForm").elements.current.required = ask;
   openSheet("passwordPanel");
 }
-$("passwordForm").onsubmit = async e => {
-  e.preventDefault();
-  const form = $("passwordForm"), error = $("passwordError"), go = form.querySelector("[type=submit]");
-  const { current: old, new: pw, again } = Object.fromEntries(new FormData(form));
-  error.textContent = pw === again ? "" : "The new passwords don't match.";
-  if (error.textContent) return;
-  go.disabled = true;
-  try {
-    await api("/api/me/password", { method: "POST", body: JSON.stringify({ current: old, new: pw }) });
-    closeSheet("passwordPanel");
-    say("Your other devices must sign in again.", "Password changed");
-  } catch (x) { error.textContent = x.message; }
-  go.disabled = false;
-};
+accountForm($("passwordForm"), async ({ current, new: pw, again }) => {
+  if (pw !== again) {
+    $("passwordError").textContent = "The new passwords don't match.";
+    const field = $("passwordForm").elements.again;
+    field.focus(); field.select();
+    return;
+  }
+  await api("/api/me/password", { method: "POST", body: JSON.stringify({ current, new: pw }) });
+  closeSheet("passwordPanel");
+  say("Your other devices must sign in again.", "Password changed");
+});
 $("passwordPanel").addEventListener("close", () => $("passwordForm").reset());
 
 // ---- the second sign-in step: a code from an authenticator app
 function openStep() {
-  $("stepBody").innerHTML = ""; openSheet("stepPanel");
+  $("stepBody").replaceChildren(); openSheet("stepPanel");
   if (me.user.second_step) stepOff(); else stepOn();
 }
+$("stepPanel").addEventListener("close", () => {
+  if (!$("stepPanel").open) $("stepBody").replaceChildren();    // discard the setup key, inputs and one-time codes
+});
+// Back, Escape, swiping down and tapping outside all go through one of these two buttons.
+$("stepPanel").addEventListener("click", async e => {
+  const leave = e.target.closest(".back, .close");
+  if (!leave) return;
+  const box = $("stepBody"), codes = box.querySelector(".codes");
+  const saving = box.querySelector("form:has([name=code]) button:disabled");
+  if (!codes && !saving) return;
+  e.stopPropagation();
+  const close = await ask({ title: codes ? "Close recovery codes?" : "Leave setup?",
+    message: codes ? "Save these codes first. You won’t be able to see them again."
+                   : "Setup is still in progress. If you leave now, you may miss your recovery codes.",
+    action: "Close", cancel: "Go back", danger: true });
+  if (close && (codes || saving).isConnected) {   // codes that arrived during the question still need to be seen
+    box.replaceChildren();
+    leave.click();
+  }
+}, true);
 function stepForm(html, send) {
   const box = $("stepBody"); box.innerHTML = "";
   const f = document.createElement("form"); f.className = "stepform"; f.innerHTML = html;
@@ -93,21 +181,21 @@ function stepForm(html, send) {
   if (me.local) pw.closest("label").remove(); else pw.required = true;    // this PC needs no password
   const err = Object.assign(document.createElement("div"), { className: "err" });
   err.setAttribute("role", "alert"); f.querySelector("[type=submit]").before(err);
-  f.onsubmit = async e => {
-    e.preventDefault(); err.textContent = "";
-    const go = f.querySelector("[type=submit]"); go.disabled = true;
-    try { await send(Object.fromEntries(new FormData(f))); } catch (x) { err.textContent = x.message; }
-    go.disabled = false;
-  };
-  box.appendChild(f); f.querySelector("input")?.focus();
+  accountForm(f, send);
+  box.appendChild(f);
+  if (!narrow.matches) f.querySelector("input")?.focus({ preventScroll: true });
   return f;
 }
 async function stepOn() {
+  const status = Object.assign(document.createElement("section"), { className: "cells" });
+  $("stepBody").replaceChildren(status);
+  listStatus(status, "Loading setup…");
   let offer;
-  try { offer = await api("/api/me/second-step/new", { method: "POST" }); } catch (e) { $("stepBody").textContent = e.message; return; }
+  try { offer = await api("/api/me/second-step/new", { method: "POST" }); }
+  catch (e) { listStatus(status, e.message, stepOn); return; }
+  if (!status.isConnected || !$("stepPanel").open) return;   // closed or reopened while loading
   const f = stepForm(`
-    <p class="note">After your password, signing in then also asks for a code from your phone. Someone who learns
-      your password still can't get in.</p>
+    <p class="note">When you sign in, you’ll need your password and a code from your phone.</p>
     <h3>1. Scan this with an authenticator app</h3>
     <div class="cells link"><div class="qr"></div>
       <p class="note">Google Authenticator or Microsoft Authenticator, for example. Can't scan it? Type this key into the app: <code class="key"></code></p></div>
@@ -116,7 +204,8 @@ async function stepOn() {
     <label><h3>3. Your password</h3><section class="cells"><input name="current" type="password" autocomplete="current-password" placeholder="Password"></section></label>
     <button type="submit" class="primary wide">Turn on</button>`, async body => {
     const done = await api("/api/me/second-step", { method: "POST", body: JSON.stringify({ ...body, secret: offer.secret }) });
-    me.user.second_step = true; renderAccount(); recoveryCodes(done.recovery);
+    me.user.second_step = true; renderAccount();
+    if (f.isConnected && $("stepPanel").open) recoveryCodes(done.recovery);
   });
   f.querySelector(".key").textContent = offer.secret.replace(/(.{4})(?=.)/g, "$1 ");
   if (window.qrcode) {
@@ -127,22 +216,24 @@ async function stepOn() {
 function recoveryCodes(codes) {
   const box = $("stepBody");
   box.innerHTML = `<div class="hero"><strong>It's on</strong><div class="use">Your other devices must sign in again.</div></div>
-    <h3>Recovery codes</h3><pre class="cells codes"></pre>
-    <p class="note">Save these recovery codes somewhere other than your phone. Each works once in place of a code, if you lose the phone.
-      They aren't shown again.</p>`;
+    <h3 tabindex="-1">Recovery codes</h3><pre class="codebox codes"></pre>
+    <p class="note">Save these codes somewhere safe, away from your phone. Each works once if you lose your phone. They won’t be shown again.</p>`;
   box.querySelector("pre").textContent = codes.join("\n");
   const row = Object.assign(document.createElement("div"), { className: "row-actions" });
   const saved = btn("I saved them", () => closeSheet("stepPanel")); saved.className = "primary";
   row.append(btn("Copy", el => copyText(codes.join("\n"), el)), saved);
   box.appendChild(row);
+  box.scrollTop = 0;
+  box.querySelector("h3").focus({ preventScroll: true });
 }
 function stepOff() {
-  stepForm(`
+  const f = stepForm(`
     <p class="note">It's on: signing in asks for a code from your authenticator app.</p>
     <label><h3>Your password, to turn it off</h3><section class="cells"><input name="current" type="password" autocomplete="current-password" placeholder="Password"></section></label>
     <button type="submit" class="wide danger">Turn off</button>`, async body => {
     await api("/api/me/second-step", { method: "DELETE", body: JSON.stringify(body) });
-    me.user.second_step = false; renderAccount(); closeSheet("stepPanel");
+    me.user.second_step = false; renderAccount();
+    if (f.isConnected) closeSheet("stepPanel");
   });
 }
 

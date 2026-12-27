@@ -21,6 +21,7 @@ const taskProgress = (() => {
     return icon;
   }
   const history = new WeakMap();
+  const expandedSteps = new WeakSet();
   const running = row => row.state === "active" || row.state === "retrying";
   const available = row => running(row) || row.state === "pending";
   const local = tool => ["answer", "prepare", "verify"].includes(tool);
@@ -31,10 +32,34 @@ const taskProgress = (() => {
     const tools = preview.available.filter(t => !local(t));
     $("planTitle").textContent = preview.mode === "deep" ? "Review deep plan" : "Review plan";
     rows.replaceChildren();
+    function showCount() {
+      const notice = $("planCount"), approve = $("approvePlan");
+      const counts = new Set();
+      if (preview.bullets) {
+        for (const input of rows.querySelectorAll('[data-tool="answer"] input,[data-tool="verify"] input')) {
+          const text = input.value.replace(/```[\s\S]*?```/g, "");
+          const hits = [...text.matchAll(/\b([1-9]\d?)\s+(?:bullet(?:s| points?)?|gạch đầu dòng)\b/gi)];
+          if (hits.length !== 1) continue;
+          const [hit] = hits;
+          if (/(?:\d\s*(?:[-–]|to|đến)|\b(?:at least|at most|up to|no more than|about|tối đa|ít nhất|khoảng))\s*$/i.test(text.slice(0, hit.index))
+              || /^\s+(?:per|each|for each|mỗi|cho mỗi)\b/i.test(text.slice(hit.index + hit[0].length))) continue;
+          if (+hit[1] !== preview.bullets) counts.add(+hit[1]);
+        }
+      }
+      notice.hidden = !counts.size;
+      approve.disabled = counts.size > 1;
+      const [count] = counts;
+      notice.textContent = approve.disabled ? "Use one bullet count for the answer and its check."
+        : counts.size ? "Your request asked for " + preview.bullets + " bullets. Approval changes both writing and review to " + count + "." : "";
+      approve.textContent = counts.size === 1 ? "Approve " + count + (count === 1 ? " bullet" : " bullets") + " and run" : "Approve and run";
+    }
+    rows.oninput = showCount;
     const refresh = () => {
       add.disabled = !tools.length || rows.children.length >= 8;
       for (const [i, row] of Array.from(rows.children).entries()) {
         row.querySelector("input").setAttribute("aria-label", "Step " + (i + 1));
+        row.querySelector("select")?.setAttribute("aria-label", "Allowed tool for step " + (i + 1));
+        row.querySelector("button")?.setAttribute("aria-label", "Remove tool from step " + (i + 1));
       }
     };
     function insert(label, tool, before = null) {
@@ -45,6 +70,12 @@ const taskProgress = (() => {
       title.placeholder = "Describe this step";
       title.maxLength = 120;
       title.required = true;
+      // Enter in a label must not implicitly approve the plan and start tool calls.
+      title.onkeydown = e => {
+        if (e.key !== "Enter" || e.isComposing) return;
+        e.preventDefault();
+        if (title.reportValidity()) (row.nextElementSibling?.querySelector("input") || $("approvePlan")).focus();
+      };
       title.oninput = () => title.setCustomValidity(!title.value.trim() || title.value.includes("<")
         ? "Enter a plain text label." : "");
       if (local(tool)) {
@@ -53,15 +84,18 @@ const taskProgress = (() => {
         row.append(type, title);
       } else {
         const select = document.createElement("select");
-        select.setAttribute("aria-label", "Allowed tool");
         for (const name of tools) select.add(new Option(human(name), name));
         select.value = tool;
         select.onchange = () => { row.dataset.tool = select.value; };
         const remove = document.createElement("button");
         remove.type = "button";
         remove.textContent = "×";
-        remove.setAttribute("aria-label", "Remove tool");
-        remove.onclick = () => { row.remove(); refresh(); };
+        remove.onclick = () => {
+          const next = row.nextElementSibling || row.previousElementSibling;
+          row.remove();
+          refresh();
+          (next?.querySelector("input") || add).focus();
+        };
         row.append(select, title, remove);
       }
       rows.insertBefore(row, before);
@@ -69,6 +103,7 @@ const taskProgress = (() => {
       return title;
     }
     preview.plan.forEach((text, i) => insert(text, preview.plan_tools[i]));
+    showCount();
     add.onclick = () => insert("", tools[0], rows.querySelector('[data-tool="answer"]')).focus();
     return new Promise(resolve => {
       dialog.returnValue = "";
@@ -131,9 +166,8 @@ const taskProgress = (() => {
     if (!rows) return;
     prepared(rows);
     const name = toolName(event);
-    let step = (event.reused && rows.find(row => row.id === event.step_id))
+    let step = (event.step_id && rows.findLast(row => row.id === event.step_id))
       || rows.find(row => available(row) && row.tool === name && row.result === index)
-      || rows.find(row => available(row) && row.result == null && event.step_id && row.id === event.step_id)
       || rows.find(row => available(row) && row.result == null && row.tool === name);
     if (!step) {
       step = rows.find(row => available(row) && !row.tool);
@@ -153,7 +187,7 @@ const taskProgress = (() => {
     if (event.status !== "searching") {
       const empty = ["docs", "web"].includes(event.kind) && !event.results?.length;
       step.state = event.status !== "done" ? "failed" :
-        empty || event.outcome === "insufficient" ? "insufficient" : "done";
+        event.outcome === "partial" ? "partial" : empty || event.outcome === "insufficient" ? "insufficient" : "done";
       if (event.also_completed && step.state === "done") {
         const sibling = rows.find(row => row.id === event.also_completed);
         if (sibling) {
@@ -186,7 +220,7 @@ const taskProgress = (() => {
     for (const action of report.steps || []) {
       // A retry can share an ID with an earlier failed attempt.
       const row = rows.findLast(r => r.id === action.id);
-      if (row && ["done", "skipped", "insufficient", "failed", "waiting"].includes(action.state)) {
+      if (row && ["done", "skipped", "insufficient", "partial", "failed", "waiting"].includes(action.state)) {
         row.state = action.state;
       }
     }
@@ -243,7 +277,7 @@ const taskProgress = (() => {
     if (!m.progress) return;
     const success = m.finish === "stop" && !!m.answer?.trim();
     if (success && !m.assessment) answering(m);
-    const gap = m.progress.some(row => row.state === "insufficient" || row.state === "failed");
+    const gap = m.progress.some(row => row.state === "insufficient" || row.state === "partial" || row.state === "failed");
     for (const row of m.progress) {
       if (!available(row)) continue;
       if (success && row.tool === "answer") row.state = m.assessment?.state || (gap ? "insufficient" : "done");
@@ -255,7 +289,7 @@ const taskProgress = (() => {
     }
   }
 
-  function details(m, row) {
+  function details(m, row, label) {
     const event = m.searches?.[row.result];
     const box = document.createElement("details"), title = document.createElement("summary");
     const lines = [];
@@ -276,6 +310,7 @@ const taskProgress = (() => {
       if (event.query) lines.push(event.query);
       if (event.error) lines.push(event.error);
       if (event.summary) lines.push(event.summary);
+      if (event.coverage?.next_part) lines.push("Next unread part " + event.coverage.next_part + " of " + event.coverage.total + ".");
       if (row.state === "insufficient") lines.push("No usable result returned.");
       for (const source of event.results || []) {
         if (!/^(https?:\/\/|\/api\/kb\/file\/)/i.test(source.url)) continue;
@@ -298,7 +333,7 @@ const taskProgress = (() => {
       if (!lines.length) lines.push("Tool finished.");
     } else if (row.tool === "verify" && m.assessment) {
       if (m.assessment.escalated) lines.push("Auto switched to Deep to check this answer.");
-      lines.push("Review using " + m.assessment.kind + ".");
+      if (m.assessment.kind) lines.push("Review using " + m.assessment.kind + ".");
       if (m.assessment.corrected) lines.push("Corrected and checked again.");
       const assessment = m.assessment;
       if (assessment.confidence) {
@@ -320,14 +355,14 @@ const taskProgress = (() => {
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
     const controls = [];
-    if (m.planId && row.id && m === current?.messages.at(-1) && (m._pause || !controller)
+    if (m.planId && row.id && !messageEdit && m === current?.messages.at(-1) && (m._pause || !controller)
         && m.progress.findLast(r => r.id === row.id) === row) {
       const add = (text, action) => controls.push(btn(text, () => changePlan(m, action, row)));
       if (running(row) && m._pause) add("Pause here", "pause");
       if (!local(row.tool) && available(row)) add("Cancel step", "cancel");
     }
     if (!lines.length && !controls.length) return null;
-    title.textContent = row.label;
+    title.append(label);
     box.append(title);
     for (const line of lines) {
       const p = document.createElement("div");
@@ -352,7 +387,53 @@ const taskProgress = (() => {
     return row.state || "pending";
   }
 
+  // A step can move when the server revises the plan. Follow its identity, not its list position.
+  function rememberFocus(root) {
+    const active = document.activeElement;
+    const panel = active?.closest(".taskPlan");
+    const step = panel && active.closest("details")?._step;
+    if (!step || !root.contains(active)) return;
+    return () => {
+      const panels = Array.from(document.querySelectorAll(".taskPlan"));
+      const updated = panels.find(p => p._step === panel._step);
+      if (!updated) return;
+      const group = Array.from(updated.querySelectorAll("details")).find(d => d._step === step) || updated;
+      const target = Array.from(group.querySelectorAll("a, button")).find(el =>
+        (el.href && el.href === active.href) || (el.tagName === "BUTTON" && el.textContent === active.textContent));
+      (target || group.firstElementChild).focus({preventScroll:true});
+    };
+  }
+
+  const stepStatus = {partial:"Partly read", failed:"Failed", insufficient:"Insufficient evidence", paused:"Paused", skipped:"Skipped",
+    stopped:"Stopped", waiting:"Waiting for input"};
+
+  // Background turns store public steps. Older turns have only the last plan
+  // and the initial step states. Use the live event handlers for both shapes.
+  function restore(m) {
+    if (m.progress) return;
+    const plans = m.plans?.length ? m.plans : Array.isArray(m.plan) && m.plan.length ? [m.plan] : [];
+    if (!plans.length) {
+      if (m.status === "waiting_input" || m.stage === "waiting") stage(m, "waiting");
+      else if (m.limit) stage(m, "budget");
+      return;
+    }
+    if (!m.steps?.length && !m.plan && !m.assessment?.steps) return;
+    const steps = m.assessment?.steps || m.steps;
+    revise(m, plans.at(-1), m.plan_tools, steps);
+    m.plans = plans;
+    for (const [i, event] of (m.searches || []).entries()) toolEvent(m, event, i);
+    if (m.assessment) stage(m, "", m.assessment);
+    else if (m.status === "waiting_input") stage(m, "waiting");
+    else if (m.finish === "stop" && m.verification?.length) {
+      // A legacy warning is evidence that the review ran. Never infer success
+      // from a step still pending in the original plan.
+      stage(m, "", {state:m.status === "completed" ? "done" : "insufficient", notes:m.verification});
+    } else if (m.stage && m.stage !== "specialist") stage(m, m.stage);
+    if (m.finish) finish(m);
+  }
+
   function update(panel, m, streaming) {
+    if (!streaming) restore(m);
     if (!m.plans?.length) return;
     // A chat saved midstream may be opened after a server or browser restart.
     if (m.planId && !m.finish && !m._pause && !streaming) {
@@ -373,24 +454,31 @@ const taskProgress = (() => {
       if ($("replyStatus").textContent !== text) replyStatus(text);
     }
     if (panel.dataset.version === key) return;
+    const refocus = rememberFocus(panel);
     const first = panel.hidden;
     panel.hidden = false;
-    // Collapse once on completion. A manual review survives subsequent redraws.
+    // Collapse once on completion unless someone is reviewing a step or an earlier plan.
     const done = states.filter(state => state === "done").length;
     const complete = rows.length > 0 && done === rows.length;
     const previous = history.get(m);
     if (first || previous?.complete !== complete) {
-      const expanded = !complete && (streaming || (m === current?.messages.at(-1) && !!m.progress));
+      const expanded = complete ? previous?.open && [...rows, ...m.plans].some(row => expandedSteps.has(row))
+        : streaming || (m === current?.messages.at(-1) && !!m.progress);
       panel.open = previous?.complete === complete ? previous.open : expanded;
       history.set(m, {complete, open: panel.open});
     }
     // Native toggle events can arrive after a chat redraw has detached this panel.
     // Observe the open attribute before the next paint, keeping the current completion state.
     if (first) {
-      new MutationObserver(() => {
-        const saved = history.get(m);
-        if (panel.isConnected && saved) saved.open = panel.open;
-      }).observe(panel, {attributes: true, attributeFilter: ["open"]});
+      panel._step = m;
+      new MutationObserver(changes => {
+        for (const {target} of changes) {
+          if (!target.isConnected) continue;
+          if (target === panel) history.get(m).open = panel.open;
+          else if (target.open) expandedSteps.add(target._step);
+          else expandedSteps.delete(target._step);
+        }
+      }).observe(panel, {attributes: true, attributeFilter: ["open"], subtree: true});
     }
     panel.dataset.version = key;
     const title = document.createElement("summary");
@@ -400,7 +488,9 @@ const taskProgress = (() => {
     const notice = m.limit ? " · " + (m.limit === "time" ? "Time limit" : "Token limit") :
       m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
     title.textContent = prefix + " · " + count + notice;
-    if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
+    if (!streaming && (m.assessment?.state === "waiting" || m.stage === "waiting")) {
+      title.textContent += " · Waiting for input";
+    } else if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
       title.textContent += " · " + ({matched:"Evidence matched", limited:"Limited evidence",
         mixed:"Conflicting sources"}[m.assessment.confidence] || "");
     } else if (!streaming && m.assessment?.state === "insufficient") {
@@ -419,12 +509,17 @@ const taskProgress = (() => {
       const badge = indicator(states[index]);
       const label = document.createElement("span");
       label.textContent = row.label;
-      const box = details(m, row);
-      if (box) box.open = !!panel.querySelector(":scope > ol > li:nth-child(" + (index + 1) + ") details[open]");
+      const status = stepStatus[states[index]];
+      if (status) label.append(Object.assign(document.createElement("span"), {className:"stepStatus", textContent:status}));
+      const box = details(m, row, label);
+      if (box) {
+        box._step = row;
+        box.open = expandedSteps.has(row);
+      }
       item.append(badge, box || label);
       item.dataset.state = states[index];
-      const status = states[index] === "done" ? "Done" : running(row) ? "In progress" : "Not done";
-      item.setAttribute("aria-label", row.label + ", " + status);
+      const description = status || (states[index] === "done" ? "Done" : running(row) ? "In progress" : "Not done");
+      item.setAttribute("aria-label", row.label + ", " + description);
       list.appendChild(item);
     }
     if (m.planId && m._pause && m === current?.messages.at(-1)) {
@@ -451,6 +546,8 @@ const taskProgress = (() => {
     // Keep an expanded revision open while later steps stream in.
     for (let i = panel.children.length - 2; i < version; i++) {
       const earlier = document.createElement("details");
+      earlier._step = m.plans[i];
+      earlier.open = expandedSteps.has(earlier._step);
       const heading = document.createElement("summary");
       heading.textContent = i ? "Revision " + i : "Original plan";
       const old = document.createElement("ol");
@@ -462,7 +559,8 @@ const taskProgress = (() => {
       earlier.append(heading, old);
       panel.appendChild(earlier);
     }
+    refocus?.();
   }
-  return {revise, toolEvent, answering, finish, update, review, stage, specialize};
+  return {revise, toolEvent, answering, finish, update, review, stage, specialize, rememberFocus};
 })();
 

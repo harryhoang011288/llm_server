@@ -1,10 +1,12 @@
 """Per-request action dependencies. The backend still chooses all tool arguments."""
 
 from dataclasses import dataclass
+import re
 from time import perf_counter
 
 from .chat_tools import LOOKUPS, about
 from .planning import plan_frame
+from .tool_contract import ToolProtocolError
 
 # The steps of a plan that no tool does: their place in it, and what is expected of them.
 LOCAL = {"prepare": (0, "Identify the inputs and requested outputs."),
@@ -24,6 +26,23 @@ def criterion(name):
     return LOCAL[name][1] if name in LOCAL else about(name).goal
 
 
+_FILLER = set("find search look up check the for and web lookup online retry again please fetch get "
+              "tìm kiếm tra cứu và về trên thông tin lại".split())
+
+
+def subject(text):
+    """A conservative key for retries. Preserve names, periods and numbers."""
+    words = set(re.findall(r"\b\w+\b", text.casefold())) - _FILLER
+    return " ".join(sorted(words)) or text.strip().casefold()
+
+
+def covers(goal, key):
+    """A more specific refresh must still name every original subject term."""
+    words = set(key.split())
+    return bool(goal) and all(w in words or (len(w) > 4 and w.endswith("s") and w[:-1] in words)
+                              for w in goal.split())
+
+
 @dataclass
 class Step:
     id: str
@@ -31,6 +50,8 @@ class Step:
     label: str
     state: str = "pending"
     attempts: int = 0
+    subject: str = ""
+    coverage: dict | None = None
 
 
 class ExecutionPlan:
@@ -52,8 +73,9 @@ class ExecutionPlan:
         pool = list(self.steps)
         updated = []
         for tool, label in zip(frame["plan_tools"], frame["plan"]):
-            # A changed query can satisfy a failed action. Preserve successful work.
-            step = next((s for s in pool if s.tool == tool and s.state != "done"), None)
+            # A revised search may be a different obligation, even with the same tool.
+            step = next((s for s in pool if s.tool == tool and s.state not in ("done", "skipped")
+                         and (tool not in LOOKUPS or subject(label) in (subject(s.label), s.subject))), None)
             if not step and tool not in LOCAL and any(s.tool == tool and s.state == "done" and s.label == label
                                                        for s in pool):
                 continue
@@ -71,7 +93,7 @@ class ExecutionPlan:
 
     def frame(self):
         return [{"id": s.id, "tool": s.tool, "label": s.label, "state": s.state,
-                 "criterion": criterion(s.tool),
+                 "criterion": criterion(s.tool), **({"coverage": s.coverage} if s.coverage else {}),
                  "depends_on": [p.id for p in self.prerequisites(s.tool)]} for s in self.steps]
 
     def ready(self, name):
@@ -88,12 +110,29 @@ class ExecutionPlan:
                 return step.tool
         return None
 
-    def bind(self, name):
+    def bind(self, name, query=""):
         """Reserve an action before dispatch so two concurrent lookups cannot share it."""
-        step = next((s for s in self.steps if s.tool == name and s.state in ("pending", "insufficient", "failed")), None)
+        pool = [s for s in self.steps if s.tool == name and s.state in ("pending", "insufficient", "failed", "partial")]
+        key = subject(query) if name in LOOKUPS and query else ""
+        if key:
+            if any(s.tool == name and s.state == "skipped" and covers(s.subject or subject(s.label), key)
+                   for s in self.steps):
+                raise ToolProtocolError("That lookup was cancelled. Review the remaining steps.")
+            # Prefer an actual prior query, then an exact label, then the most
+            # specific untried label contained in this query. Never erase a
+            # failed query just because it was first in the list.
+            known = next((s for s in pool if s.subject == key), None)
+            matches = [s for s in pool if not s.attempts and covers(s.subject or subject(s.label), key)]
+            step = known or max(matches, key=lambda s: len((s.subject or subject(s.label)).split()), default=None)
+            if not step and len(pool) == 1 and not pool[0].subject:
+                step = pool[0]
+        else:
+            step = next(iter(pool), None)
         if step is None:
             step = self.create(name, "Run " + name.replace("_", " "))
             self.steps.append(step)
+        if key:
+            step.subject = key
         step.attempts += 1
         step.state = "active"
         return step

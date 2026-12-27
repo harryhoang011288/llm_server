@@ -162,6 +162,9 @@ class Measurements:
         return {
             "uptime_seconds": int(time.monotonic() - self.started),
             "queue_refusals": dict(self.refusals), "predicted_late": self.predicted_late,
+            "max_queue": scheduler.max_queue, "queue_reserved_places": len(scheduler._booked),
+            "queue_waiting_bytes": scheduler.waiting_bytes,
+            "restart_waiting_bytes": scheduler.restart.size if scheduler.restart else 0,
             "queue_oldest_seconds": time.monotonic() - scheduler._queue[0].since if scheduler.waiting else 0,
             "active": scheduler.active, "inference_occupied": scheduler.occupied, "parked": scheduler.parked,
             "context_blocked_seconds": scheduler.context_blocked_seconds,
@@ -198,7 +201,8 @@ def prometheus(snapshot):
     for reason, value in snapshot.get("queue_refusals", {}).items():
         emit(f"queue_refusals_{reason}_total", value, "counter")
     emit("predicted_late_total", snapshot.get("predicted_late"), "counter")
-    for key in ("restart_waiting", "restart_oldest_seconds", "queue_oldest_seconds"):
+    for key in ("restart_waiting", "restart_oldest_seconds", "queue_oldest_seconds", "max_queue",
+                "queue_reserved_places", "queue_waiting_bytes", "restart_waiting_bytes"):
         emit(key, snapshot.get(key))
     for key in ("cache_hits", "measured_prompts", "cached_tokens", "measured_prompt_tokens"):
         emit(key + "_total", snapshot[key], "counter")

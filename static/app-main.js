@@ -11,10 +11,18 @@ if (!("popover" in HTMLElement.prototype) || !CSS.supports("color", "light-dark(
   await loadMe();
   applyPermissions();
   Promise.all([model, loadTools()]).finally(setup.done);
-  try { await listChats(); } catch {}
-  const moved = await importBrowserChats();
-  if (moved) { try { await listChats(); } catch {} }
   // Someone quick may have sent a message by now: keep that chat, and text still being typed.
+  const listed = async () => {
+    try {
+      await listChats();
+      if (!searchVersion) { searchStatus = ""; organizationError(""); }
+    } catch (e) {
+      if (!searchVersion) chatListFailed(e);
+    }
+  };
+  await listed();
+  const moved = await importBrowserChats();
+  if (moved) await listed();
   if (current) renderSidebar();
   else {
     const [chat, unsent] = takeUnsent();

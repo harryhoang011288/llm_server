@@ -1,15 +1,15 @@
 # llm_server
 
-**[Installation guide](INSTALL.md)** · [Changes](CHANGELOG.md) · [Technical reference](TECHNICAL.md) · [Download v1.0.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.0.0)
+**[Installation guide](INSTALL.md)** · [Changes](CHANGELOG.md) · [Technical reference](TECHNICAL.md) · [Download v1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0)
 
-> **Which build are you using?** This guide covers current source. The [v1.0.0 guide](https://github.com/harryhoang011288/llm_server/blob/v1.0.0/README.md) matches the published installers. Both builds report version 1.0.0. Current source includes Office MCP and answer plans and uses **data format 2**. [Back up before upgrading](INSTALL.md#updates-and-recovery).
+> **Upgrading from [v1.0.0](https://github.com/harryhoang011288/llm_server/blob/v1.0.0/README.md)?** [Back up first](INSTALL.md#updates-and-recovery). Version 1.1.0 uses **data format 2**. The first write converts each legacy chat. Returning to format 1 requires a pre-upgrade backup.
 
 A self-hosted LLM server for a machine with an NVIDIA GPU, or just a CPU. The main target is a
 **cloud GPU VM running Windows Server**, reached by everyone at a public HTTPS address; it also
 installs on a **Windows 10/11 PC** (built and tuned for an 8 GB RTX 3070) and on **Linux**
 (Ubuntu 22.04/24.04, as a server with systemd services or for one user). Without an NVIDIA GPU it
 runs on the processor (**CPU mode**, slower). It runs the official llama.cpp server as its engine
-and installs from a single script. The examples below use the v1.0.0 release filenames.
+and installs from a single script. The examples below use the v1.1.0 release filenames.
 [Verify the download](INSTALL.md#download-and-verify) before running it.
 
 - **OpenAI- and Ollama-compatible API** with streaming, images, embeddings, per-app keys
@@ -27,7 +27,7 @@ and installs from a single script. The examples below use the v1.0.0 release fil
   - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature settings
   - **Long-chat memory**: when the prompt exceeds its budget, the browser keeps notes for the model while you can still read the full chat
   - **Read aloud**: a Read button on answers (device voices, choosable voice and speed, optional auto-read)
-  - **Models**, **Users**, **Connect an app** and **Usage** panels for the admin
+  - **Models**, **Users**, **Apps and devices** and **Usage** panels for the admin
 - **Accounts**: an admin plus members with their own logins, private history and daily limits, set for each member or by role
 - **Parallel replies** (default 2 at once, 16K shared context) with a request queue
 - **Watchdog**, optional **start before login**, a **tray icon**, and engine updates (PC)
@@ -35,7 +35,7 @@ and installs from a single script. The examples below use the v1.0.0 release fil
   certificates, a separate data disk, daily backups, and model settings picked from the GPU's memory
   (or, in CPU mode, from RAM and cores)
 
-> **Status:** v1.0.0 released. On Linux, the installer, the real llama.cpp CPU engine, Caddy HTTPS,
+> **Test coverage** — On Linux, the installer, the real llama.cpp CPU engine, Caddy HTTPS,
 > the real Qwen3.5 4B with its vision file and the real embedding model, accounts, knowledge base,
 > tool calls, backups and restore have been run end to end (in a container without systemd or a GPU). GitHub Actions also tested CPU installations and upgrades on Windows Server and Ubuntu with systemd. Windows desktop, NVIDIA hardware and production certificates still need field validation.
 > Report problems with the files in the `logs` folder (`%LOCALAPPDATA%\LLMServer\logs` on a PC,
@@ -77,11 +77,25 @@ automatic scrolling. Press the arrow above the message box to follow the reply a
 **Esc** cancels a waiting request or stops a reply. Use **Continue** to resume
 from a partial answer.
 
+- **Edit** on your last message keeps the original exchange in the chat until you send
+  the revision. **Cancel** or **Esc** leaves the conversation unchanged. After you send
+  or cancel, the message box restores any draft and attachments you had set aside.
+- **Retry** replaces the last answer. If you stop before the new reply starts,
+  the previous answer returns.
+- Choose **⋯ → Open in Canvas** on an answer to edit a copy and see a live preview.
+  **Save** keeps that version with the chat. You can continue typing while it saves.
+  If a save fails, you can try again or discard your changes to return to the last saved copy.
 - The page works in browsers from mid-2024 on: Chrome and Edge 123, Firefox 125 and Safari 17.5 (iOS 17.5), or newer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
   chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
   **Ctrl**. **Settings → General** lists them all, and you can change some.
+- In **Settings**, choose your name for account security. **Chat** groups your preferences,
+  **Tools and data** covers connected sources, and **Server** groups models, performance,
+  users and connections. Find usage, diagnostics and version information under **Activity and support**.
+  Each account sees only the groups and controls available to it.
 - **Settings → General** includes automatic, light and dark themes and reasoning visibility.
+  Under **Attachments**, turn on local OCR to read text in PNG and JPEG files.
+  Expand **Voice** for dictation and read-aloud preferences available in this browser.
   Expand or collapse reasoning on individual messages. New messages show local times.
 - After a reply finishes, copy a code block, download it as plain text or expand
   long blocks. Highlighting waits until the reply finishes.
@@ -114,6 +128,8 @@ Choose **Settings → Answers → Answer planning**. The browser remembers these
 | Deep | Review a draft for missing parts, evidence, calculations, language and formatting. Allow one correction and check it before showing the final reply. This takes longer. |
 
 Turn on **Edit and approve before running** to change labels or add and remove tools.
+Press **Enter** in a step label to move to the next label or the approval button.
+Choose **Approve and run** to start.
 Auto will also plan simple requests when review is on. Only the listed tools can run
 after approval. A listed tool can run more than once. Cancel to leave the request
 unanswered. Fast has no approval step.
@@ -157,9 +173,10 @@ still make mistakes. Check important claims against the cited passages.
   existing folder. **No folder** removes the folder assignment. Empty folders disappear.
   You can also favorite or unstar the selection. These changes follow your account across devices.
 - **Search chats** works within the selected filter. Results show the newest 500 matches.
-- **Find in this chat** searches displayed questions and answers locally. Use Enter or
-  Shift+Enter for the next or previous match and Escape to close. It skips reasoning and
-  attachment contents. On a phone, the button at the top left opens the list of chats.
+- **Find in this chat** searches questions and answers locally, including phrases that span
+  bold text, links or highlighted code. A match in a collapsed section opens that section.
+  Use Enter or Shift+Enter for the next or previous match and Escape to close. Find skips
+  reasoning and attachment contents. On a phone, the button at the top left opens the list of chats.
 
 ## Cloud server (Windows Server VM)
 
@@ -175,12 +192,12 @@ no-login admin access.
    for certificate checks and the redirect to HTTPS), and **Remote Desktop (3389) only from your
    own IP**. Keep ports 8000, 8001 and 8002 closed to external traffic. The installer doesn't change the
    cloud firewall.
-4. **Install.** Copy `llm-server-v1.0.0.ps1` to the VM, open PowerShell **as administrator**, and run:
-   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.0.0.ps1 -ServerMode -Domain chat.example.com -DataDir D:\LLMData`
+4. **Install.** Copy `llm-server-v1.1.0.ps1` to the VM, open PowerShell **as administrator**, and run:
+   `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.1.0.ps1 -ServerMode -Domain chat.example.com -DataDir D:\LLMData`
    It asks you to choose the **admin password** (at least 12 characters).
 5. **First sign-in.** Open `https://chat.example.com` and sign in as **admin**. The first visit
    can take a minute while the certificate is issued. Add people under **Settings > Users** and
-   app keys under **Settings > Connect an app**.
+   app keys under **Settings > Apps and devices**.
 
 What the installer sets up on the VM:
 
@@ -249,7 +266,7 @@ Models panel shows RAM instead of GPU memory, and "fits" means "fits in RAM".
 
 ## Linux (Ubuntu 22.04 / 24.04)
 
-The release file is `llm-server-v1.0.0.sh`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.sh`. It uses the system's
+The release file is `llm-server-v1.1.0.sh`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.sh`. It uses the system's
 Python (3.10+; it installs `python3-venv` itself in server mode), the official llama.cpp build
 for Linux (the CUDA 12 or 13 build with an NVIDIA driver, chosen by the driver version, else the
 CPU build), and the same model presets. There's no tray icon on Linux.
@@ -257,7 +274,7 @@ CPU build), and the same model presets. There's no tray icon on Linux.
 **For your own account** (no root needed):
 
 ```bash
-bash ./llm-server-v1.0.0.sh                       # installs to ~/.local/share/llm-server, chat at http://127.0.0.1:8000
+bash ./llm-server-v1.1.0.sh                       # installs to ~/.local/share/llm-server, chat at http://127.0.0.1:8000
 ```
 
 It creates a systemd **user** service `llm-server` that starts when you log in (to keep it running
@@ -272,7 +289,7 @@ background; `run.sh`, `stop.sh`, `set-password.sh`, `measure.sh` and `uninstall.
 3. Cloud firewall: allow inbound **TCP 80 and 443**, and **SSH (22) only from your own IP**.
    The installer opens 80/443 in `ufw` if ufw is on.
 4. Install:
-   `sudo bash ./llm-server-v1.0.0.sh --server-mode --domain chat.example.com --data-dir /srv/llm-data`
+   `sudo bash ./llm-server-v1.1.0.sh --server-mode --domain chat.example.com --data-dir /srv/llm-data`
    It asks for the **admin password** (12+ characters; or pass `--password`, or set `LLM_PASSWORD`).
 5. Open `https://chat.example.com` and sign in as **admin**.
 
@@ -297,7 +314,7 @@ Linux installer options: `--install-dir`, `--data-dir`, `--port`, `--ctx`, `--pa
 `--engine-tag bNNNN`, `--engine-file <llama.cpp .tar.gz>`; server mode: `--server-mode`, `--domain`,
 `--acme-email`, `--tls-internal` (Caddy's own certificate authority, for testing or a private network),
 `--proxy-port`, `--caddy-version`, `--caddy-file`, `--no-systemd`. `--check-only` only checks the machine (disk space,
-ports, downloads, folders) and changes nothing; every other run keeps a log in `<data>/logs/install.log`. `bash ./llm-server-v1.0.0.sh --help` lists them.
+ports, downloads, folders) and changes nothing; every other run keeps a log in `<data>/logs/install.log`. `bash ./llm-server-v1.1.0.sh --help` lists them.
 The installers use a tested llama.cpp release and check its download. `--engine-tag` (Windows:
 `-EngineTag`) chooses another release, which is not checked; an engine that is already newer is kept.
 Caddy's latest release comes from GitHub's API or, if that is rate limited, the "latest release"
@@ -308,9 +325,9 @@ In a container without systemd, server mode writes the units but starts the same
 
 ## Windows one-file installer (NVIDIA GPU)
 
-This is PC mode. The release file is `llm-server-v1.0.0.ps1`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.ps1`. It installs Python if needed, the server, the llama.cpp CUDA or CPU engine and a model picked for your hardware. It also adds shortcuts, starts the server at login, and includes an uninstaller. It doesn't need admin rights.
+This is PC mode. The release file is `llm-server-v1.1.0.ps1`; the [newest build](https://github.com/harryhoang011288/llm_server/releases/tag/newest) of main is `install.ps1`. It installs Python if needed, the server, the llama.cpp CUDA or CPU engine and a model picked for your hardware. It also adds shortcuts, starts the server at login, and includes an uninstaller. It doesn't need admin rights.
 
-1. Right-click `llm-server-v1.0.0.ps1` and choose **Run with PowerShell**. From a terminal, you can instead run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.0.0.ps1`.
+1. Right-click `llm-server-v1.1.0.ps1` and choose **Run with PowerShell**. From a terminal, you can instead run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\llm-server-v1.1.0.ps1`.
 2. Wait for the downloads: about 0.4 GB for the engine and 5–6 GB for the model.
 3. The chat page opens at http://127.0.0.1:8000. Later, open it with the **LLM Chat** desktop shortcut.
 
@@ -513,7 +530,7 @@ Each flag can also be set with an environment variable (`LLM_` plus the name in 
 | `--config` | | Settings file. `accounts.db` is stored next to it |
 | `--kb-dir`, `--models-dir`, `--log-dir`, `--stats-db` | | Data folders |
 | `--api-key` | none | Legacy shared key (prefer per-app keys) |
-| `--max-queue` | 64 | Waiting requests before HTTP 503 (0 allows only immediate starts) |
+| `--max-queue` | 96 | Waiting places shared across callers (0 allows only immediate starts) |
 | `--auto-ctx` | off | Cap context at startup using free GPU memory and retry smaller sizes on allocation failures. |
 | `--adaptive-draft` | off | Tune the draft token count through idle engine reloads. |
 | `--adaptive-gpu` | off | Adjust the admission limit in response to GPU memory pressure. |
@@ -557,7 +574,8 @@ The server still counts tokens toward usage and limits.
 - For access away from home, use **Enable phone access**, which goes through Tailscale with HTTPS. Never forward a router port to the server.
 - **Allow home network access** isn't encrypted. In a network that others use too, take **Enable phone access** instead.
 - Passwords need at least 12 characters and are stored as PBKDF2 hashes; API keys are stored as SHA-256 hashes.
-- Anyone can add a second step to their sign-in under **Settings**, your name, **Second sign-in step**: a code from an authenticator app after the password. Lost the phone? Use one of the recovery codes, ask an admin to turn it off in **Users**, or set the password again on the PC.
+- To add a code from an authenticator app after your password, open **Settings**, select your name and choose **Second sign-in step**. Save all eight recovery codes somewhere safe away from your phone before closing setup. They appear only once.
+- Lost your phone? Enter a recovery code in place of the app code. Each works once. You can also ask an admin to turn off the second step in **Users** or set the password again on the PC.
 - **Settings > Users > Activity** lists what admins changed, when and from which address, for a year. It holds no passwords or keys.
 - After 10 wrong passwords, sign-in from that address is locked for 15 minutes. The count is kept in `accounts.db`, so restarting doesn't reset it.
 - On a public server, an account whose older password is shorter than 12 characters can still sign in, but has to choose a new password before anything else. On a PC those passwords keep working.
@@ -580,11 +598,16 @@ See `CLAUDE.md` for the architecture: the request path, the engine lifecycle, th
 - On HTTP errors, read `error.message` for OpenAI or the `error` string for Ollama. The [API reference](TECHNICAL.md#7-http-api-reference) covers status codes and streaming errors.
 - Save the response's `X-Request-ID` for troubleshooting. If a 429 or 503 response includes `Retry-After`, wait that many seconds before trying again. Stop automatic retries on `X-Should-Retry: false`. After partial output or a lost connection, check whether tools already ran before resubmitting.
 - Apps on the PC itself need no key (browser apps from other websites do, see below).
-- Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Connect an app**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
+- Apps on other devices need a key, sent as `Authorization: Bearer <key>` or `X-API-Key`. Create a key for each app in the chat page under **Settings > Apps and devices**, which also shows ready-to-copy settings and examples. Keys are stored only as hashes and can be revoked. A key can't be used to create other keys.
+- The chat page normally uses your sign-in or local access. If you previously set a key for the page,
+  choose your name in **Settings → Account → Advanced** to replace or clear it. This key is stored
+  in the browser, so avoid using it on shared devices. Scoped app keys cannot sign in to web chat.
+  Clearing the browser key reloads the page and leaves the original app key valid.
 - Until a password or key exists, only the PC itself can use the server.
 - Browser apps on other sites can call the API with a key (CORS is on and cookies are never sent). Turn this off with `--no-cors`. This holds on the PC too: a web page or app from another site never gets the PC's no-login admin access, so it needs a key.
 - **Embeddings** are served by a second, small llama-server running `bekko-embedding-v1-a25m` (Q8, about 140 MB, 384 numbers per text) from `models/embeddings/`. It knows Vietnamese, English and other languages and needs no prefixes. Vectors from two different models can't be compared: after a change of model, an app must make its stored ones again. `--embed-url` (Windows: `-EmbedUrl`) picks another model, and updates keep it.
-- **Home network:** Start menu > LLM Server > **Allow home network access**. This sets the server to listen on all addresses, adds a Windows Firewall rule for private networks, and makes sure a password is set. **Turn off home network access** undoes it. This connection isn't encrypted, so anybody in the same network could read passwords and chats: use it only in a network you trust.
+- **Home network.** On the server PC, open the local chat as admin and choose **Settings → Apps and devices → Addresses → Allow home network access**. Set an admin password under **Settings → Account → Change password** first. The switch changes the chat and API listener immediately and saves the setting for installed servers. Open the displayed Home network address on another device. Switching off disconnects LAN clients. Only enable this on trusted networks because all IPv4 interfaces listen and HTTP sends passwords and chats unencrypted.
+  The switch leaves firewall rules alone. On Windows, **Start menu → LLM Server → Allow home network access** also adds a private-network firewall rule. **Turn off home network access** removes that rule. The web switch is unavailable on HTTPS server installs and custom listening addresses.
 
 ### OpenAI Responses
 
@@ -634,6 +657,15 @@ The [Responses API guide](TECHNICAL.md#stateless-responses) covers structured
 output, streaming, function calls and limitations.
 
 ## Sending bursts from one application
+
+The server queues bursts automatically. No client changes are needed for a
+burst that fits the available waiting places, memory and request deadlines.
+By default, one caller can queue 49 requests when no one else is waiting.
+An explicit `max_queue` in an installed server's `config.json` stays in effect
+after an update. Check `max_queue` at `/health` to see the effective limit.
+Longer queues do not increase model throughput.
+
+### Optional client limit for larger bursts
 
 Share a single `PacedClient` from the source checkout across the asyncio workers
 that send to one server. It keeps at most eight HTTP calls in flight, including
@@ -712,7 +744,7 @@ updated the chat, copy any unsaved text before reloading to pick up the latest v
 
 ## Choosing app permissions
 
-Under **Settings → Connect an app → App permissions**, select only the features the
+Under **Settings → Apps and devices → App permissions**, select only the features the
 app needs. New keys created on the page start with model listing, chat generation and
 embeddings. Enable Web search for research. For Office MCP, select `mcp:invoke`,
 `tools:office`, `files:read` and `files:write`. Enable `tools:web` for its web operations.
@@ -785,7 +817,7 @@ the newest one pauses until another has ended, and goes on by itself. The schedu
 context while a larger one waits. The larger request then keeps priority. Estimates
 can differ from the engine’s actual token count.
 
-By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Further requests wait in a queue (up to 64, then "Server busy"). In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3, 4, 6 or 8, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
+By default, **2 replies are generated at once** with a **16K** shared context. That's the recommended setting for an 8 GB GPU like the RTX 3070. Up to 96 requests can wait across callers. One caller can occupy up to 49 waiting places when the queue starts empty. Other callers and the memory limit can reduce that number. In the chat page, the admin can set **Settings > Performance > Replies at once** to 1, 2, 3, 4, 6 or 8, and change the **Context size**. The command-line equivalents are `--parallel` and `--ctx`, stored in `config.json` as `parallel` and `ctx`.
 
 - With more than one, llama-server runs that many slots with a **unified KV cache** (`-np N --kv-unified`). The context becomes one shared pool: a single conversation can still use all of it, but several long conversations at the same time can run out.
 - Everybody gets a turn: each account in the page and each app key counts on its own. An app that sends many
@@ -985,7 +1017,7 @@ The server owner keeps a knowledge base in the chat page under **Settings > Know
 web chat. Attach a workbook with Department and Revenue columns and ask “Rank the top five
 departments by total revenue. Create a bar chart, a Word report and a PDF copy.” A tool-capable
 model can work through the steps and return downloads in the chat. Ask “How many pages are
-in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools.
+in the latest PDF?” to use the result. Admins can manage the tools in Settings → Tools and web search.
 Web chat runs 62 operations, grouped under 35 names in Settings, and gives the model only the
 fields that a step needs. Try “Filter Sales.xlsx to Revenue over 1000 and rank departments by total Revenue.”
 
@@ -1031,7 +1063,7 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Settings > Tools): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+**Manage tools** (admin, Settings > Tools and web search): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 
@@ -1100,8 +1132,9 @@ Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” ma
 
 2. **Let the login in.** SQL Server has to allow SQL logins (server properties > Security > *SQL Server and Windows Authentication
    mode*, then restart it) and TCP/IP (SQL Server Configuration Manager), and its firewall the LLM server on port 1433.
-3. **Connect.** In the chat page, open **Settings > SQL Server**, enter the address, database, login and password, press **Connect**, tick
-   the tables and press **Save**.
+3. **Connect.** In **Settings > SQL Server**, enter the address, database, login and password. Press **Connect**,
+   select 1 to 40 tables or views and press **Save**. For long lists, filter by name. Checked tables stay selected
+   when you filter. If you edit the connection details, press **Connect** again to refresh the list.
 4. **Choose who may ask.** The admin can right away. For a member, switch on **SQL Server tables** in **Settings > Users**, or in
    the member's role. A member who has the switch can ask about every table you picked.
 
@@ -1159,13 +1192,16 @@ tries the previous settings and shows a warning in Settings and Self-check.
 
 ## Voice input and saving a chat
 
-- The **microphone** next to Send types what you say into the message box; press it again to stop, then Send as
-  usual. It appears in browsers that support speech recognition (Chrome, Edge, Safari; not Firefox) and
-  only over HTTPS or on this PC. The browser turns speech into text: Chrome and Edge use Google's and
-  Microsoft's online speech services for that. Pick the language in Settings > Voice.
-- A chat's **⋯** menu saves it as **Markdown** (a .md file) or as **PDF** (the print
-  dialog opens: choose "Save as PDF"). If the chat holds reasoning, the page asks whether to include it.
-  With reasoning hidden in Settings, it is left out without asking. Switching chats cancels dictation and keeps each chat’s draft separate.
+- Press the **microphone** next to Send to dictate. Press it again to finish, then review the text and press Send.
+  Typing a correction or pressing Escape stops dictation and keeps the text in the box. Switching chats
+  cancels dictation and keeps each chat’s draft separate.
+- Voice input needs HTTPS or a connection on this PC and a browser with speech recognition, such as Chrome,
+  Edge or Safari. Chrome and Edge use Google’s and Microsoft’s online speech services. Choose your language
+  in **Settings → General → Voice**.
+- Open a chat’s **⋯** menu to save it as **Markdown** (a .md file) or **PDF** (choose “Save as PDF” in the
+  print dialog). Both formats list generated file names and link to cited documents on your server.
+  The PDF expands collapsed sections of answers. Reasoning is included only if you choose it for that export.
+  With reasoning hidden in Settings, the page leaves it out without asking.
 
 ## Backups
 
@@ -1213,21 +1249,23 @@ Send `"web_search": true` with a chat request. The model gets a `web_search` too
 
 Each call can carry one or two short queries (`{"queries": [...]}`; the older `{"query": "..."}` also works). The server tidies them (drops request words such as "search the web for", outer quotes and a trailing question mark), adds the month and year to a query that asks for something recent (news, latest, today, current, tin tức, mới nhất, ...) but names no year, runs both queries side by side and merges the results (at most 6, no address twice). If a dated query finds nothing, it is tried once without the date. The event's `query` shows the queries as searched, joined by ` · `.
 
-The search provider is set with `POST /api/settings {"brave_api_key": "..."}` (an empty value means DuckDuckGo), or with the `BRAVE_API_KEY` environment variable.
+Open **Settings → Tools and web search** to see the active provider. Expand **Web search** to
+save, replace or remove the Brave Search key. Removing it switches searches to DuckDuckGo.
+Admins can also use `POST /api/settings {"brave_api_key": "..."}` or the `BRAVE_API_KEY` environment variable.
 
 ## Phone access (Tailscale + password)
 
-1. Start menu > LLM Server > **Enable phone access**. This sets a password, installs Tailscale if needed, signs you in, and runs `tailscale serve --bg <port>`.
-2. Install the Tailscale app on your phone and sign in with the same account.
-3. Open the `https://<pc-name>.<tailnet>.ts.net` link, or scan the QR code shown in Settings > Phone access on the PC, then sign in with your password. Sessions last 30 days.
+1. On the server PC, set an admin password under **Settings → Account → Change password**. Install Tailscale and sign in. On Windows, **Start → LLM Server → Enable phone access** can handle first-time setup, including approval for HTTPS if Tailscale asks.
+2. In the local web chat, turn on **Allow Tailscale access** under **Settings → Apps and devices → Addresses**. If you installed or signed in while the panel was open, choose **Refresh Tailscale status**.
+3. On the phone, connect to the same Tailscale network. Open the private HTTPS link or scan the QR code below the addresses. Sign in with your chat account.
 
-The server still listens only on 127.0.0.1. Tailscale forwards traffic to it over HTTPS, inside your private Tailscale network, so nothing is opened to the internet and you don't need to change your router.
+The switch uses Tailscale Serve on HTTPS port 443 and survives restarts. It leaves the home network switch, Windows Firewall and router settings alone. You can leave home network access off. Only a local desktop administrator can change sharing. A conflicting service, custom route or public Funnel on the same address must be managed in Tailscale.
 
 - Requests from the PC itself never need a password.
 - Requests forwarded from other devices need the password session or the API key (`Authorization: Bearer <key>`).
 - After 10 wrong passwords from one address, sign-in from that address is locked for 15 minutes.
 - **Set password** changes the password right away and signs every device out.
-- **Turn off phone access** stops sharing.
+- Switch off **Allow Tailscale access** to remove the chat’s HTTPS route. Tailscale stays connected. If home network access is on, its separate HTTP address is still available.
 
 ### Add the chat to your phone's home screen
 

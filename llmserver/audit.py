@@ -18,6 +18,8 @@ ACTIONS = {
     ("POST", "/api/roles"): "Added a role", ("PATCH", "/api/roles/{rid}"): "Changed a role", ("DELETE", "/api/roles/{rid}"): "Deleted a role",
     ("POST", "/api/keys"): "Created an API key", ("DELETE", "/api/keys/{kid}"): "Deleted an API key",
     ("POST", "/api/settings"): "Changed settings",
+    ("POST", "/api/connect/lan"): "Set network access",
+    ("POST", "/api/connect/tailscale"): "Set network access",
     ("PATCH", "/api/tools/{name}"): "Switched a tool", ("POST", "/api/tools/reload"): "Reloaded the tools folder",
     ("PUT", "/api/database"): "Connected SQL Server tables", ("DELETE", "/api/database"): "Removed the SQL Server connection",
     ("POST", "/api/backups"): "Made a backup",

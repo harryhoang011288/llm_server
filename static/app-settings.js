@@ -1,26 +1,31 @@
-// The Settings panel: phone access, assistants, performance, web search key, voices.
+// The Settings panel: assistants, performance, web search key, voices.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
 // Settings has a list of panes. A computer shows the list beside the pane, a phone one of the two.
 function openPane(name, enter = true) {
-  const row = $("settings").querySelector(`[data-pane="${name}"]`);
-  if (!row || row.hidden) name = "general";
+  // Voice used to have a page of its own. Restore it inside General.
+  if (name === "voice") {
+    name = "general";
+    $("voiceOptions").open = !$("voiceOptions").hidden;
+  }
+  const rows = $("settings").querySelectorAll("[data-pane]");
+  if (![...rows].some(row => row.dataset.pane === name && !row.hidden)) name = "general";
   showView("settings", name);
   $("settings").classList.toggle("inPane", enter);
   watchPage(enter && narrow.matches ? () => $("settingsBack").click() : null);
-  for (const other of $("settings").querySelectorAll("[data-pane]")) {
+  for (const other of rows) {
     if (other.dataset.pane === name) other.setAttribute("aria-current", "page");
     else other.removeAttribute("aria-current");
   }
   if (enter && narrow.matches) $("settingsBack").focus();
+  if (name === "database" && !databaseRequest) loadDatabase();
   store.set("llm_settings_pane", name);
 }
 function openSettings(pane = "") {
-  $("braveKey").value = "";
   settingsLoading("Loading settings…");
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
-  loadMe().then(() => { applyPermissions(); renderAccount(); loadPhone(); if (isAdmin()) { loadSearchSettings(); loadDatabase(); } });
+  loadMe().then(() => { applyPermissions(); renderAccount(); if (canAdminister()) loadServerSettings(); });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
 function fromSettings(open) {
@@ -41,36 +46,6 @@ $("settingsBack").onclick = () => {
   $("settings").querySelector("[data-pane][aria-current]")?.focus();
 };
 for (const row of $("settings").querySelectorAll("[data-pane]")) row.onclick = () => openPane(row.dataset.pane);
-
-async function loadPhone() {
-  const box = $("phone");
-  if (!isAdmin()) { box.innerHTML = ""; return; }
-  let j;
-  try { j = await api("/api/remote"); } catch { box.innerHTML = ""; return; }
-  const row = $("settings").querySelector('[data-pane="phone"]');
-  row.hidden = !j.this_device_local;
-  box.innerHTML = "";
-  if (!j.this_device_local) return;
-  const line = html => box.appendChild(Object.assign(document.createElement("p"), { className: "note", innerHTML: html }));
-  if (j.enabled && j.url) {
-    const card = Object.assign(document.createElement("div"), { className: "cells link" });
-    if (window.qrcode) {
-      const qr = qrcode(0, "M"); qr.addData(j.url); qr.make();
-      const q = document.createElement("div"); q.className = "qr"; q.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2 });
-      card.appendChild(q);
-    }
-    const a = document.createElement("a"); a.href = j.url; a.textContent = j.url; a.target = "_blank";
-    card.appendChild(a);
-    box.appendChild(card);
-    line("1. Install <strong>Tailscale</strong> on your phone and sign in with the same account as this PC.");
-    line("2. Scan the code or open the link, then sign in (as <code>admin</code>, or with a member account from Users).");
-    if (!j.password_set) line('<span class="st-busy">No password is set yet: use <code>Set password</code> in the Start menu.</span>');
-  } else if (!j.installed) {
-    line("Not set up. On this PC, run <code>Enable phone access</code> from the Start menu (LLM Server folder).");
-  } else {
-    line("Tailscale is installed but this server isn't shared yet. Run <code>Enable phone access</code> from the Start menu.");
-  }
-}
 
 let editing = null;
 function openAssistants() { openSheet("assistants"); renderAssistants(); }
@@ -106,7 +81,7 @@ $("assistantsBtn").onclick = () => fromSettings(openAssistants);
 
 async function refreshEngineSettings() {
   await loadInfo(() => {
-    if (isAdmin() && $("settings").open) loadSearchSettings();
+    if (canAdminister() && $("settings").open) loadServerSettings();
   });
 }
 
@@ -160,16 +135,16 @@ $("perfApply").onclick = async () => {
 
 function settingsLoading(message, retry = false) {
   $("perf").hidden = $("braveForm").hidden = !!message;
-  for (const box of $("settings").querySelectorAll(".settingsLoad")) {
+  for (const box of document.querySelectorAll(".settingsLoad")) {
     box.hidden = !message;
     box.replaceChildren();
     if (message) box.append(Object.assign(document.createElement("p"), {className: "note", textContent: message}));
-    if (retry) box.append(btn("Retry", loadSearchSettings));
+    if (retry) box.append(btn("Retry", loadServerSettings));
   }
 }
 
 let settingsRequest = 0;
-async function loadSearchSettings() {
+async function loadServerSettings() {
   const request = ++settingsRequest;
   settingsLoading("Loading settings…");
   try {
@@ -223,10 +198,10 @@ $("draftOn").onchange = async () => {
     await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ draft: $("draftOn").checked }) });
     engineChanging("restarting", refreshEngineSettings);
   } catch (e) { say(e.message); }
-  loadSearchSettings();
+  loadServerSettings();
 };
 function showBraveKey(saved) {
-  $("braveStatus").textContent = saved ? "Key saved. Web search uses Brave." : "No key saved. Web search uses DuckDuckGo.";
+  $("braveStatus").textContent = saved ? "Brave" : "DuckDuckGo";
   $("braveKey").placeholder = saved ? "Enter a replacement key" : "Optional";
   $("braveRemove").hidden = !saved;
   $("braveSave").textContent = saved ? "Replace key" : "Save key";
@@ -250,6 +225,10 @@ async function saveBraveKey(key) {
   finally { input.disabled = false; updateKeyActions(); }
 }
 $("braveKey").oninput = updateKeyActions;
+$("toolsPanel").addEventListener("close", () => {
+  $("braveKey").value = "";
+  updateKeyActions();
+});
 $("braveForm").onsubmit = e => {
   e.preventDefault();
   const key = $("braveKey").value.trim();
@@ -262,13 +241,15 @@ $("braveRemove").onclick = async () => {
 
 function loadVoices() {
   const synth = window.speechSynthesis;
-  if (!synth) { $("voice").closest("label").hidden = true; return; }
+  if (!synth) return;
   const sel = $("voice"), want = store.get("llm_voice", "");
   const voices = synth.getVoices().slice().sort((a, b) => a.lang.localeCompare(b.lang) || a.name.localeCompare(b.name));
   sel.innerHTML = '<option value="">Device default</option>';
   for (const v of voices) sel.appendChild(new Option(`${v.name} (${v.lang})`, v.voiceURI));
   sel.value = voices.some(v => v.voiceURI === want) ? want : "";
 }
+$("voiceOutput").hidden = !window.speechSynthesis;
+$("voiceOptions").hidden = !window.speechSynthesis && !voiceInputOk();
 if (window.speechSynthesis) speechSynthesis.onvoiceschanged = loadVoices;
 loadVoices();
 $("voice").onchange = () => store.set("llm_voice", $("voice").value);
@@ -292,37 +273,27 @@ $("checkUpdate").onclick = async () => {
   }
 };
 
-// Plans are a device preference independent of the active assistant and sampling profile.
+// These features are automatic. Respect earlier opt-outs on this device.
+const planCheckpoints = store.get("llm_keep_plan", "on") !== "off";
+const specialistRoles = store.get("llm_plan_specialists", "on") !== "off";
+
 function loadPlanning() {
   const mode = $("planningMode"), review = $("reviewPlan");
   const hints = {
-    auto: "Skip simple requests and plan more complex work.",
+    auto: "Answer simple requests directly and plan more complex work.",
     fast: "Start answering immediately. Tools remain available.",
     standard: "Show a short plan and check results as they arrive.",
-    deep: "Check a draft before showing it. One correction is possible."
+    deep: "Show a draft while it’s checked. The final answer may include one correction."
   };
-  for (const id of ["planTokens", "planSeconds"]) {
-    const el = $(id);
-    el.value = store.get("llm_" + id, "");
-    el.onchange = () => {
-      if (!el.checkValidity()) { el.reportValidity(); return; }
-      store.set("llm_" + id, el.value);
-    };
-  }
   $("backgroundRuns").checked = store.get("llm_background", "off") === "on";
   $("backgroundRuns").onchange = () => store.set("llm_background", $("backgroundRuns").checked ? "on" : "off");
-  $("keepPlan").checked = store.get("llm_keep_plan", "on") !== "off";
-  $("keepPlan").onchange = () => store.set("llm_keep_plan", $("keepPlan").checked ? "on" : "off");
-  const specialists = $("planSpecialists");
-  specialists.checked = store.get("llm_plan_specialists", "on") !== "off";
-  specialists.onchange = () => store.set("llm_plan_specialists", specialists.checked ? "on" : "off");
   mode.value = store.get("llm_planning_mode", "auto");
   if (!mode.value) mode.value = "auto";
   review.checked = store.get("llm_review_plan", "off") === "on";
   const update = () => {
-    review.disabled = mode.value === "fast";
-    $("planLimits").hidden = review.disabled;
-    $("specialistSetting").hidden = review.disabled;
+    const fast = mode.value === "fast";
+    review.closest("label").hidden = fast;
+    $("planRetention").hidden = fast || !planCheckpoints;
     $("planningHint").textContent = review.checked && mode.value === "auto"
       ? "Review every request, including simple ones." : hints[mode.value];
     store.set("llm_planning_mode", mode.value);

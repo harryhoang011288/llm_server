@@ -28,13 +28,18 @@ const Chats = {
     stored(c, c.revision);
     return c;
   },
-  put(c) {  // saves in order, even when several saves overlap
-    c._saving = (c._saving || Promise.resolve()).catch(() => {}).then(() => storeChat(c));
+  put(c, changes = null) {  // saves in order, even when several saves overlap
+    const previous = c._saving, dirty = c._dirty;
+    c._saving = (previous || Promise.resolve()).catch(() => {}).then(() => storeChat(c, changes));
     const pending = c._saving;
     c._dirty = true;
     return pending.then(result => {
       if (pending === c._saving) { c._dirty = false; trimChats(); }
       return result;
+    }, e => {
+      // A staged edit never changed the chat. Its failure must not block the next action.
+      if (changes && pending === c._saving) { c._saving = previous; c._dirty = dirty; }
+      throw e;
     });
   },
   async del(id) { await api("/app/v1/conversations/" + encodeURIComponent(id), { method: "DELETE" }); },
@@ -46,23 +51,28 @@ function stored(c, revision, messages = c.messages) {
   c._stored = { title: c.title, assistantId: c.assistantId, messages: (messages || []).slice() };
 }
 
-async function storeChat(c, again = true) {
+async function storeChat(c, changes = null, again = true) {
   const messages = c.messages?.slice();
   try {
-    const result = await api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize(c) });
+    const result = await api("/app/v1/conversations/" + encodeURIComponent(c.id), { method: "PUT", body: serialize({...c, ...changes}) });
     stored(c, result.revision, messages);
+    if (changes?.title) c._stored.title = changes.title;
     keepUnsent(c.id);
     return result;
   } catch (e) {
     if (e.status !== 409 || !again) throw e;
     try { await catchUp(c); }
-    catch (e) {
-      if (e.status !== 404) throw e;
+    catch (gone) {
+      if (gone.status !== 404) throw gone;
       delete c.revision;  // deleted on another device, but still in use here
     }
-    return storeChat(c, false);
+    // A staged list of messages was made from the older ones. The next try starts from the current ones.
+    if (changes?.messages) throw e;
+    return storeChat(c, changes, false);
   }
 }
+
+const sameMessage = (a, b) => a.role === b.role && (a.createdAt === b.createdAt || (a.messageId && a.messageId === b.messageId));
 
 // Another device went on with this chat: go on from there, with what is new on this page at the end.
 async function catchUp(c) {
@@ -70,13 +80,17 @@ async function catchUp(c) {
   const theirs = await api("/app/v1/conversations/" + encodeURIComponent(c.id) + "?known=" + (c.revision || ""));
   if (!theirs.messages) return;  // nothing changed
   stored(theirs, theirs.revision);
-  const same = (a, b) => a.role === b.role && (a.createdAt === b.createdAt || (a.messageId && a.messageId === b.messageId));
-  const added = (c.messages || []).filter(m => !was.messages.includes(m) && !theirs.messages.some(x => same(m, x)));
+  const added = (c.messages || []).filter(m => !was.messages.includes(m) && !theirs.messages.some(x => sameMessage(m, x)));
   for (const k of ["title", "assistantId"]) if (k in was && c[k] !== was[k]) mine[k] = c[k];
   delete c.memory;
   Object.assign(c, theirs, mine, { updated: Math.max(c.updated || 0, theirs.updated || 0),
                                    messages: [...theirs.messages, ...added] });
-  if (c === current) { showAssistant(); renderMessages(); followLatest(); }
+  if (c !== current) return;
+  if (messageEdit && lastIndex("user") !== messageEdit.index) {  // newer questions came in: keep the text, but replace nothing
+    messageEdit.draft ||= $("input").value;
+    cancelEdit();
+  }
+  showAssistant(); renderMessages(); followLatest();
 }
 
 // Chats from before accounts lived in this browser: move them into this account once.
@@ -126,11 +140,13 @@ let me = null;           // {user: {username, role, limits}, local, usage_today}
 const setup = {};        // setup.known: resolved once the page has asked for the model, your account and your tools
 setup.known = new Promise(done => { setup.done = done; });
 const isAdmin = () => !!(me && me.user.role === "admin");
+const canAdminister = () => isAdmin() && me.via !== "key";
 // An admin, or a member whose role manages "documents" or "members". An app's key manages nothing.
-const canManage = what => isAdmin() || !!me?.user.manages?.[what]?.length && me.via !== "key";
+const canManage = what => canAdminister() || !!me?.user.manages?.[what]?.length && me.via !== "key";
 const lim = () => (me && me.user.role !== "admin" && me.user.limits) || {};
 let current = null;      // the open chat {id, title, updated, messages}
 let controller = null;   // AbortController while generating
+let messageEdit = null;  // last message index and the unsent draft set aside while editing
 let pendingImages = [];  // data URLs waiting to be sent
 let pendingFiles = [];   // {name, text, tokens} documents waiting to be sent
 let info = { vision: false, ctx: null, model: "" };
@@ -152,14 +168,16 @@ if (!Array.isArray(assistants) || !assistants.length) assistants = DEFAULT_ASSIS
 const getAssistant = id => assistants.find(a => a.id === id) || assistants.find(a => a.id === "default") || DEFAULT_ASSISTANTS[0];
 const saveAssistants = () => store.set("llm_assistants", JSON.stringify(assistants));
 
-for (const id of ["system", "temperature", "maxTokens", "apiKey", "reasoning"]) {
+for (const id of ["system", "temperature", "maxTokens", "reasoning"]) {
   $(id).value = store.get("llm_" + id, $(id).value);
   $(id).addEventListener("change", () => { store.set("llm_" + id, $(id).value); if (id === "reasoning") renderMessages(); });
 }
 
+// Keep this tab's requests tied to the same account until a confirmed change reloads it.
+const browserKey = store.get("llm_apiKey", "");
 function headers() {
   const h = { "Content-Type": "application/json" };
-  if ($("apiKey").value) h["Authorization"] = "Bearer " + $("apiKey").value;
+  if (browserKey) h["Authorization"] = "Bearer " + browserKey;
   return h;
 }
 
@@ -184,7 +202,7 @@ const REPLY_HTML = {
   ALLOWED_ATTR: "align alt checked class colspan disabled href open rowspan src start title type".split(" "),
   ALLOW_ARIA_ATTR: false, ALLOW_DATA_ATTR: false,
 };
-function renderMarkdown(el, text, streaming = false) {
+function renderMarkdown(el, text, plainCode = false) {
   if (!hasMd()) { el.textContent = text; el.style.whiteSpace = "pre-wrap"; return; }
   el.innerHTML = DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }), REPLY_HTML);
   el.querySelectorAll("[class]").forEach(part => {      // only a code block's language
@@ -201,7 +219,7 @@ function renderMarkdown(el, text, streaming = false) {
     img.replaceWith(a);
   });
   el.querySelectorAll("a").forEach(a => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
-  if (streaming) return; // Highlight and attach actions only once the reply settles.
+  if (plainCode) return; // No highlighting or code buttons while streaming, previewing or printing.
   el.querySelectorAll("pre > code").forEach(code => {
     if (window.hljs) { try { hljs.highlightElement(code); } catch {} }
     codeActions(code);
@@ -217,20 +235,29 @@ function fenced(text, language) {
 async function copyText(text, btn) {
   try { await navigator.clipboard.writeText(text); }
   catch {  // http on a LAN address has no clipboard API
+    const focus = document.activeElement;
     const ta = document.createElement("textarea");
     ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
-    document.body.appendChild(ta); ta.select();
-    try { document.execCommand("copy"); } catch {}
+    (btn?.closest("dialog[open]") || document.body).appendChild(ta);
+    ta.select();
+    let copied = false;
+    try { copied = document.execCommand("copy"); } catch {}
     ta.remove();
+    focus.focus({preventScroll:true});
+    if (!copied) return say("Select the text and copy it manually.", "Couldn't copy to the clipboard");
   }
-  if (!btn) return;
+  if (!btn || btn._copyFeedback) return;
+  btn._copyFeedback = true;
   const use = btn.querySelector("use"), old = use ? use.getAttribute("href") : btn.textContent;
   const show = (picture, label) => {
     if (use) { use.setAttribute("href", picture); btn.setAttribute("aria-label", label); }
     else btn.textContent = label;
   };
   show("#i-check", "Copied");
-  setTimeout(() => show(old, use ? "Copy" : old), 1200);
+  setTimeout(() => {
+    show(old, use ? "Copy" : old);
+    delete btn._copyFeedback;
+  }, 1200);
 }
 
 const fmtK = n => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "K" : String(n);
@@ -238,7 +265,7 @@ function statsText(s) {
   if (!s) return "";
   const parts = [];
   if (s.tps) parts.push(s.tps + " tok/s");
-  if (s.completion) parts.push(s.completion + " tokens");
+  if (s.completion) parts.push(s.completion + (s.completion === 1 ? " token" : " tokens"));
   return parts.join(" · ");
 }
 function updateMeter(s) {
@@ -292,7 +319,7 @@ async function loadInfo(afterLoad = null) {
   let state = "offline";
   try {
     const hr = await fetch("/health", { cache: "no-store", signal: request.signal });
-    if (needSignIn(hr)) return;
+    if (needSignIn(hr, false)) return;
     if (!hr.ok) throw new Error("Health check failed");
     const j = await hr.json();
     if (request !== healthRequest) return;
@@ -377,8 +404,9 @@ async function sendWhenReady(send, signal, status) {
   }
 }
 
-function needSignIn(r) {
-  if (r.status === 401) { location.href = "/login"; return true; }
+function needSignIn(r, usingKey = !!browserKey) {
+  // Signing in cannot fix a revoked browser key. Keep Account accessible to clear it.
+  if (r.status === 401 && !usingKey) { location.href = "/login"; return true; }
   if (r.status === 403 && r.headers.get("x-password-change") === "1") { location.href = "/login?change=1"; return true; }
   return false;
 }

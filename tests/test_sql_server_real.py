@@ -87,7 +87,8 @@ def ask(shop, tmp_path, monkeypatch):
         return {"name": name, "id": "1", "url": "/api/files/1"}
     ctx = SimpleNamespace(save_file=save, now=lambda: dt.datetime(2026, 12, 26), role="admin")
 
-    def run(**args):
+    def run(asked="", **args):
+        ctx.typed_text = asked
         return sql_lookup.answer(args, ctx)
     run.files, run.database = files, database
     return run
@@ -283,6 +284,56 @@ def test_a_group_of_a_linked_table(ask):
     assert rows[1:] == [["Hà Nội", "4,000,000,000"], ["Đà Nẵng", "5"]]       # two lines are not two orders
 
 
+def test_two_people_with_one_name(shop, ask):
+    """Added together, they would be the best customer."""
+    admin(shop, "CREATE TABLE dbo.Buyers(BuyerId int PRIMARY KEY, Name nvarchar(50))", "INSERT dbo.Buyers VALUES (1,N'Lê Thu Hà'),(2,N'Nguyễn Văn An'),(3,N'Nguyễn Văn An'),(4,NULL)",
+          "CREATE TABLE dbo.Sold(Id int IDENTITY PRIMARY KEY, BuyerId int REFERENCES dbo.Buyers(BuyerId), Amount int, Paid bit)",
+          "INSERT dbo.Sold(BuyerId,Amount,Paid) VALUES (1,50,1),(1,30,0),(2,60,1),(3,55,0),(3,5,1),(4,7,1),(NULL,3,0)", "GRANT SELECT ON dbo.Buyers TO reader", "GRANT SELECT ON dbo.Sold TO reader")
+    ask.database.save(given(shop, tables=["dbo.Buyers", "dbo.Sold"]))
+    try:
+        both = [["Lê Thu Hà", "80", "2"], ["Nguyễn Văn An (2)", "60", "1"], ["Nguyễn Văn An (3)", "60", "2"], ["4", "7", "1"], ["(empty)", "3", "1"]]
+        rows = cells(ask(operation="group", table="Sold", by="Buyers.Name", column="Amount"))[1:]
+        assert rows[0] == both[0] and sorted(rows) == sorted(both)
+        assert "**4**" in ask(operation="total", table="Sold", column="Buyers.Name", function="count_distinct")
+        beside = cells(ask(operation="group", table="Sold", by="Buyers.Name", across="Paid", column="Amount"))
+        assert beside[0] == ["Buyers.Name", "no", "yes", "All"] and ["Nguyễn Văn An (3)", "55", "5", "60"] in beside
+        # Asked for the best, small models want the largest row. Told that some are paid, they still counted all that is owed.
+        best = ask("Which buyer spent the most?", operation="top", table="Sold", column="Amount", limit=1)
+        assert cells(best)[1:] == both[:1] and "added up for each Buyers.Name" in best
+        assert cells(ask("What was the largest order?", operation="top", table="Sold", column="Amount", limit=1))[1][-2:] == ["60", "yes"]
+        owing = ask("Who owes us the most?", operation="group", table="Sold", by="Buyers.Name", column="Amount", limit=1)
+        assert cells(owing)[1:] == [["Nguyễn Văn An", "55", "1"]] and "Paid != yes" in owing and "are left out" in owing
+    finally:
+        ask.database.save(given(shop))
+        admin(shop, "DROP TABLE dbo.Sold", "DROP TABLE dbo.Buyers")
+
+
+def test_an_order_counts_once_whatever_its_lines(ask):
+    """Order 10248 has two lines, so its total was added up twice."""
+    first = cells(ask(operation="group", table="Order Lines", by="Orders.OrderDate", period="month", column="Orders.Total", where="Orders.OrderDate = 2026"))
+    assert first[1:3] == [["2026-01", "1,234,567,890,124,456.88", "2"], ["2026-02", "2,500,000", "1"]]
+    with pytest.raises(ValueError, match="several rows of Order Lines share one"):
+        ask(operation="total", table="Order Lines", column="Orders.Total", where="Qty > 0")
+    assert "sum of Orders.Total: **2,500,000**" in ask(operation="total", table="Order Lines", column="Orders.Total", where="Qty = 5")      # here it is only counted once
+
+
+def test_the_weakest_and_the_newest_month(ask):
+    def months(asked, **args):
+        return [r[0] for r in cells(ask(asked, operation="group", table="Orders", by="OrderDate", period="month", column="Total", **args))[1:]]
+    assert months("Which month was the weakest?", order="desc", limit=1) == months("Which month was the weakest?", limit=1) == ["2025-12"]      # April has no amount
+    assert months("Which month was the best?", limit=1) == months("", order="desc", limit=1) == ["2026-01"]
+    assert months("The last 2 months", order="desc", limit=2) == ["2026-02", "2026-04"] and months("Doanh thu 2 tháng đầu tiên", order="asc", limit=2) == ["2025-12", "2026-01"]
+    assert "highest 2026-01, lowest 2025-12" in ask("Sales by month, and the best month", operation="group", table="Orders", period="month", column="Total")
+    assert months("Which month was the weakest?", order="asc") == ["2025-12", "2026-02", "2026-01", "2026-04"]
+    lines = cells(ask("Which month sold the most?", operation="top", table="Order Lines", column="Qty", limit=1))
+    assert lines[1] == ["2026-01", "4,000,000,000"]                                            # the lines have the date of their order
+    assert "**2**" in ask(operation="total", table="Order Lines", where="2026-01")
+    by_year = cells(ask(operation="group", table="Orders", by="YEAR(OrderDate)", function="count"))
+    assert by_year[1:] == [["2025", "1"], ["2026", "4"]] and "**2**" in ask(operation="total", table="Orders", where="YEAR(OrderDate) = 2026 AND MONTH(OrderDate) = 1")
+    with pytest.raises(ValueError, match="write a month with its year"):
+        ask(operation="total", table="Orders", where="MONTH(OrderDate) = 1")
+
+
 def test_numbers_come_with_names(ask):
     rows = cells(ask(operation="group", table="Orders", by="CustomerId", column="Total"))
     assert rows[0][0] == "CustomerId" and rows[1][0] == "Nguyễn Văn Ánh (1)" and "(empty)" in [r[0] for r in rows]
@@ -368,16 +419,24 @@ def test_the_few_values_of_a_column(shop, tmp_path, monkeypatch):
     database.save(given(shop, tables=["dbo.Bills"]))
     known = SqlServer(str(tmp_path)).known                 # after a restart too
     assert [set(c.values) for c in known[0].columns] == [set(), {"Paid", "Open"}, set()]
-    admin(shop, "UPDATE dbo.Bills SET State='Late' WHERE Id<4")
+    admin(shop, "UPDATE dbo.Bills SET State='Late' WHERE Id<4", "UPDATE dbo.Bills SET State='Paid' WHERE Id=4")
     assert database.status() == "" and set(database.known[0].columns[1].values) == {"Paid", "Open", "Late"}
     monkeypatch.setattr(state, "DATABASE", database)
     text = sql_lookup.answer(dict(operation="total", table="Bills", where="Id < 5"), None)
     assert "**4**" in text and "by State these are 3 Late, 1 " in text and "by State" not in sql_lookup.answer(dict(operation="total", table="Bills", where="State = Late"), None)
     assert "by State these are 3 Late" in sql_lookup.answer(dict(operation="rows", table="Bills", where="Id < 5", limit=2), None)
-    for asked, said in (("How much is overdue?", True), ("Còn nợ bao nhiêu?", True), ("How much did we sell?", False)):
-        text = sql_lookup.answer(dict(operation="total", table="Bills", where="Id < 5", column="Id", function="sum"), SimpleNamespace(typed_text=asked))
-        assert ("One row for each State." in text and "| Late | 6 | 3 |" in text and "4 rows" not in text) == said and ("**10**" in text) != said
-    text = sql_lookup.answer(dict(operation="rows", table="Bills", where="Id < 5", limit=2), SimpleNamespace(typed_text="Show the overdue bills"))
+    def said(asked, **args):
+        return sql_lookup.answer(dict(table="Bills", where="Id < 5", **args), SimpleNamespace(typed_text=asked))
+    for asked, owed in (("How much is overdue?", True), ("Còn nợ bao nhiêu?", True), ("How much did we sell?", False)):      # what is paid is left out
+        text = said(asked, operation="total", column="Id", function="sum")
+        assert ("Bills where Id < 5 and State != Paid: 3 rows" in text and "**6**" in text and "the rows with State Paid are left out" in text) == owed and ("**10**" in text) != owed
+    assert "Bills where Id < 5 and State != Paid: 3 rows" in said("Show the overdue bills", operation="rows", limit=2)
+    # A word for paid that nobody thought of: one row for each
+    admin(shop, "UPDATE dbo.Bills SET State='Closed' WHERE State='Paid'")
+    assert database.status() == ""
+    text = said("How much is overdue?", operation="total", column="Id", function="sum")
+    assert "One row for each State." in text and "| Late | 6 | 3 |" in text and "4 rows" not in text
+    text = said("Show the overdue bills", operation="rows", limit=2)
     assert "Careful, by State these are 3 Late" in text and "4 rows" not in text
     admin(shop, "DROP TABLE dbo.Bills")
 

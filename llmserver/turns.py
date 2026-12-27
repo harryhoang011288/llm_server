@@ -71,6 +71,41 @@ def begin(db, owner, cid, rid, key, revision, new_message, parent, continuation)
     return save(db, owner, cid, chat, prefix, limited=True)
 
 
+def plan_summary(result, event):
+    """Store public plan metadata only, without keeping a second event log."""
+    if mode := event.get("planning_mode"):
+        result.setdefault("runMode", mode)
+        result["planningMode"] = mode
+    if "plan_specialists" in event:
+        result["useSpecialists"] = event["plan_specialists"]
+    if event.get("approved"):
+        result["approved"] = True
+    if labels := event.get("plan"):
+        result["plan"] = [s[:120] for s in labels[:8]]
+        result["plans"] = [*result.get("plans", [])[-7:], result["plan"]]
+        result["steps"] = event.get("steps", [])[:32]
+        result["plan_tools"] = event.get("plan_tools", [])[:8]
+    if stage := event.get("stage"):
+        result["stage"] = stage
+    role = event.get("specialist")
+    if role in ("planner", "researcher", "analyst", "writer", "reviewer"):
+        label = role.capitalize() + (" (local)" if event.get("local") else "")
+        roles = result.setdefault("specialists", [])
+        if label not in roles:
+            roles.append(label)
+    if report := event.get("assessment"):
+        summary = {key: report[key] for key in ("state", "confidence", "corrected", "attempted", "escalated",
+                                                "unsupported", "kind") if key in report}
+        for key, limit in (("claims", 48), ("parts", 12), ("conflicts", 8), ("notes", 64), ("steps", 32)):
+            if key in report:
+                summary[key] = report[key][:limit]
+        result["assessment"] = summary
+        if summary.get("steps"):
+            result["steps"] = summary["steps"]
+        result["verification"] = summary.get("notes", [])
+        result.pop("stage", None)
+
+
 def answer(events, status, current):
     text, draft, searches, result = [], [], {}, dict(current)
     result.pop("backgroundRun", None)
@@ -85,8 +120,10 @@ def answer(events, status, current):
             search = event["search"]
             key = search.get("event_id") or (search.get("kind"), search.get("tool"), search.get("query"))
             searches[key] = search
-        for field, name in (("plan_id", "planId"), ("planning_mode", "runMode"), ("verification", "verification"),
-                            ("plan", "plan"), ("steps", "steps"), ("limit", "limit"), ("finish_reason", "finish")):
+        if event.get("type") not in ("text.delta", "text.draft"):
+            plan_summary(result, event)
+        for field, name in (("plan_id", "planId"), ("verification", "verification"),
+                            ("limit", "limit"), ("finish_reason", "finish")):
             if event.get(field):
                 result[name] = event[field]
         if event.get("usage"):
@@ -97,6 +134,7 @@ def answer(events, status, current):
         result["searches"] = list(searches.values())
     if draft and not "".join(text).strip():  # stopped or cut off before the check: keep what the reader saw
         text = draft
+        result.pop("assessment", None)
         result["verification"] = [UNCHECKED]
     # Match splitThink in the browser. Preserve indentation and literal tags
     # inside the answer, and never send private reasoning on the next turn.

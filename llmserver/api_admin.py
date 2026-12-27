@@ -10,7 +10,8 @@ import time
 from fastapi import HTTPException, Request
 
 from . import state as shared
-from .accounts import Auth, read_json, remote_info, update_json, settings_io
+from .accounts import Auth, read_json, update_json, settings_io
+from .tailscale import remote_info, set_sharing
 from .releases import VERSION, build_id
 from . import selfcheck as sc
 from . import tuning
@@ -73,17 +74,61 @@ def register(app, deps):
             raise HTTPException(status_code=404, detail="No such tool")
         return {"ok": True, "tools": shared.TOOLS.listing()}
 
+    def desktop_admin(request):
+        # The desktop server registers the listener control only on local, non-proxy installs.
+        return hasattr(app.state, "set_lan") and Auth.is_local(request)
+
+    def sharing_request(request, body, name):
+        if not desktop_admin(request):
+            raise HTTPException(403, "Change sharing on the desktop server itself.")
+        enabled = body.get("enabled")
+        if not isinstance(enabled, bool):
+            raise HTTPException(400, "Choose whether to enable access.")
+        if enabled and not user_of(request).get("pw_hash"):
+            raise HTTPException(400, "Set an admin password in Settings → Account → Change password first.")
+        request.state.about = name + (" on" if enabled else " off")
+        return enabled
+
+    @app.get("/api/remote")
+    async def remote(request: Request):
+        info = await asyncio.to_thread(remote_info, port)
+        return {**info, "editable": desktop_admin(request), "password_set": bool(user_of(request).get("pw_hash")),
+                "this_device_local": Auth.is_local(request), "public_url": public_url}
+
     @app.get("/api/connect")
     async def connect_info(request: Request):
-        info = await asyncio.to_thread(remote_info, port)
-        lan = lan_ip() if host in ("0.0.0.0", "::") else None
+        info = await remote(request)
+        enabled = getattr(app.state, "listen_host", host) in ("0.0.0.0", "::")
+        lan = lan_ip() if enabled else None
         return {"local_url": f"http://127.0.0.1:{port}",
+                "lan_enabled": enabled,
+                "lan_editable": desktop_admin(request),
                 "lan_url": f"http://{lan}:{port}" if lan else None,
                 "tailscale_url": info.get("url"),
+                "tailscale": info if desktop_admin(request) else None,
                 "public_url": public_url,
                 "model": backend.name, "embeddings": embedder.status if embedder else "off",
                 "embed_model": embedder.name if embedder else None,
                 "this_device_local": Auth.is_local(request)}
+
+    @app.post("/api/connect/lan")
+    async def set_lan(request: Request, body: dict):
+        enabled = sharing_request(request, body, "Home network")
+        try:
+            await app.state.set_lan(enabled)
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        except (OSError, ValueError):
+            raise HTTPException(409, "Could not change network access. Check the port and settings file.")
+        return {"lan_enabled": enabled}
+
+    @app.post("/api/connect/tailscale")
+    async def set_tailscale(request: Request, body: dict):
+        enabled = sharing_request(request, body, "Tailscale")
+        try:
+            return await asyncio.to_thread(set_sharing, port, enabled)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
 
     # ---------------------------------------------------------- backups (admin)
     @app.get("/api/backups")
@@ -304,14 +349,6 @@ def register(app, deps):
     @app.get("/api/selfcheck")
     async def selfcheck():
         return await asyncio.to_thread(run_selfcheck)
-
-    @app.get("/api/remote")
-    async def remote(request: Request):
-        info = await asyncio.to_thread(remote_info, port)
-        info["password_set"] = await asyncio.to_thread(lambda: auth.has_password)
-        info["this_device_local"] = Auth.is_local(request)
-        info["public_url"] = public_url
-        return info
 
     # ---------------------------------------------------------- model manager
     def mgr():

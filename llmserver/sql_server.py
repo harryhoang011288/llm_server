@@ -188,9 +188,21 @@ class Source:
         return next((n for n, f in enumerate(self.fields) if name and f == (target[1], name)), None)
 
     def plain(self, text):
-        """Orders.Total -> Total, for the table asked about."""
+        """Orders.Total -> Total, for the table asked about, and c.Name -> Customers.Name, as in a query that somebody pasted."""
         names = "|".join(re.escape(n) for n in {self.name, self.table.name, self.table.id})
-        return re.sub(rf"(?i)(?<![\w.\]])\[?(?:{names})\]?\.(?=[\w\[])", "", text)
+        text = re.sub(rf"(?i)(?<![\w.\]])\[?(?:{names})\]?\.(?=[\w\[])", "", text)
+        return re.sub(r"'(?:[^']|\'\')*'|(?<![\w.\]])\[?([^\W\d]\w{0,4})\]?\.\[?([^\W\d]\w*)\]?(?![\w.])", self.aliased, text)
+
+    def aliased(self, m):
+        """Customers.Name for c.Name. As it is, if that fits no column, or more than one table."""
+        if not m[1] or any(h.casefold().startswith(m[1].casefold() + ".") for h in self.header):
+            return m[0]
+        hits = [i for i, f in enumerate(self.fields) if f.column.name.casefold() == m[2].casefold()]
+        if len(hits) > 1:
+            tables = {i: self.by_id[self.fields[i].path[-1].table] if self.fields[i].path else self.table for i in hits}
+            initials = [i for i in hits if m[1].casefold() == "".join(re.findall(r"[A-Z]", tables[i].name)).casefold()]
+            hits = initials or [i for i in hits if tables[i].name.casefold().startswith(m[1].casefold())]
+        return self.header[hits[0]] if len(hits) == 1 else m[0]
 
 
 def address(text):
@@ -363,14 +375,15 @@ class SqlServer:
         return s
 
     @contextmanager
-    def open(self, settings, again=False):
-        """A session. `again`: a connection that breaks off is tried once more. SQL Server Express closes a database that
-        nobody uses, and can refuse the first one who comes back."""
+    def open(self, settings, patience=12):
+        """A session. SQL Server Express closes a database that nobody uses, and refuses those who come back until it is open
+        again. So a connection that breaks off is tried again for so many seconds, which is once more if nothing answered."""
         try:
             import pymssql
         except ImportError:
             raise Unavailable(NO_DRIVER) from None
         server, port = address(settings["server"])
+        start, pauses = time.monotonic(), [1, 2, 4]
         while True:
             try:
                 # Without a login, Windows signs in with the account that this server runs under.
@@ -381,10 +394,9 @@ class SqlServer:
                 break
             except Exception as exc:
                 number, text = error_of(exc)
-                if not again or number == 18456 and "open database" not in text:      # a wrong password twice could lock the login
+                if not pauses or time.monotonic() - start > patience or number == 18456 and "open database" not in text:      # a wrong password twice could lock the login
                     raise Unavailable(refused(exc, settings["server"])) from None  # the driver's own error can hold the login
-                again = False
-                time.sleep(1)
+                time.sleep(pauses.pop(0))
         try:
             yield Session(connection, lambda value: pymssql._mssql.substitute_params("%s", (value,), "UTF-8").decode())
         finally:
@@ -395,7 +407,7 @@ class SqlServer:
 
     def check(self, given):
         """Tries a connection and lists the tables that its login may read."""
-        with self.open(self.complete(given)) as db:
+        with self.open(self.complete(given), patience=7) as db:     # a wrong address answers slowly, and once is enough
             version, login = db.rows("SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int), SUSER_SNAME()")[0]
             found, problem = db.rows(TABLES), db.writes()
         return {"version": f"SQL Server {VERSIONS.get(version, '')}".strip(), "login": login, "problem": problem,
@@ -407,7 +419,7 @@ class SqlServer:
             raise ValueError(f"Pick between 1 and {MAX_TABLES} tables")
         s = self.complete(given)
         chosen = sorted(set(chosen))
-        with self.open(s) as db:
+        with self.open(s, patience=7) as db:
             if problem := db.writes(chosen):
                 raise ValueError(problem)
             tables = db.tables(chosen)
@@ -437,7 +449,7 @@ class SqlServer:
         s, known = self.settings, self.known
         if not known:
             raise Unavailable("No tables have been picked yet.")
-        with self.open(s, again=True) as db:
+        with self.open(s) as db:
             if problem := db.writes(s["tables"]):
                 raise Unavailable(problem)
             tables = db.tables(s["tables"])

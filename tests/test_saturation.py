@@ -4,6 +4,7 @@ import json
 import time
 
 import httpx
+import pytest
 
 from conftest import FAKE_ENGINE
 from tools.paced_client import PacedClient
@@ -13,8 +14,13 @@ def body(text, **kwargs):
     return dict(messages=[dict(role="user", content=text)], max_tokens=64, **kwargs)
 
 
-def test_uncapped_burst_accounts_for_refusals_and_another_user_gets_a_turn(make_server):
-    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1)
+@pytest.mark.parametrize(("options", "capacity", "refused"), [
+    ((), 96, 0),
+    (("--max-queue", 64), 64, 12),
+], ids=["default", "previous-limit"])
+def test_uncapped_burst_and_another_user_gets_a_turn(make_server, options, capacity, refused):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--parallel", 1, *options)
+    assert s.health["max_queue"] == capacity
     member = s.post("/api/users", json={"username": "reader", "password": "reader-test-123"}).json()
     key = s.post("/api/keys", json={"name": "second", "user": member["id"]}).json()["key"]
     path = "/v1/chat/completions"
@@ -45,22 +51,28 @@ def test_uncapped_burst_accounts_for_refusals_and_another_user_gets_a_turn(make_
                     if "started" in line:
                         break
                 jobs = [asyncio.create_task(send(i)) for i in range(45)]
-                await queued(33)
+                await queued(len(jobs) - refused)
                 deadline = time.monotonic() + 10
-                while sum(job.done() for job in jobs) < 12:
+                while sum(job.done() for job in jobs) < refused:
                     assert time.monotonic() < deadline
                     await asyncio.sleep(.02)
                 other = asyncio.create_task(send(999, **{"X-API-Key": key}))
-                await queued(34)
+                await queued(len(jobs) - refused + 1)
+                monitor = (await client.get("/api/monitor")).json()
+                assert monitor["max_queue"] == capacity and monitor["queue_waiting_bytes"] > 0
+                assert not monitor["queue_reserved_places"] and not monitor["restart_waiting_bytes"]
             results = await asyncio.gather(*jobs, other)
             assert len(set(rid for rid, _ in results)) == 46
-            assert sum(status == 503 for _, status in results) == 12 and results[-1][1] == 200
+            assert sum(status == 503 for _, status in results) == refused and results[-1][1] == 200
             assert not (await client.get("/health")).json()["waiting"]
 
     asyncio.run(run())
     starts = s.engine_requests()
-    assert len(starts) == 35 and starts[1]["extras"]["seed"] == 999
-    assert s.get("/api/monitor").json()["queue_refusals"]["owner"] == 12
+    assert len(starts) == 47 - refused and starts[1]["extras"]["seed"] == 999
+    monitor = s.get("/api/monitor").json()
+    assert monitor["queue_refusals"] == ({"owner": refused} if refused else {})
+    assert not monitor["queue_waiting_bytes"]
+    assert "llm_server_queue_waiting_bytes 0\n" in s.get("/metrics").text
 
 
 def test_reconnect_to_delayed_work_executes_one_write(make_server):

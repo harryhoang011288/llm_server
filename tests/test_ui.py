@@ -189,6 +189,77 @@ def test_canvas_branch_and_passage(browser, make_server):
     assert not pg.errors
 
 
+def test_canvas_failed_save_can_be_discarded_or_retried(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Original")
+    pg.wait_for_function("!current._dirty")
+    answer_menu(pg, "Open in Canvas")
+    pg.fill("#canvasText", "First version")
+    pg.click("#canvasSave")
+    pg.wait_for_selector("#canvasStatus:text-is('Saved')")
+    pg.fill("#canvasText", "Rejected version")
+    path = "**/app/v1/conversations/*"
+    pg.route(path, lambda r: r.fulfill(status=503, json={"detail": "Storage unavailable"}))
+    with pg.expect_response(path):
+        pg.click("#canvasSave")
+    pg.wait_for_selector("#canvasSave:enabled")
+    assert "Storage unavailable" in pg.inner_text("#canvasStatus")
+    assert pg.input_value("#canvasText") == "Rejected version" and pg.is_enabled("#canvasSave")
+    pg.keyboard.press("Escape")
+    answer_question(pg, "Discard")
+    answer_menu(pg, "Open in Canvas")
+    assert pg.input_value("#canvasText") == "First version"
+    pg.fill("#canvasText", "Next version")
+    pg.click("#canvasSave")
+    pg.wait_for_selector("#canvasStatus:has-text('Storage unavailable')")
+    pg.unroute(path)
+    pg.click("#canvasSave")
+    pg.wait_for_selector("#canvasStatus:text-is('Saved')")
+    pg.reload()
+    ready(pg)
+    answer_menu(pg, "Open in Canvas")
+    assert pg.input_value("#canvasText") == "Next version" and not pg.errors
+
+
+def test_canvas_edits_while_saving(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Text")
+    pg.wait_for_function("!current._dirty")
+    answer_menu(pg, "Open in Canvas")
+    held = []
+    pg.route("**/app/v1/conversations/*", lambda r: held.append(r))
+    pg.fill("#canvasText", "First version")
+    with pg.expect_request("**/app/v1/conversations/*"):
+        pg.click("#canvasSave")
+    assert pg.is_disabled("#canvasSave") and "Saving" in pg.inner_text("#canvasStatus")
+    pg.fill("#canvasText", "Later changes")
+    held[0].continue_()
+    pg.wait_for_selector("#canvasSave:enabled")
+    assert pg.inner_text("#canvasStatus") == "Unsaved changes"
+    pg.fill("#canvasText", "First version")
+    pg.click("#canvasClose")
+    pg.wait_for_selector("#canvas", state="hidden")
+    assert pg.is_hidden("dialog.alert") and not pg.errors
+
+
+def test_canvas_landscape_space(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 640, "height": 320}, is_mobile=True, has_touch=True)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    send(pg, "Check my table")
+    answer_menu(pg, "Open in Canvas")
+    pg.select_option("#canvasMode", "csv")
+    pg.fill("#canvasText", "Team,Score\nWest,10\nEast,25")
+    pg.wait_for_selector("#canvasPreview meter")
+    for width, height in [(640, 320), (320, 480)]:
+        pg.set_viewport_size({"width": width, "height": height})
+        assert pg.eval_on_selector_all(".canvasPanes > *", "els => els.every(el => el.clientHeight >= 125)")
+        assert pg.eval_on_selector("#canvas .body", "el => el.scrollWidth <= el.clientWidth")
+    assert not pg.errors
+
+
 def test_reasoning_choice_and_memory_normalization(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
@@ -267,8 +338,10 @@ def test_page_works_with_its_own_policy(browser, make_server):
     pg.fill("#input", "Here is code\n```python\nprint('hi')\n```")
     pg.keyboard.press("Enter")
     pg.wait_for_selector(".msg.assistant pre code.hljs", timeout=30000)
-    for name in ("general", "answers", "voice", "performance", "about"):
+    for name in ("general", "answers", "performance", "about"):
         setting(pg, name)
+        if name == "general":
+            pg.click("#voiceOptions summary")
     assert pg.evaluate("refused") == [] and pg.errors == []
     ran, refused = pg.evaluate("""() => new Promise(done => {
       const script = document.createElement("script");
@@ -295,9 +368,13 @@ def test_member_sees_limited_page(browser, make_server):
     assert vis == {"web": False, "thinking": False, "attachBtn": False, "docs": True}
     setting(pg, "account")
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
+    assert pg.is_hidden("#accountAdvanced")
     pg.click("#settingsBack")
     assert pg.is_visible("#usageBtn") and pg.locator("#settings [data-admin]:visible").count() == 0
+    assert pg.locator(".settingsNav h3:visible").all_inner_texts() == ["Chat", "Activity and support"]
     assert pg.is_hidden("#perf")
+    setting(pg, "general")
+    assert pg.is_hidden("#attachmentSettings")
     close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "first")
@@ -306,6 +383,37 @@ def test_member_sees_limited_page(browser, make_server):
     send(pg, "second")
     assert "limit of 1 messages" in pg.locator("#messages .error").last.inner_text()
     assert pg.errors == []
+
+
+def test_settings_groups_follow_access(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "performance")
+    pg.wait_for_selector("#perfParallel")
+    groups = pg.locator(".settingsNav h3:visible")
+    assert groups.all_inner_texts() == ["Chat", "Tools and data", "Server", "Activity and support"]
+    assert pg.locator(".settingsNav .row:visible").all_inner_texts()[1:] == [
+        "General", "Answers", "Instructions and style", "Knowledge base", "Tools and web search", "SQL Server",
+        "Models", "Performance", "Users", "Apps and devices", "Usage", "Self-check", "About"]
+    assert pg.locator(".settingsNav .body").evaluate("e => e.scrollHeight <= e.clientHeight")
+    close_settings(pg)
+
+    # A remembered admin page must close if the account can no longer access it.
+    account = s.get("/api/me").json()
+    account["user"].update(role="member", manages={"documents": ["Company"]})
+    pg.route("**/api/me", lambda r: r.fulfill(json=account))
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#theme")
+    assert groups.all_inner_texts() == ["Chat", "Tools and data", "Activity and support"]
+    assert pg.is_visible("#kbBtn") and pg.is_hidden("#usersBtn")
+    assert pg.get_attribute('[data-pane="general"]', "aria-current") == "page"
+    close_settings(pg)
+    account["user"]["manages"] = {"members": ["staff"]}
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#usersBtn")
+    assert groups.all_inner_texts() == ["Chat", "Server", "Activity and support"]
+    assert pg.is_hidden("#kbBtn") and not pg.errors
 
 
 def test_roles_in_settings(browser, make_server):
@@ -485,6 +593,123 @@ def test_connecting_a_sql_server(browser, make_server):
     assert not pg.errors
 
 
+def database_page(browser, make_server, width=1100):
+    pg = page(browser, make_server("--model", "echo"), width=width)
+    ready(pg)
+    saved = {"server": "shop.local", "database": "Shop", "username": "reader", "password_set": True,
+             "set_up": True, "encrypt": True, "tables": ["dbo.Orders"]}
+    pg.route("**/api/database", lambda route: route.fulfill(json=saved))
+    setting(pg, "database")
+    pg.wait_for_selector("#dbState:has-text('In use')")
+    return pg
+
+
+def test_database_edits_clear_old_tables_and_ignore_a_late_check(browser, make_server):
+    pg = database_page(browser, make_server)
+    pg.evaluate("""() => {
+      const check = {version:'SQL Server', login:'reader', tables:[{id:'dbo.Orders'}]};
+      const original = api;
+      api = (path, ...args) => {
+        if (path !== '/api/database/check') return original(path, ...args);
+        if (window.finishCheck) return Promise.resolve(check);
+        return new Promise(resolve => { window.finishCheck = () => resolve(check); });
+      };
+    }""")
+    pg.click("#dbConnect")
+    pg.fill("#dbName", "Archive")
+    pg.evaluate("finishCheck()")
+    assert pg.is_hidden("#dbPick") and pg.is_enabled("#dbConnect")
+    assert "Connected" not in pg.inner_text("#dbState")
+    assert "Saved" in pg.get_attribute("#dbPassword", "placeholder")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert not pg.is_checked("#dbTables input") and pg.is_disabled("#dbSave")
+    pg.check("#dbTables input")
+    pg.fill("#dbServer", "other.local")
+    assert pg.is_hidden("#dbPick") and not pg.locator("#dbTables input").count()
+    assert "Saved" not in pg.get_attribute("#dbPassword", "placeholder")
+    assert pg.locator("#dbPassword").evaluate("x => x.required")
+    pg.fill("#dbServer", "shop.local")
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    pg.uncheck("#dbEncrypt")
+    assert pg.is_hidden("#dbPick")
+    assert not pg.errors
+
+
+def test_database_retry_without_stale_settings(browser, make_server):
+    pg = database_page(browser, make_server, width=375)
+    pg.fill("#dbPassword", "unsaved-test-value")
+    close_settings(pg)
+    pg.route("**/api/database", lambda r: r.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    setting(pg, "database")
+    pg.wait_for_selector("#dbState:has-text('Offline')")
+    assert not pg.input_value("#dbPassword") and not pg.input_value("#dbServer")
+    assert pg.is_hidden("#dbRemove") and pg.is_hidden("#dbForm")
+    pg.click('[data-view="database"] button:text-is("Retry")')
+    pg.wait_for_selector("#dbState:has-text('In use')")
+    assert pg.input_value("#dbName") == "Shop" and pg.is_visible("#dbRemove")
+    assert not pg.errors
+
+
+def test_database_table_filter_selection_and_save(browser, make_server):
+    from llmserver.sql_server import MAX_TABLES
+    pg = database_page(browser, make_server, width=320)
+    names = ["dbo.Orders"] + [f"dbo.Items{i}" for i in range(MAX_TABLES)]
+    pg.route("**/api/database/check", lambda r: r.fulfill(json={
+        "version": "SQL Server", "login": "reader", "tables": [{"id": name} for name in names]}))
+    pg.click("#dbConnect")
+    pg.wait_for_selector("#dbPick")
+    assert pg.is_visible("#dbFilter")
+    pg.fill("#dbFilter", "ITEMS12")
+    assert pg.locator("#dbTables label:visible").all_inner_texts() == ["dbo.Items12"]
+    pg.check("#dbTables input[value='dbo.Items12']")
+    pg.fill("#dbFilter", "nothing")
+    assert "No matching" in pg.inner_text("#dbPick") and "2 selected" in pg.inner_text("#dbPick")
+    pg.fill("#dbFilter", "")
+    assert pg.is_checked("#dbTables input[value='dbo.Orders']")
+    pg.locator("#dbTables input").evaluate_all("rows => rows.slice(0, -1).forEach(x => { if (!x.checked) x.click(); })")
+    assert pg.locator("#dbTables input").last.is_disabled()
+    assert pg.locator("#dbPick").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.locator("#dbTables input").first.uncheck()
+    assert pg.locator("#dbTables input").last.is_enabled()
+    held = []
+    pg.route("**/api/database", lambda route: held.append(route), times=1)
+    with pg.expect_request("**/api/database"):
+        pg.click("#dbSave")
+    assert pg.is_disabled("#dbSave") and pg.is_disabled("#dbRemove") and pg.is_disabled("#dbConnect")
+    assert held[0].request.post_data_json["tables"] == names[1:-1]
+    held[0].fulfill(status=503, json={"detail": "Could not save"})
+    pg.wait_for_selector("dialog.alert:has-text('Could not save')")
+    answer_question(pg, "OK")
+    assert pg.is_enabled("#dbSave") and pg.locator("#dbTables input:checked").count() == MAX_TABLES - 1
+    assert not pg.errors
+
+
+def test_database_reopen_during_a_save(browser, make_server):
+    pg = database_page(browser, make_server)
+    pg.route("**/api/database/check", lambda r: r.fulfill(json={
+        "version": "SQL Server", "login": "reader", "tables": [{"id": "dbo.Stock"}]}))
+    pg.fill("#dbName", "Warehouse")
+    pg.click("#dbConnect")
+    pg.check("#dbTables input")
+    held = []
+    pg.route("**/api/database", lambda route: held.append(route), times=1)
+    with pg.expect_request("**/api/database"):
+        pg.click("#dbSave")
+    saved = {**held[0].request.post_data_json, "set_up": True, "password_set": True}
+    del saved["password"]
+    close_settings(pg)
+    pg.route("**/api/database", lambda r: r.fulfill(json=saved), times=1)
+    setting(pg, "database")
+    assert pg.is_hidden("#dbForm") and pg.is_hidden("#dbRemove")
+    held[0].fulfill(json=saved)
+    pg.wait_for_selector("#dbState:has-text('In use: dbo.Stock.')")
+    assert pg.input_value("#dbName") == "Warehouse"
+    assert pg.is_enabled("#dbConnect") and pg.is_enabled("#dbRemove")
+    assert not pg.errors
+
+
 def test_sql_mode(browser, make_server):
     """The SQL button: only the tables are asked, and the reply shows the statement that ran."""
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"PYTHONPATH": str(FAKES / "driver")})
@@ -523,6 +748,13 @@ def test_sql_mode(browser, make_server):
     ready(pg)
     pg.wait_for_selector(".ranSql summary")
     pg.wait_for_selector("#sqlMode[aria-pressed=true]")
+    pg.clock.install()
+    pg.route("**/api/tools", lambda route: route.fulfill(status=502), times=1)  # an update: the server is away for a moment
+    pg.evaluate("loadTools()")
+    pg.clock.run_for(1000)
+    assert pg.get_attribute("#sqlMode", "aria-pressed") == "true"
+    with pg.expect_response(lambda r: r.url.endswith("/api/tools") and r.ok):
+        pg.clock.run_for(15000)                                                # and the page asks again by itself
     pg.click("#sqlMode")
     with pg.expect_request("**/chat/completions") as asked:
         send(pg, "Hello")
@@ -556,9 +788,14 @@ def test_second_sign_in_step_and_activity(browser, make_server):
     pg.wait_for_selector("#stepBody .err:has-text('That code')")
     pg.fill("#stepBody [name=code]", second_step.code(secret, int(time.time()) // 30))
     pg.click("#stepBody button:has-text('Turn on')")
+    pg.wait_for_selector("#stepBody .codes", state="visible", timeout=5000)
     recovery = pg.inner_text("#stepBody .codes").split()
     assert len(recovery) == 8
+    pg.keyboard.press("Escape")
+    answer_question(pg, "Go back")
+    assert pg.is_visible("#stepBody .codes")
     pg.click("#stepBody button:has-text('I saved them')")
+    pg.wait_for_selector("#stepBody .codes", state="detached")
     account("Sign out")
     pg.wait_for_url("**/login")
 
@@ -585,6 +822,142 @@ def test_second_sign_in_step_and_activity(browser, make_server):
     pg.click("#stepBody button:has-text('Turn off')")
     pg.wait_for_selector("#stepPanel", state="hidden")
     assert s.get("/api/me").json()["user"]["second_step"] is False and pg.errors == []
+
+
+def test_authenticator_setup_on_phone(browser, make_server):
+    """A failed setup can be retried. The one-time codes fit and require a deliberate dismissal."""
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    ctx = browser.new_context(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    pg = page(browser, s, ctx=ctx)
+    ready(pg)
+    pending = []
+    pg.route("**/api/me/second-step/new", lambda r: pending.append(r), times=1)
+    codes = [f"abcde-fghi{i}" for i in range(8)]
+    pg.route("**/api/me/second-step", lambda r: pending.append(r), times=1)
+    setting(pg, "account")
+    open_setup = pg.locator("#account button:has-text('Second sign-in step')")
+    with pg.expect_request("**/api/me/second-step/new"):
+        open_setup.click()
+    pg.wait_for_selector("#stepBody [role=status]:has-text('Loading')")
+    pg.click("#stepPanel .back")
+    pg.route("**/api/me/second-step/new", lambda r: r.fulfill(status=503, json={"detail": "Try later"}), times=1)
+    open_setup.click()
+    pg.wait_for_selector("#stepBody [role=status]:has-text('Try later')")
+    pg.click("#stepBody button:has-text('Retry')")
+    pg.wait_for_selector("#stepBody .qr svg")
+    assert pg.evaluate("!document.activeElement.matches('input')")   # the keyboard mustn't cover the QR code
+    pg.fill("#stepBody [name=code]", "123456")
+    with pg.expect_request_finished(lambda req: req.url.endswith("/api/me/second-step/new")):
+        pending.pop().fulfill(json={"secret": "OLD", "link": "old"})
+    with pg.expect_request("**/api/me/second-step"):
+        pg.click("#stepBody [type=submit]")
+    assert pending[0].request.post_data_json["code"] == "123456"     # the late response didn't replace the form
+    pg.click("#stepClose")
+    pg.wait_for_selector("dialog.alert:has-text('Leave setup?')")
+    pending.pop().fulfill(json={"recovery": codes})
+    pg.wait_for_selector("#stepBody .codes")
+    answer_question(pg, "Close")                 # the answer was about leaving setup, before the codes arrived
+    assert pg.is_visible("#stepBody .codes")
+    assert pg.inner_text("#stepBody .codes").split() == codes
+    assert pg.locator("#stepBody").evaluate("b => b.scrollTop === 0 && b.scrollWidth <= b.clientWidth")
+    assert pg.locator("#stepBody .codes").evaluate("c => c.scrollWidth <= c.clientWidth")
+    pg.evaluate("document.documentElement.style.fontSize = '22px'")
+    assert pg.locator("#stepBody .codes").evaluate("c => c.scrollWidth <= c.clientWidth")
+    pg.evaluate("document.documentElement.style.fontSize = ''")
+    pg.evaluate("navigator.clipboard.writeText = async text => { window.copied = text; }")
+    pg.click("#stepBody button:text-is('Copy')")
+    assert pg.evaluate("window.copied") == "\n".join(codes)
+    pg.click("#stepClose")
+    answer_question(pg, "Go back")
+    assert pg.is_visible("#stepBody .codes")
+    pg.click("#stepPanel .back")
+    answer_question(pg, "Close")
+    pg.wait_for_selector("#account")
+    pg.wait_for_selector("#stepBody .codes", state="detached")
+    assert not pg.errors
+    ctx.close()
+
+
+def test_home_network_switch(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "#connectBtn")
+    toggle = pg.locator("#lanAccess")
+    toggle.click()
+    sync_api.expect(pg.locator("#lanError")).to_contain_text("password")
+    sync_api.expect(toggle).not_to_be_checked()
+    set_password(s, "admin-password")
+    for enabled in (True, False):
+        toggle.click()
+        sync_api.expect(toggle).to_be_enabled()
+        assert toggle.is_checked() is enabled
+        assert s.get("/api/connect").json()["lan_enabled"] is enabled
+    assert not pg.errors
+
+
+def test_tailscale_switch_and_phone_qr(browser, make_server, tmp_path):
+    s = make_server("--model", "echo", env={"LLM_TAILSCALE": str(FAKES / "fake_tailscale.py"),
+                                            "FAKE_TS_FILE": str(tmp_path / "serve.json")})
+    pg = page(browser, s)
+    ready(pg)
+    requests = []
+    pg.on("request", lambda r: requests.append(r.url))
+    setting(pg, "general")
+    pg.wait_for_selector('#settings [data-pane="performance"]')
+    assert not pg.locator('[data-pane="phone"]').count()
+    setting(pg, "#connectBtn")
+    toggle = pg.locator("#tailscaleAccess")
+    pg.wait_for_selector("#sharingPassword")
+    assert requests.count(s.url + "/api/connect") == 1 and s.url + "/api/remote" not in requests
+    toggle.click()
+    sync_api.expect(pg.locator("#lanError")).to_contain_text("password")
+    sync_api.expect(toggle).not_to_be_checked()
+    set_password(s, "test-admin-password")
+    toggle.click()
+    sync_api.expect(pg.locator("#cAddr")).to_contain_text("https://gaming-pc.tail1234.ts.net")
+    assert toggle.is_checked() and not pg.is_checked("#lanAccess")
+    pg.wait_for_selector("#phone .qr svg")
+    assert pg.get_attribute("#phoneLink", "href") == "https://gaming-pc.tail1234.ts.net"
+    assert pg.is_hidden("#sharingPassword")
+    pg.click("#connect .back")
+    setting(pg, "#connectBtn")
+    pg.wait_for_selector("#phone .qr svg")
+    assert toggle.is_checked()
+    toggle.click()
+    sync_api.expect(toggle).to_be_enabled()
+    assert pg.is_hidden("#phone") and not pg.get_attribute("#phoneLink", "href")
+    assert not toggle.is_checked() and "gaming-pc" not in pg.inner_text("#cAddr")
+    assert not pg.errors
+
+
+def test_sharing_status_refresh_and_remote_admin(browser, make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "test-admin-password")
+    pg = page(browser, s)
+    ready(pg)
+    info = s.get("/api/connect").json()
+    info["tailscale"].update(installed=False, problem="Install Tailscale and refresh.")
+    pg.route("**/api/connect", lambda r: r.fulfill(json=info))
+    setting(pg, "#connectBtn")
+    pg.wait_for_selector("#tailscaleRefresh")
+    assert pg.is_disabled("#tailscaleAccess") and "Enable phone access" in pg.inner_text("#tailscaleHint")
+    info["tailscale"].update(installed=True, problem=None)
+    pg.click("#tailscaleRefresh")
+    sync_api.expect(pg.locator("#tailscaleAccess")).to_be_enabled()
+    assert pg.is_hidden("#tailscaleRefresh") and pg.is_hidden("#phone")
+
+    remote = page(browser, s, remote=True)
+    remote.fill("#user", "admin")
+    remote.fill("#pw", "test-admin-password")
+    remote.click("#go")
+    remote.wait_for_url(s.url + "/")
+    ready(remote)
+    setting(remote, "#connectBtn")
+    sync_api.expect(remote.locator("#cKeyForm button")).to_be_enabled()
+    assert remote.is_hidden("#lanControls") and remote.is_hidden("#phone")
+    assert not remote.errors and not pg.errors
 
 
 def test_key_limits_and_usage_on_phone(browser, make_server):
@@ -794,7 +1167,7 @@ def test_settings_opened_before_the_page_knows_who_you_are(browser, make_server)
     pg.click("#toggleSettings")
     pg.wait_for_timeout(300)
     assert not pg.is_visible('#settings [data-pane="performance"]')
-    with pg.expect_request("**/api/remote"):    # phone access
+    with pg.expect_request("**/app/v1/settings"):
         answer()
     setting(pg, "performance")
     pg.wait_for_selector("#perfParallel", timeout=10000)
@@ -843,6 +1216,88 @@ def test_drafts_theme_and_shortcuts(browser, make_server):
     pg.click(".chat-item")
     assert pg.input_value("#input") == "follow up"
     assert not pg.errors
+
+
+def test_edit_last_message_keeps_history_and_draft(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    send(pg, "Original question")
+    pg.fill("#input", "Follow-up draft")
+    pg.set_input_files("#fileInput", {"name": "later.txt", "mimeType": "text/plain", "buffer": b"notes"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    edit = pg.locator('.user [aria-label="Edit"]')
+    edit.click()
+    assert pg.input_value("#input") == "Original question"
+    assert pg.locator(".msg").count() == 2 and pg.is_hidden("#attachments .chip")
+    pg.fill("#input", "Unfinished edit")
+    pg.keyboard.press("Escape")
+    assert pg.input_value("#input") == "Follow-up draft"
+    assert "later.txt" in pg.inner_text("#attachments")
+    edit.click()
+    pg.click("#cancelEdit")
+    assert pg.input_value("#input") == "Follow-up draft" and pg.locator("#input:focus").count()
+    edit.click()
+    send(pg, "Updated question")
+    assert pg.locator(".msg").count() == 2
+    assert "Updated question" in pg.inner_text(".assistant") and "later.txt" not in pg.inner_text("#messages")
+    assert pg.input_value("#input") == "Follow-up draft" and "later.txt" in pg.inner_text("#attachments")
+    pg.wait_for_function("!current._dirty")
+    edit.click()
+    pg.fill("#input", "Discard on reload")
+    pg.reload()
+    ready(pg)
+    assert pg.input_value("#input") == "Follow-up draft"
+    assert "Updated question" in pg.inner_text(".assistant")
+    assert pg.inner_text("#titleText") == "Updated question"
+    choose(pg, pg.locator("#chatTitle"), "Rename")
+    pg.fill("dialog.alert input", "My custom title")
+    answer_question(pg, "Rename")
+    pg.wait_for_selector('#titleText:text-is("My custom title")')
+    edit.click()
+    send(pg, "Final question")
+    assert pg.inner_text("#titleText") == "My custom title" and not pg.errors
+
+
+def test_copy_feedback_and_blocked_clipboard(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "A note")
+    pg.evaluate("""() => {
+      Object.defineProperty(navigator, "clipboard", {value: {writeText: async text => { window.copied = text; }}});
+    }""")
+    copy = pg.locator('.assistant .act[title="Copy"]')
+    copy.dblclick()
+    assert pg.evaluate("window.copied") == "You said: A note"
+    assert copy.get_attribute("aria-label") == "Copied"
+    pg.wait_for_timeout(1350)  # both clicks' feedback has expired
+    assert copy.locator("use").get_attribute("href") == "#i-copy"
+    pg.evaluate("""() => {
+      navigator.clipboard.writeText = async () => { throw new Error("denied"); };
+      document.execCommand = () => false;
+    }""")
+    copy.click()
+    assert copy.get_attribute("aria-label") == "Copy"
+    assert pg.is_visible("dialog.alert:has-text('clipboard')")
+    answer_question(pg, "OK")
+    assert copy.evaluate("b => document.activeElement === b") and not pg.errors
+
+
+def test_read_aloud_controls_and_leaving_chat(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("""() => {
+      speechSynthesis.speak = utterance => { window.reading = utterance.text; };
+      speechSynthesis.cancel = () => { window.reading = null; };
+    }""")
+    send(pg, "A personal message")
+    pg.click('.assistant [aria-label="Read"]')
+    assert "personal message" in pg.evaluate("window.reading")
+    assert pg.locator('.assistant [aria-label="Stop"]:focus').count()
+    pg.keyboard.press("Enter")
+    assert pg.evaluate("window.reading") is None and pg.locator('.assistant [aria-label="Read"]:focus').count()
+    pg.click('.assistant [aria-label="Read"]')
+    pg.click("#newChat")
+    assert pg.evaluate("window.reading") is None and not pg.errors
 
 
 def test_code_download_and_timestamps(browser, make_server):
@@ -967,6 +1422,55 @@ window.SpeechRecognition = class {
 };"""
 
 
+def test_general_restores_voice_and_handles_image_ocr(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 1100, "height": 800})
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate("localStorage.setItem('llm_settings_pane', 'voice')")
+    pg.click("#toggleSettings")
+    pg.wait_for_selector("#rate")
+    assert pg.inner_text("#settingsTitle") == "General"
+    assert pg.evaluate("localStorage.getItem('llm_settings_pane')") == "general"
+    assert pg.is_visible("#searchKey") and pg.is_visible("#canvasKey")
+    shortcut = pg.locator('#settings .row span:text-is("New chat")')
+    assert shortcut.is_hidden()
+    pg.click('#settings summary:text("Other shortcuts")')
+    assert shortcut.is_visible()
+    pg.fill("#rate", "1.4")
+    pg.check("#autoRead")
+    close_settings(pg)
+    pg.reload()
+    ready(pg)
+    setting(pg, "general")
+    pg.click("#voiceOptions summary")
+    assert pg.input_value("#rate") == "1.4" and pg.is_checked("#autoRead")
+    pg.check("#ocrInput")
+    close_settings(pg)
+    pg.route("**/app/v1/files/extract", lambda r: r.fulfill(json={"text": "Invoice", "tokens_estimate": 2}))
+    pg.set_input_files("#fileInput", {"name": "scan.png", "mimeType": "image/png", "buffer": b"sample"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    assert pg.evaluate("pendingFiles[0].text") == "Invoice" and not pg.errors
+    ctx.close()
+
+
+def test_general_voice_capabilities(browser, make_server):
+    s = make_server("--model", "echo")
+    for can_dictate in (True, False):
+        ctx = browser.new_context()
+        ctx.add_init_script("Object.defineProperty(window, 'speechSynthesis', {value: undefined});"
+                            "window.SpeechRecognition = window.webkitSpeechRecognition = undefined;" +
+                            (FAKE_SPEECH if can_dictate else ""))
+        pg = page(browser, s, ctx=ctx)
+        ready(pg)
+        setting(pg, "general")
+        assert pg.is_visible("#voiceOptions") == can_dictate
+        if can_dictate:
+            pg.click("#voiceOptions summary")
+            assert pg.is_visible("#voiceLang") and pg.is_hidden("#voiceOutput")
+        assert not pg.errors
+        ctx.close()
+
+
 def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     s = make_server("--model", "echo")
     # No speech recognition in this browser: no microphone button
@@ -976,6 +1480,9 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     pg.goto(s.url + "/")
     ready(pg)
     assert pg.locator("#micBtn").is_hidden()
+    setting(pg, "general")
+    pg.click("#voiceOptions summary")
+    assert pg.is_hidden("#voiceLang") and pg.is_visible("#rate")
     ctx.close()
     # With it (a stand-in, as headless browsers have no microphone): spoken words land in the message box
     ctx = browser.new_context(viewport={"width": 1100, "height": 800})
@@ -1015,15 +1522,17 @@ def test_voice_input_export_and_self_check(browser, make_server, tmp_path):
     ctx.close()
 
 
+MANUAL_SPEECH = """window.SpeechRecognition = class {
+  start() { window.lastSpeech = this; window.lateResult = this.onresult; window.lateEnd = this.onend; this.onstart?.(); }
+  stop() { this.stopped = true; }
+  abort() { this.aborted = true; }
+};"""
+
+
 def test_late_voice_result_cannot_replace_another_chat_draft(browser, make_server):
-    s = make_server("--model", "echo")
     ctx = browser.new_context()
-    ctx.add_init_script("""window.SpeechRecognition = class {
-      start() { window.lastSpeech = this; window.lateResult = this.onresult; window.lateEnd = this.onend; }
-      abort() { this.aborted = true; }
-    };""")
-    pg = ctx.new_page()
-    pg.goto(s.url + "/")
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
     ready(pg)
     send(pg, "First conversation")
     pg.fill("#input", "Original text")
@@ -1039,6 +1548,71 @@ def test_late_voice_result_cannot_replace_another_chat_draft(browser, make_serve
     assert pg.get_attribute("#micBtn", "aria-pressed") == "true"
     pg.click(".chat-item")
     assert pg.input_value("#input") == "Original text"
+    ctx.close()
+
+
+def test_dictation_preserves_manual_edits_and_search_focus(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.fill("#input", "Draft")
+    pg.click("#micBtn")
+    pg.evaluate("lateResult({results:[[{transcript:'one'}]]})")
+    pg.evaluate("lateResult({results:[[{transcript:'two'}]]})")
+    assert pg.input_value("#input") == "Draft two"
+    assert pg.inner_text("#voiceStatus") == "Listening…"
+    assert pg.locator("#form").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.fill("#input", "Corrected by hand")
+    pg.evaluate("lateResult({results:[[{transcript:'three'}]]})")
+    assert pg.input_value("#input") == "Corrected by hand"
+    assert pg.evaluate("lastSpeech.aborted") and pg.get_attribute("#micBtn", "aria-pressed") == "false"
+    pg.click("#micBtn")
+    pg.click("#micBtn")
+    assert pg.evaluate("lastSpeech.stopped")
+    assert "Finishing" in pg.inner_text("#voiceStatus")
+    pg.click("#findOpen")
+    pg.evaluate("lateResult({results:[[{transcript:'final'}]]}); lateEnd()")
+    assert pg.input_value("#input") == "Corrected by hand final"
+    assert not pg.inner_text("#voiceStatus")
+    assert pg.evaluate("document.activeElement.id") == "findQuery"
+    assert not pg.errors
+    ctx.close()
+
+
+def test_voice_error_releases_the_microphone(browser, make_server):
+    ctx = browser.new_context()
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.fill("#input", "My text")
+    pg.click("#micBtn")
+    pg.evaluate("lastSpeech.onerror({error:'not-allowed'})")
+    pg.wait_for_selector("dialog.alert:has-text('microphone is blocked')")
+    assert pg.get_attribute("#micBtn", "aria-pressed") == "false" and not pg.inner_text("#voiceStatus")
+    answer_question(pg, "OK")
+    pg.evaluate("lateResult({results:[[{transcript:'old'}]]})")
+    assert pg.input_value("#input") == "My text"
+    assert not pg.errors
+    ctx.close()
+
+
+def test_escape_stops_dictation_without_cancelling_the_edit(browser, make_server):
+    ctx = browser.new_context()
+    ctx.add_init_script(MANUAL_SPEECH)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    send(pg, "Original")
+    pg.fill("#input", "Next question")
+    pg.click(".user .act[aria-label=Edit]")
+    pg.click("#micBtn")
+    pg.evaluate("lateResult({results:[[{transcript:'correction'}]]})")
+    pg.keyboard.press("Escape")
+    assert pg.is_visible("#editBar") and pg.input_value("#input") == "Original correction"
+    assert pg.get_attribute("#micBtn", "aria-pressed") == "false"
+    pg.keyboard.press("Escape")
+    assert pg.is_hidden("#editBar") and pg.input_value("#input") == "Next question"
+    assert not pg.errors
     ctx.close()
 
 
@@ -1079,6 +1653,93 @@ def test_export_fidelity_and_reasoning_consent(browser, make_server):
     assert not pg.errors
 
 
+def test_export_uses_the_chat_loaded_for_consent(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate("""() => {
+      chats = [{id:'other', title:'Saved elsewhere', updated:Date.now()}];
+      renderSidebar();
+    }""")
+    requests = []
+
+    def load_chat(route):
+        requests.append(route.request.url)
+        route.fulfill(json={"id": "other", "title": "Saved elsewhere", "messages": [{
+            "role": "assistant", "answer": "See [1]", "reasoning": f"Read {len(requests)}",
+            "searches": [{"kind": "docs", "results": [{"n": 1, "title": "Guide", "url": "/api/kb/file/doc#page=4"}]}]
+        }]})
+
+    pg.route("**/app/v1/conversations/other", load_chat)
+    chat_menu(pg, "Save as Markdown")
+    with pg.expect_download() as download:
+        answer_question(pg, "Include reasoning")
+    md = download.value.path().read_text(encoding="utf-8")
+    assert len(requests) == 1 and "Read 1" in md
+    assert f"[Guide]({s.url}/api/kb/file/doc#page=4)" in md
+    assert pg.inner_text("#titleText") == "New chat"
+    assert not pg.errors
+
+
+def test_export_retry_and_print_failure_cleanup(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    title = pg.title()
+    pg.evaluate("""() => {
+      chats = [{id:'other', title:'Older chat', updated:Date.now()}];
+      renderSidebar();
+      window.print = () => { throw new Error('Printing disabled'); };
+    }""")
+    path = "**/app/v1/conversations/other"
+    chat = {"id": "other", "title": "Older chat", "messages": [{"role": "assistant", "answer": "Private reply"}]}
+    pg.route(path, lambda r: r.fulfill(json=chat), times=1)
+    pg.route(path, lambda r: r.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    chat_menu(pg, "Save as PDF")
+    pg.click("dialog.alert:has-text('Offline') button:text-is('Retry')")
+    pg.wait_for_selector("dialog.alert:has-text('Printing disabled')")
+    assert pg.title() == title and not pg.text_content("#printView")
+    assert not pg.evaluate("document.body.classList.contains('printing')")
+    answer_question(pg, "OK")
+    assert not pg.errors
+
+
+def test_printed_chat_keeps_details_files_and_long_cells(browser, make_server):
+    import io
+    from pypdf import PdfReader
+
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    title = pg.title()
+    answer = ("<details><summary>Notes</summary>Inside the answer</details>\n\n"
+              "~~~js\nconst example = 42;\n~~~\n\nSee [1](https://wrong.example/)\n\n"
+              "| Name | Total |\n| --- | ---: |\n| Value | " + "1" * 180 + "CELLLAST |")
+    pg.evaluate("""answer => {
+      current.messages = [{role:'user',text:'a'.repeat(200)+'QUESTIONLAST'},
+        {role:'assistant',answer, searches:[
+          {kind:'docs', results:[{n:1,title:'Guide',url:'/api/kb/file/ref#page=3'}]},
+          {kind:'tool',files:[{name:'totals.csv'}]}]}];
+      loadedChats.set(current.id, current);
+      chats = [current]; renderSidebar(); renderMessages(); window.print = () => { window.printed = true; };
+    }""", answer)
+    chat_menu(pg, "Save as PDF")
+    pg.wait_for_function("window.printed")
+    pg.emulate_media(media="print")
+    # Chromium dispatches afterprint when pdf() finishes, clearing the print view.
+    assert pg.locator("#printView").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert pg.locator("#printView pre code").evaluate("el => getComputedStyle(el).color === getComputedStyle(document.body).color")
+    pdf = PdfReader(io.BytesIO(pg.pdf()))
+    text = "".join("".join(page.extract_text().split()) for page in pdf.pages)
+    for part in ("Insidetheanswer", "QUESTIONLAST", "CELLLAST", "totals.csv"):
+        assert part in text
+    links = [a.get_object()["/A"].get("/URI") for p in pdf.pages for a in p.get("/Annots", []) if "/A" in a.get_object()]
+    assert s.url + "/api/kb/file/ref#page=3" in links and "https://wrong.example/" not in links
+    pg.emulate_media(media="screen")
+    assert pg.title() == title and not pg.text_content("#printView")
+    assert not pg.locator("#messages .md details").evaluate("el => el.open")
+    assert not pg.errors
+
+
 def test_chat_organization_and_find(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
@@ -1115,6 +1776,52 @@ def test_chat_organization_and_find(browser, make_server):
     assert not pg.is_visible("#findBar")
     pg.locator(".star").first.click()
     pg.wait_for_function("searchHits?.length === 1")
+    assert not pg.errors
+
+
+def test_failed_chat_delete_preserves_current_work(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    ready(pg)
+    send(pg, "Still here")
+    pg.wait_for_function("!current._dirty")
+    pg.fill("#input", "Working draft")
+    pg.set_input_files("#fileInput", {"name": "draft.txt", "mimeType": "text/plain", "buffer": b"draft"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    pg.route("**/app/v1/conversations/*", lambda r: r.fulfill(status=503, json={"detail": "Delete failed"}))
+    choose(pg, pg.locator("#chatTitle"), "Delete")
+    pg.click("dialog.alert button:text-is('Delete')")
+    pg.wait_for_selector("dialog.alert:has-text('Delete failed')")
+    answer_question(pg, "OK")
+    assert pg.inner_text("#titleText") == "Still here"
+    assert pg.input_value("#input") == "Working draft" and "draft.txt" in pg.inner_text("#attachments")
+    assert not pg.errors
+
+
+def test_chat_title_changes_only_after_save_and_updates_search(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Original")
+    pg.wait_for_function("!current._dirty")
+    path = "**/app/v1/conversations/*"
+    pg.route(path, lambda r: r.fulfill(status=409, json={"detail": "Rename failed"}), times=1)
+
+    def rename(title):
+        choose(pg, pg.locator("#chatTitle"), "Rename")
+        pg.fill("dialog.alert input", title)
+        pg.click("dialog.alert button:text-is('Rename')")
+
+    with pg.expect_response(path):
+        rename("Unsaved")
+    pg.wait_for_selector("dialog.alert[open]:has-text('Rename failed')")
+    assert pg.inner_text("#titleText") == "Original" and pg.inner_text(".chat-item .t") == "Original"
+    answer_question(pg, "OK")
+    rename("Unique name")
+    pg.wait_for_selector(".chat-item .t:text-is('Unique name')")
+    pg.fill("#search", "Unique")
+    pg.wait_for_function("searchHits?.length === 1")
+    rename("Different")
+    pg.wait_for_selector("#titleText:text-is('Different')")
+    pg.wait_for_selector(".no-chats:has-text('No matching chats')")
     assert not pg.errors
 
 
@@ -1185,8 +1892,6 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
     pg.wait_for_selector("#sidebar", state="hidden")
     panes = pg.locator("#settings [data-pane]").evaluate_all("rows => rows.map(r => r.dataset.pane)")
     for pane in panes:
-        if pane == "phone":                                  # only on the PC itself, and only with Tailscale
-            continue
         setting(pg, pane)
         assert pg.is_hidden("#settings .settingsNav")
         for more in pg.locator("#settings details:visible > summary").all():
@@ -1224,6 +1929,56 @@ def test_every_sheet_fits_a_small_phone(browser, make_server):
     ctx.close()
 
 
+def test_sign_in_challenge_and_required_password_change(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s, width=320)
+    pg.set_viewport_size({"width": 320, "height": 568})
+    pg.goto(s.url + "/login")
+    pg.route("**/login", lambda r: r.fulfill(status=401, json={"second_step": True}), times=2)
+    pg.fill("#user", "example")
+    pg.fill("#pw", "test-password")
+    for field in ("#user", "#pw"):
+        with pg.expect_request("**/login") as request:
+            pg.click("#go")
+        assert not request.value.post_data_json.get("code")
+        pg.wait_for_selector("#code")
+        assert pg.evaluate("document.activeElement.id === 'code' && !document.getElementById('code').checkValidity()")
+        assert pg.evaluate("document.documentElement.scrollHeight <= innerHeight")
+        pg.fill("#code", "abcde-fghij")
+        pg.fill(field, "different")
+        assert pg.is_hidden("#code") and pg.input_value("#code") == ""
+    pg.route("**/login", lambda r: r.fulfill(json={"must_change": True}), times=1)
+    pg.click("#go")
+    pg.wait_for_selector("#new1")
+    assert pg.is_hidden("#cur") and pg.input_value("#pw") == ""
+    pg.fill("#new1", "a-new-password-1")
+    pg.fill("#new2", "a-new-password-2")
+    pg.click("#cgo")
+    assert "don't match" in pg.inner_text("#cerr") and pg.evaluate("document.activeElement.id") == "new2"
+    pg.fill("#new2", "a-new-password-1")
+    assert not pg.inner_text("#cerr") and not pg.errors
+
+
+def test_failed_sign_out_can_be_retried(browser, make_server):
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-1")
+    pg = page(browser, s, remote=True)
+    pg.fill("#pw", "admin-pass-1")
+    pg.click("#go")
+    pg.wait_for_url(s.url + "/")
+    ready(pg)
+    setting(pg, "account")
+    for fail in (lambda r: r.fulfill(status=503), lambda r: r.abort()):
+        pg.route("**/logout", fail, times=1)
+        pg.click("#account button:has-text('Sign out')")
+        pg.wait_for_selector("dialog.alert:has-text('sign out')", timeout=4000)
+        answer_question(pg, "OK")
+        assert pg.url == s.url + "/" and pg.is_visible("#account")
+    pg.click("#account button:has-text('Sign out')")
+    pg.wait_for_url("**/login")
+    assert not pg.errors
+
+
 def test_password_change_and_sign_in_page(browser, make_server):
     s = make_server("--model", "echo")
     set_password(s, "admin-pass-1")
@@ -1246,7 +2001,9 @@ def test_password_change_and_sign_in_page(browser, make_server):
     pg.fill("#passwordPanel [name=again]", "a-new-password-2")
     pg.click("#passwordPanel [type=submit]")
     assert "don't match" in pg.inner_text("#passwordError")
+    assert pg.evaluate("document.activeElement.name") == "again"
     pg.fill("#passwordPanel [name=again]", "a-new-password-1")
+    assert not pg.inner_text("#passwordError")
     pg.click("#passwordPanel [type=submit]")
     pg.wait_for_selector("dialog.alert:has-text('Password changed')")
     answer_question(pg, "OK")
@@ -1735,6 +2492,84 @@ def start_step_stream(pg, prompt):
     return emit
 
 
+def test_retry_partial_answer_replaces_it_and_stop_restores_it(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    emit = start_step_stream(pg, "Write a story")
+    emit({"type": "text.delta", "text": "Partial story"})
+    emit({"error": {"message": "Connection lost"}})
+    pg.wait_for_selector(".error:has-text('Connection lost')")
+    pg.evaluate("delete window.emitStep")
+    pg.click(".error button:text-is('Retry')")
+    pg.wait_for_function("!!window.emitStep")
+    emit({"type": "text.delta", "text": "Complete story"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"]
+    pg.evaluate("delete window.emitStep")
+    pg.click('.assistant [aria-label="Retry"]')
+    pg.wait_for_function("!!window.emitStep")
+    pg.click("#send")
+    pg.wait_for_selector("#send.primary")
+    assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"]
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"] and not pg.errors
+
+
+def test_reselecting_current_chat_preserves_reply_and_attachments(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=390)
+    emit = start_step_stream(pg, "Still working")
+    pg.fill("#input", "Next question")
+    pg.set_input_files("#fileInput", {"name": "later.txt", "mimeType": "text/plain", "buffer": b"later"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    pg.click("#menuBtn")
+    pg.click(".chat-item.active .t")
+    pg.wait_for_selector("#sidebar", state="hidden")
+    assert pg.inner_text("#send") == "Stop"
+    assert "later.txt" in pg.inner_text("#attachments") and pg.input_value("#input") == "Next question"
+    emit({"type": "text.delta", "text": "Complete"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert pg.inner_text(".assistant .md") == "Complete" and not pg.errors
+
+
+def test_chat_search_while_answering(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    emit = start_step_stream(pg, "Look for a file")
+    pg.fill("#search", "earlier chat")
+    pg.keyboard.press("Escape")
+    assert pg.input_value("#search") == "" and pg.inner_text("#send") == "Stop"
+    pg.keyboard.press("Escape")
+    assert pg.locator("#input:focus").count() and pg.inner_text("#send") == "Stop"
+    pg.fill("#search", "other")
+    emit({"type": "text.delta", "text": "Done"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert pg.locator("#search:focus").count() and pg.input_value("#search") == "other"
+    assert not pg.errors
+
+
+def test_attachment_error_during_reply_and_switching_chats(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    emit = start_step_stream(pg, "Look for news")
+    emit({"plan": ["Search news", "Summarize"], "plan_tools": ["web_search", "answer"], "plan_id": "news"})
+    pg.route("**/app/v1/files/extract", lambda r: r.fulfill(status=400, json={"detail": "Invalid file"}))
+    pg.set_input_files("#fileInput", {"name": "bad.txt", "mimeType": "text/plain", "buffer": b"bad"})
+    pg.wait_for_selector(".error:has-text('Invalid file')")
+    emit({"search": {"kind": "web", "status": "error", "query": "news", "error": "Busy"}})
+    assert pg.is_visible('.taskPlan [data-state=failed]:has-text("Failed")')
+    pg.click("#newChat")
+    pg.fill("#input", "Different draft")
+    pg.wait_for_function("!loadedChats.get(chats[0].id)._generating")
+    assert pg.input_value("#input") == "Different draft" and pg.is_hidden(".taskPlan")
+    pg.click(".chat-item")
+    pg.wait_for_selector('.taskPlan [data-state=stopped]:has-text("Stopped")')
+    assert pg.is_visible('.assistant button:text-is("Resume plan")')
+    assert pg.is_hidden('.assistant [aria-label="Copy"]') and pg.is_hidden('.assistant [aria-label="Read"]')
+    assert not pg.errors
+
+
 def test_continuing_answer_progress(browser, make_server):
     pg = page(browser, make_server("--model", "echo"), width=375)
     emit = start_step_stream(pg, "Write a long answer.")
@@ -1831,6 +2666,7 @@ def test_live_step_progress(browser, make_server):
     assert panel.locator(":scope > details ol").first.evaluate("el => getComputedStyle(el).listStyleType") == "none"
     assert panel.locator("[data-state=done]").count() == 1
     assert panel.locator("[data-state=insufficient]").count() == 1
+    assert "Insufficient evidence" in panel.inner_text()
     emit({"choices": [{"delta": {"content": "No sources were found."}}]})
     emit({"choices": [{"delta": {}, "finish_reason": "stop"}]})
     emit(None)
@@ -1854,21 +2690,54 @@ def test_live_step_progress(browser, make_server):
     assert not pg.errors
 
 
+def test_plan_evidence_stays_open_as_answer_updates(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    emit = start_step_stream(pg, "Check a source")
+    emit({"plan": ["Find sources", "Write", "Review"], "plan_tools": ["web_search", "answer", "verify"]})
+    emit({"search": {"kind": "web", "status": "done", "query": "news",
+                     "results": [{"title": "News", "n": 1, "url": "https://example.org/"}]}})
+    evidence = pg.locator('.taskPlan li[data-state=done] details').first
+    evidence.locator("summary").click()
+    evidence.locator("a").focus()
+    emit({"type": "text.delta", "text": "An answer"})
+    emit({"type": "run.stage", "stage": "checking"})
+    pg.wait_for_selector('[data-state=active]:has-text("Review")')
+    assert evidence.locator("a:focus").count()
+    emit({"type": "answer.checked", "assessment": {"state": "done", "kind": "local checks", "notes": []}})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert evidence.locator("a").is_visible() and evidence.locator("a:focus").count()
+    pg.focus("#input")
+    summary = pg.locator(".taskPlan > summary")
+    summary.click()
+    pg.evaluate("renderMessages()")
+    assert not evidence.locator("a").is_visible()
+    summary.click()
+    assert evidence.locator("a").is_visible() and not pg.errors
+
+
 def test_plan_editor_approval_and_modes(browser, make_server):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, server, width=390)
     ready(pg)
     setting(pg, "answers")
     assert pg.input_value("#planningMode") == "auto"
+    assert pg.locator('[data-view="answers"] select, [data-view="answers"] input').evaluate_all(
+        "fields => fields.map(f => f.id)") == ["planningMode", "reviewPlan", "backgroundRuns"]
+    pg.check("#reviewPlan")
     pg.select_option("#planningMode", "fast")
-    assert pg.is_disabled("#reviewPlan")
+    assert pg.is_hidden("#reviewPlan") and pg.is_hidden("#planRetention")
+    assert pg.is_visible("#backgroundRuns")
     close_settings(pg)
-    send(pg, "Compare apples and pears")
+    with pg.expect_request("**/app/v1/chat/completions") as request:
+        send(pg, "Compare apples and pears")
+    assert not {"plan_checkpoint", "plan_specialists", "plan_preview"} & request.value.post_data_json.keys()
     assert pg.locator(".taskPlan:visible").count() == 0
     assert len(server.engine_requests()) == 1
     setting(pg, "answers")
     pg.select_option("#planningMode", "standard")
-    pg.check("#reviewPlan")
+    assert pg.is_visible("#reviewPlan") and pg.is_checked("#reviewPlan")
+    assert pg.is_visible("#planRetention")
     close_settings(pg)
     pg.fill("#input", "Any news?")
     pg.press("#input", "Enter")
@@ -1876,14 +2745,18 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     assert pg.locator("#planEditor").evaluate("d => d.scrollWidth <= d.clientWidth")
     assert len(server.engine_requests()) == 2
     assert not server.get("/health").json()["active"]
+    pg.locator("#planRows input").first.press("Enter")
+    assert pg.locator("#planEditor[open]").count() and len(server.engine_requests()) == 2
     pg.click("#cancelPlan")
     pg.wait_for_selector("#send.primary")
     assert len(server.engine_requests()) == 2
-    pg.fill("#input", "Any news?")
-    pg.press("#input", "Enter")
+    assert "Plan cancelled" in pg.locator(".user").last.inner_text()
+    pg.click('.user [aria-label="Retry"]')
     pg.wait_for_selector("#planEditor[open]")
+    assert pg.locator(".user").count() == 2 and "Plan cancelled" not in pg.inner_text("#messages")
     pg.click("#addAction")
     pg.locator("#planRows button").last.click()
+    assert pg.locator('#planRows [data-tool="answer"] input:focus').count()
     pg.locator("#planRows button").first.click()
     pg.locator('#planRows [data-tool="answer"] input').fill("Write a short response")
     with pg.expect_request("**/app/v1/chat/completions") as request:
@@ -1900,6 +2773,15 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     pg.reload()
     ready(pg)
     assert pg.input_value("#planningMode") == "standard" and pg.is_checked("#reviewPlan")
+    pg.fill("#input", "Summarize caching in 2 bullets.")
+    pg.press("#input", "Enter")
+    pg.wait_for_selector("#planEditor[open]")
+    pg.locator('#planRows [data-tool="answer"] input').fill("Write 3 bullet points")
+    assert "asked for 2" in pg.inner_text("#planCount")
+    assert "Approve 3 bullets" in pg.inner_text("#approvePlan")
+    pg.locator('#planRows [data-tool="verify"] input').fill("Check 4 bullets")
+    assert pg.is_disabled("#approvePlan")
+    pg.click("#cancelPlan")
     assert not pg.errors
 
 
@@ -2078,8 +2960,6 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     setting(pg, "answers")
     pg.select_option("#planningMode", "standard")
     close_settings(pg)
-    pg.evaluate("document.getElementById('planTokens').value = '400'")
-    pg.evaluate("document.getElementById('planSeconds').value = '60'")
     # Keep the first transport open long enough to pause after the plan frame.
     pg.evaluate("""() => {
         const original = window.fetch;
@@ -2098,7 +2978,8 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
         pg.fill("#input", "Any news on llama.cpp?")
         pg.keyboard.press("Enter")
     body = req.value.post_data_json
-    assert body["plan_checkpoint"] and body["plan_seconds"] == 60 and body["plan_tokens"] == 400
+    assert body["plan_checkpoint"] and body["plan_specialists"]
+    assert "plan_seconds" not in body and "plan_tokens" not in body
     panel = pg.locator(".taskPlan").last
     search = panel.locator('li:has-text("Find release news")')
     search.locator("summary").click()
@@ -2272,7 +3153,7 @@ def test_office_extended_browser(browser, make_server, tmp_path):
     exercise_catalog(browser, server, tmp_path, ocr_available=bool(shutil.which("tesseract") or os.name == "nt"))
 
 
-def test_specialist_roles_and_opt_out(browser, make_server):
+def test_specialist_roles_and_saved_opt_outs(browser, make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, s, width=375)
     ready(pg)
@@ -2286,16 +3167,23 @@ def test_specialist_roles_and_opt_out(browser, make_server):
     trail = panel.locator(".planRoles")
     assert trail.is_visible() and "Analyst (local)" in trail.text_content()
     assert "Reviewer" in trail.text_content() and panel.evaluate("p=>p.scrollWidth<=p.clientWidth")
-    setting(pg, "answers")
-    pg.select_option("#planningMode", "fast")
-    assert not pg.locator("#specialistSetting").is_visible()
-    pg.select_option("#planningMode", "auto")
-    pg.uncheck("#planSpecialists")
+    # Preferences set in an older browser version. Retired limits must never block a send.
+    pg.evaluate("""() => {
+        localStorage.setItem("llm_plan_specialists", "off");
+        localStorage.setItem("llm_keep_plan", "off");
+        localStorage.setItem("llm_planSeconds", "1801");
+        localStorage.setItem("llm_planTokens", "400");
+    }""")
     pg.reload()
     ready(pg)
+    setting(pg, "answers")
+    assert pg.is_hidden("#planRetention")
+    close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as req:
         send(pg, q)
-    assert not req.value.post_data_json["plan_specialists"]
+    body = req.value.post_data_json
+    assert not body["plan_specialists"] and not body["plan_checkpoint"]
+    assert "plan_seconds" not in body and "plan_tokens" not in body
     assert not pg.errors
 
 
@@ -2316,11 +3204,73 @@ def test_office_workflows_browser(browser, make_server, tmp_path):
         exercise(browser, server, tmp_path, site)
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_plan_survives_reload(browser, make_server, background):
+    pg = page(browser, make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf"), width=375)
+    ready(pg)
+    pg.evaluate("""background => {
+        $("planningMode").value = "standard";
+        $("backgroundRuns").checked = background;
+    }""", background)
+    for prompt, verdict in [("Summarize caching in 2 bullets.", "insufficient"), ("Compare apples and pears.", "done")]:
+        send(pg, prompt)
+        pg.wait_for_function("!controller && !!current.messages.at(-1).answer && !current._dirty")
+        state = """() => {
+          const m = current.messages.at(-1);
+          return [m.assessment.state, m.verification, m.progress.map(r => [r.id, r.state]), m.runMode, m.specialists];
+        }"""
+        before = pg.evaluate(state)
+        assert before[0] == verdict
+        pg.reload()
+        ready(pg)
+        pg.wait_for_function("!controller && !!current.messages.at(-1)?.answer && !current._dirty")
+        assert pg.locator(".assistant .taskPlan").last.is_visible()
+        assert pg.evaluate(state) == before
+    # A background message saved before summaries were added.
+    pg.evaluate("""() => {
+        current.messages.push({role:"assistant", plan:["Write", "Review"], planId:"old", runMode:"standard",
+          steps:[{id:"1", tool:"answer", label:"Write", state:"pending"},
+                 {id:"2", tool:"verify", label:"Review", state:"pending"}],
+          answer:"Earlier", status:"incomplete", finish:"stop", verification:["Check coverage."]});
+        renderMessages();
+    }""")
+    assert "Needs review" in pg.locator(".taskPlan").last.inner_text()
+    assert pg.evaluate("current.messages.at(-1).progress[1].state") == "insufficient"
+    pg.evaluate("""() => {
+        current.messages.push({role:"assistant", plan:["Read", "Write"], planId:"partial", runMode:"standard",
+          assessment:{state:"insufficient", notes:["Partial document"], steps:[
+            {id:"1", tool:"read_document", label:"Read", state:"partial", coverage:{next_part:2,total:7}},
+            {id:"2", tool:"answer", label:"Write", state:"insufficient"}]},
+          answer:"Partial", status:"incomplete", finish:"stop"});
+        renderMessages();
+    }""")
+    assert pg.get_by_role("button", name="Resume plan", exact=True).is_visible()
+    assert pg.locator(".taskPlan").last.locator('[data-state="partial"]').count() == 1
+    for status in ("paused", "interrupted"):
+        pg.evaluate("""async args => {
+            const [status, background] = args;
+            current.messages[current.messages.length - 1] = {
+              role:"assistant", plan:["Write"], steps:[{id:"5", tool:"answer", label:"Write", state:"pending"}],
+              planId:"existing", runMode:"standard", stage:"drafting", answer:"Draft", verification:["Draft, not checked"],
+              status, runId:background ? "detached" : null, finish:status === "paused" ? "paused" : "error"
+            };
+            await save(current);
+        }""", [status, background])
+        pg.wait_for_function("!current._dirty")
+        pg.reload()
+        ready(pg)
+        assert pg.evaluate("current.messages.at(-1).progress[0].id") == "5"
+        assert pg.get_by_role("button", name="Resume run" if background else "Resume plan", exact=True).is_visible()
+    assert not pg.errors
+
+
 def test_background_run_reconnects_after_reload(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s)
     ready(pg)
-    pg.evaluate("document.getElementById('backgroundRuns').checked = true")
+    setting(pg, "answers")
+    pg.check("#backgroundRuns")
+    close_settings(pg)
     with pg.expect_request("**/app/v1/runs"):
         pg.fill("#input", "hello " * 35)
         pg.press("#input", "Enter")
@@ -2329,6 +3279,7 @@ def test_background_run_reconnects_after_reload(browser, make_server):
     ready(pg)
     pg.wait_for_function("!controller && !!current?.messages.at(-1)?.answer && !current._dirty")
     assert pg.evaluate("current.messages.at(-1).answer") == "You said: " + ("hello " * 35).strip()
+    assert pg.is_checked("#backgroundRuns")
     assert s.get("/health").json()["served"] == 1
     assert not pg.errors
 
@@ -2490,6 +3441,52 @@ def test_landscape_chat_selection(browser, make_server):
     pg.wait_for_selector("#chatList .star")
 
 
+def test_retry_opening_last_chat_after_reload(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Last saved chat")
+    pg.wait_for_function("!current._dirty")
+    pg.route("**/app/v1/conversations/*", lambda r: r.fulfill(status=503, json={"detail": "Not available"}), times=1)
+    pg.reload()
+    pg.wait_for_selector("dialog.alert[open]")
+    assert pg.is_visible("#chatList .chat-item")
+    assert "Not available" in pg.inner_text("dialog.alert")
+    answer_question(pg, "Retry")
+    pg.wait_for_selector(".assistant .md:has-text('Last saved chat')")
+    assert pg.inner_text("#titleText") == "Last saved chat" and not pg.errors
+
+
+def test_active_sidebar_filters_include_new_messages(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.select_option("#chatFilter", "none")
+    pg.wait_for_selector(".no-chats:text-is('No matching chats.')")
+    send(pg, "First message")
+    pg.wait_for_selector(".chat-item .t:text-is('First message')")
+    pg.fill("#search", "apricot")
+    pg.wait_for_selector(".no-chats:text-is('No matching chats.')")
+    send(pg, "An apricot")
+    pg.wait_for_selector(".chat-item .t:text-is('First message')")
+    assert pg.input_value("#search") == "apricot" and pg.input_value("#chatFilter") == "none"
+    assert not pg.errors
+
+
+def test_sidebar_retry_after_failed_initial_load(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Saved chat")
+    pg.wait_for_function("!current._dirty")
+    pg.route("**/app/v1/conversations", lambda r: r.fulfill(status=503, json={"detail": "Offline"}), times=1)
+    pg.reload()
+    ready(pg)
+    assert "No saved chats yet" not in pg.inner_text("#chatList")
+    pg.fill("#input", "Don't replace this draft")
+    pg.click("#organizeError button:text-is('Retry')")
+    pg.wait_for_selector(".chat-item .t:text-is('Saved chat')")
+    assert pg.input_value("#input") == "Don't replace this draft"
+    assert pg.is_hidden("#organizeError") and not pg.errors
+
+
 def test_sidebar_search_waits_for_results(browser, make_server):
     pg = page(browser, make_server("--model", "echo"))
     ready(pg)
@@ -2500,10 +3497,14 @@ def test_sidebar_search_waits_for_results(browser, make_server):
     assert pg.inner_text("#chatList") == "Searching…"
     held[0].continue_()
     pg.wait_for_selector("#chatList :text-is('No matching chats.')")
-    pg.route("**/app/v1/conversations?q=offline", lambda route: route.abort())
+    pg.route("**/app/v1/conversations?q=offline", lambda route: route.abort(), times=1)
     pg.fill("#search", "offline")
     pg.wait_for_selector("#organizeError")
     assert pg.inner_text("#chatList") == "Couldn’t load chats."
+    with pg.expect_request("**/app/v1/conversations?q=offline"):
+        pg.click("#organizeError button:text-is('Retry')")
+    pg.wait_for_selector("#chatList :text-is('No matching chats.')")
+    assert pg.is_hidden("#organizeError")
     pg.fill("#search", "")
     pg.wait_for_selector("#chatList :text-is('No saved chats yet.')")
     assert pg.is_hidden("#organizeError")
@@ -2570,6 +3571,50 @@ def test_image_preview_by_keyboard(browser, make_server):
     pg.keyboard.press("Escape")
     assert pg.is_hidden("#viewer")
     assert pg.evaluate("document.activeElement.closest('.imgs') !== null")
+
+
+def test_find_matches_rendered_phrases_and_reveals_details(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    answer = ("Look at **next month** for [release dates](https://example.org).\n\n"
+              "```js\nconst price = 7;\n```\n\n"
+              "<details><summary>Explanation</summary>Hidden details</details>\n\n"
+              "Separate\n\nparagraphs")
+    pg.evaluate("""answer => {
+      current.messages = [{role:'assistant', answer, reasoning:'private notes'}];
+      renderMessages();
+    }""", answer)
+    pg.click("#findOpen")
+    for phrase in ["at next month for release dates", "const price = 7", "Hidden details"]:
+        pg.fill("#findQuery", phrase)
+        pg.wait_for_function("document.getElementById('findCount').textContent !== ''")
+        assert pg.inner_text("#findCount") == "1/1"
+        assert pg.evaluate("matches[0].toString()") == phrase
+        assert pg.evaluate("matches[0].getBoundingClientRect().height > 0")
+    assert pg.locator(".md details").evaluate("d => d.open")
+    for absent in ["Separateparagraphs", "private notes", "Copy"]:
+        pg.fill("#findQuery", absent)
+        pg.wait_for_selector("#findCount:text-is('0/0')")
+    assert pg.locator(".md strong").inner_text() == "next month" and not pg.errors
+
+
+def test_find_large_count_fits_small_touch_screen(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 320, "height": 568}, is_mobile=True, has_touch=True)
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate("""() => {
+        current.messages = [{role: "user", text: "next month ".repeat(1001)}];
+        renderMessages();
+    }""")
+    pg.click("#findOpen")
+    assert pg.is_disabled("#findNext")
+    pg.fill("#findQuery", "next month")
+    pg.wait_for_selector("#findCount:text-is('1/1000+')")
+    pg.press("#findQuery", "Shift+Enter")
+    assert pg.inner_text("#findCount") == "1000/1000+"
+    assert pg.locator("#findQuery").evaluate("el => el.clientWidth >= 140")
+    assert pg.locator("#findBar").evaluate("el => el.scrollWidth <= el.clientWidth")
+    assert not pg.errors
 
 
 def test_find_reveals_folded_code(browser, make_server):
@@ -2656,12 +3701,23 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s, width=375)
     ready(pg)
-    setting(pg, "web")
+    pg.wait_for_function("myTools.length > 0")
+    pg.route("**/api/tools", lambda r: r.fulfill(status=503, json={"detail": "Tools offline"}))
+    setting(pg, "#toolsBtn")
+    pg.wait_for_selector('#toolsList :text("Tools offline")')
+    sync_api.expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
+    pg.click("#webSearch summary")
     pg.fill("#braveKey", "test-only-key")
     pg.press("#braveKey", "Enter")
     pg.wait_for_selector("#braveRemove:visible", timeout=3000)
     assert s.get("/api/settings").json()["brave_key_set"]
+    assert pg.inner_text("#braveStatus") == "Brave"
+    assert pg.evaluate("localStorage.getItem('llm_apiKey')") is None
     assert pg.input_value("#braveKey") == ""
+    pg.fill("#braveKey", "test-replacement-key")
+    assert pg.is_disabled("#braveRemove")
+    pg.click("#braveSave")
+    sync_api.expect(pg.locator("#braveKey")).to_have_value("")
     pg.press("#braveKey", "Enter")
     pg.click("#braveRemove")
     answer_question(pg, "Cancel")
@@ -2670,6 +3726,61 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
     answer_question(pg, "Remove")
     pg.wait_for_selector("#braveRemove", state="hidden")
     assert not s.get("/api/settings").json()["brave_key_set"]
+    assert pg.inner_text("#braveStatus") == "DuckDuckGo" and not pg.errors
+
+
+def test_browser_key_changes_only_on_confirmation(browser, make_server):
+    s = make_server("--model", "echo")
+    member = s.post("/api/users", json={"username": "reader", "password": "reader-password"}).json()
+    key = s.post("/api/keys", json={"name": "Browser", "user": member["id"]}).json()["key"]
+    pg = page(browser, s)
+    ready(pg)
+    setting(pg, "account")
+    pg.click("#accountAdvanced summary")
+    pg.fill("#apiKey", "sk-local-invalid")
+    pg.click("#browserKeySave")
+    answer_question(pg, "OK")
+    pg.fill("#apiKey", key)
+    pg.click("#browserKeySave")
+    pg.wait_for_selector('dialog.alert:has-text("reader")')
+    answer_question(pg, "Cancel")
+    assert pg.evaluate("!headers().Authorization && !localStorage.getItem('llm_apiKey')")
+    pg.click("#browserKeySave")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Save and reload")')
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#account:has-text('Signed in as reader')")
+    assert pg.is_hidden("#connectBtn") and pg.is_hidden("#toolsBtn")
+    pg.click("#accountAdvanced summary")
+    assert pg.input_value("#apiKey") == ""
+    assert pg.evaluate("headers().Authorization") == "Bearer " + key
+    pg.click("#browserKeyClear")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Clear and reload")')
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#connectBtn")
+    assert pg.evaluate("localStorage.getItem('llm_apiKey')") is None
+    assert len(s.get("/api/keys").json()["keys"]) == 1 and not pg.errors
+
+
+def test_revoked_browser_key_can_be_cleared(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    pg.evaluate("localStorage.setItem('llm_apiKey', 'sk-local-revoked')")
+    pg.reload()
+    ready(pg)
+    setting(pg, "account")
+    pg.wait_for_selector("#browserKeyClear")
+    assert pg.is_hidden("#modelsBtn2")
+    pg.click("#browserKeyClear")
+    with pg.expect_navigation():
+        pg.click('dialog.alert button:text-is("Clear and reload")')
+    ready(pg)
+    setting(pg, "performance")
+    pg.wait_for_selector("#perfParallel")
+    assert not pg.errors
 
 
 def test_users_retry_does_not_offer_stale_roles(browser, make_server):

@@ -108,7 +108,8 @@ def test_missing_data_revises_once(monkeypatch):
     events = run(script, web=True)
     assert len([p for p in events if "plan" in p]) == 2
     assert events[2]["search"]["outcome"] == "insufficient"
-    assert events[4]["search"]["retry"] and events[5]["search"]["outcome"] == "insufficient"
+    assert events[4]["search"]["step_id"] != events[2]["search"]["step_id"]
+    assert events[5]["search"]["outcome"] == "insufficient"
     assert events[-2]["assessment"]["state"] == "insufficient"
     assert json.loads(script.calls[2][0][-1]["content"])["results"][0]["success"] is False
 

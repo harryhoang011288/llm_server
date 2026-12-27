@@ -21,6 +21,16 @@ function organizationError(message) {
   $("organizeError").textContent = message;
   $("organizeError").hidden = !message;
 }
+function chatListFailed(error) {
+  searchStatus = "Couldn’t load chats.";
+  organizationError(error.message);
+  const retry = btn("Retry", async button => {
+    button.disabled = true;
+    button.textContent = "Retrying…";
+    await refreshChats();
+  });
+  $("organizeError").append(retry);
+}
 function updateSelection() {
   $("picked").textContent = selectedChats.size + " selected";
   for (const id of ["addStar", "removeStar", "moveChats"]) $(id).disabled = organizing || !selectedChats.size;
@@ -54,8 +64,7 @@ async function refreshChats() {
     renderSidebar();
   } catch (e) {
     if (version !== searchVersion) return;
-    searchStatus = "Couldn’t load chats.";
-    organizationError(e.message);
+    chatListFailed(e);
     renderSidebar();
   }
 }
@@ -119,6 +128,7 @@ function clearMatches() {
   window.CSS?.highlights?.delete("chat-match");
   $("messages").querySelector(".found")?.classList.remove("found");
   $("findCount").textContent = "";
+  $("findPrev").disabled = $("findNext").disabled = true;
 }
 function closeFind() {
   if ($("findBar").hidden) return;
@@ -134,6 +144,9 @@ function showMatch(step) {
     scheduleFind(); return;
   }
   const target = range.startContainer.parentElement;
+  for (let box = target.closest("details"); box; box = box.parentElement.closest("details")) {
+    if (!box.querySelector(":scope > summary")?.contains(target)) box.open = true;
+  }
   $("messages").querySelector(".found")?.classList.remove("found");
   target.closest(".bubble").classList.add("found");
   if (window.CSS?.highlights) CSS.highlights.set("chat-match", new Highlight(range));
@@ -148,24 +161,50 @@ function showMatch(step) {
       code.scrollLeft += rect.left - bounds.left - Math.max(0, (bounds.width - rect.width) / 2);
   }
   chat.scrollTop += rect.top - chat.getBoundingClientRect().top - chat.clientHeight / 2;
+  $("findPrev").disabled = $("findNext").disabled = false;
   $("findCount").textContent = (matchIndex + 1) + "/" + matches.length + (matches.length === 1000 ? "+" : "");
 }
+
+// Match a phrase across emphasis, links and syntax highlighting. A range can start and
+// end in different text nodes without changing the rendered message.
+function findPhrases(root, pattern) {
+  const nodes = [];
+  function flush() {
+    if (!nodes.length) return;
+    const text = nodes.map(node => node.data).join("");
+    let i = 0, offset = 0;
+    for (const match of text.matchAll(pattern)) {
+      if (matches.length >= 1000) break;
+      const range = document.createRange(), end = match.index + match[0].length;
+      while (offset + nodes[i].length <= match.index) offset += nodes[i++].length;
+      range.setStart(nodes[i], match.index - offset);
+      while (offset + nodes[i].length < end) offset += nodes[i++].length;
+      range.setEnd(nodes[i], end - offset);
+      matches.push(range);
+    }
+    nodes.length = 0;
+  }
+  function visit(node) {
+    if (matches.length >= 1000) return;
+    if (node.nodeType === Node.TEXT_NODE) { nodes.push(node); return; }
+    if (node.nodeType !== Node.ELEMENT_NODE || node.matches(".code-actions, .chips, .imgs, .reasoning, [hidden]")) return;
+    const boundary = node.matches("div, p, br, hr, pre, blockquote, details, summary, li, td, th, h1, h2, h3, h4, h5, h6");
+    if (boundary) flush();
+    for (const child of node.childNodes) visit(child);
+    if (boundary) flush();
+  }
+  visit(root);
+  flush();
+}
+
 function findText() {
   clearMatches();
   const q = $("findQuery").value.trim();
   if (!q) return;
   const pattern = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
   for (const root of $("messages").querySelectorAll(".user .bubble, .assistant .md")) {
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node; (node = walker.nextNode());) {
-      if (node.parentElement.closest(".code-actions, .chips, .imgs, .reasoning, [hidden]")) continue;
-      for (const match of node.data.matchAll(pattern)) {
-        const range = document.createRange();
-        range.setStart(node, match.index); range.setEnd(node, match.index + match[0].length);
-        matches.push(range);
-        if (matches.length === 1000) return showMatch(0);
-      }
-    }
+    if (!root.closest("[hidden]")) findPhrases(root, pattern);
+    if (matches.length === 1000) break;
   }
   if (matches.length) showMatch(0); else $("findCount").textContent = "0/0";
 }
@@ -174,7 +213,10 @@ function scheduleFind() {
   findTimer = setTimeout(findText, 150);
 }
 $("findOpen").onclick = () => {
-  closeSidebar(); $("findBar").hidden = false; $("findQuery").focus();
+  closeSidebar();
+  if ($("findBar").hidden) clearMatches();
+  $("findBar").hidden = false;
+  $("findQuery").focus();
 };
 $("findClose").onclick = () => { closeFind(); $("input").focus(); };
 $("findQuery").oninput = scheduleFind;

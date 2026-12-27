@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Source** | Current main after [v1.0.0](CHANGELOG.md). Both report `VERSION` 1.0.0. Main uses `DATA_FORMAT` 2 and the tag uses 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
+| **Source** | [v1.1.0](CHANGELOG.md) uses `DATA_FORMAT` 2. The v1.0.0 release used format 1. See [upgrade and recovery](INSTALL.md#updates-and-recovery). |
 | **Target** | Main: Windows Server cloud GPU VM at a public HTTPS address (server mode). Also: Windows 10/11 PC with an NVIDIA GPU (PC mode, tuned for an 8 GB RTX 3070); Linux (Ubuntu 22.04/24.04) server or desktop; CPU-only machines on both systems |
 | **Language** | Python 3.10+, vanilla JavaScript, Windows PowerShell 5.1, bash 5 |
 | **Verification** | [Section 20](#20-known-limitations) says what hasn't been tried on real hardware. Sections 22 and 24–26 hold measurements. The workflows under `.github/workflows/` install both systems for real. |
@@ -188,6 +188,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `word_text.py` | `word_text()`, `parts()`, `Numbers` | A Word file as its reader sees it: tables in their place, the numbers that Word adds ("Điều 5.", "1.2", "a)"), form fields, text boxes and tracked insertions. python-docx has none of these in `paragraphs`. Everything that reads Word files uses it. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `decode_text()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code in UTF-8, UTF-16 or what Windows calls ANSI (Western or Vietnamese); first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
 | `models.py` | `ModelManager`, `gpu_memory()`, `fit_label()`, presets, engine release picking | Hardware, VRAM/CPU presets, local models, Hugging Face search/files, resumable downloads. |
+| `tailscale.py` | `remote_info()`, `set_sharing()` | Check the local Tailscale CLI and manage the desktop chat’s private HTTPS route. Preserve unrelated routes. |
 | `accounts.py` | `Accounts`, `Auth`, `write_json()`, `update_json()` | Users, passwords, chats; identity (local/key/session), sessions, lockout; atomic settings writes. |
 | `roles.py`, `api_roles.py` | `DEFAULT_LIMITS`, `clean_limits()`, `save()`, `limits_for()` | What a member may do, and named roles that set it for several members (§5.3). |
 | `second_step.py`, `api_second_step.py` | `matching_step()`, `start()`, `check()` | The second sign-in step (§5.4). |
@@ -353,8 +354,9 @@ operation. The language, style and filter parsers use normalized English or Viet
 cues and retain original identifiers and values. A formula assignment needs an explicit
 destination. Grouped calculations and exports share the typed predicate parser in
 `office_excel_filters.py`, with the words for a comparison and for rows to leave out from
-`office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. A plain group total or mean on a fully shown upload can
-still use normal chat’s table helper. Filtered groups stay in the Office planner.
+`office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. Values and
+headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000. A plain
+group total or mean on a fully shown upload can still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
 `office_excel_router.py` can identify an operation before every input is known. A batch edit
@@ -599,8 +601,8 @@ fetched although not public (the tests' fake result pages on `127.0.0.1`). Unset
 
 ### 5.8 The admin log (`audit.py`)
 
-`accounts.db` `admin_log` records what admins change, from anywhere: accounts, API keys, settings, tools, backups, models,
-downloads and the knowledge base. It also records admins signing in, addresses locked out after wrong passwords, and
+`accounts.db` `admin_log` records changes to accounts, API keys, settings, LAN and Tailscale sharing, tools, backups,
+models, downloads and the knowledge base. It also records admins signing in, addresses locked out after wrong passwords, and
 password and second-step changes by every account. The middleware writes one line after a request that worked, with the
 time, the account, the address, the action from `ACTIONS` and what it was about, such as a name. It never records request
 bodies, passwords, keys or other secrets. Lines are kept for a year, 20,000 at most. Admins read them under
@@ -766,7 +768,7 @@ failed attempt. Names contain no member IDs, SQL, prompts or chat titles.
 From the repository root with development dependencies, run
 `python tools/load_peak.py --model /path/model.gguf --llama-server /path/llama-server --output peak.json`.
 Use a tool-capable model with enough free memory for two slots and 16K total context.
-The driver starts a temporary loopback gateway with 1,000 accounts and a queue of 64.
+The driver starts a temporary loopback gateway with 1,000 accounts and the server’s default queue of 96. Use `--queue 64` for the previous limit.
 It uses distinct members at 5, 10, 20, 30 and 50 arrivals spread over ten seconds
 and then synchronized. Each 20 requests includes ten saved chats, four calculator
 calls, three KB searches, two DOCX extractions and one summary. Office 503 responses
@@ -1198,7 +1200,9 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | DELETE | `/api/keys/{id}` | admin | Revoke. |
 | GET | `/api/connect` | admin | Public (server mode), local, LAN and Tailscale URLs, model, embeddings status. |
 | GET/POST | `/api/backups` | admin | List backups and the last result / make one now (`?complete=true`: with the documents in the zip; `400` when backups are off). |
-| GET | `/api/remote` | admin | Tailscale installed/serving status and URL. |
+| GET | `/api/remote` | admin | Live Tailscale Serve status, HTTPS URL, setup issues and local edit permission. |
+| POST | `/api/connect/tailscale` | local desktop admin | `{"enabled":true}` enables private HTTPS through Tailscale Serve on port 443. False removes this chat’s root handler. Checks the route before and after the change. |
+| POST | `/api/connect/lan` | local desktop admin | `{"enabled":true}` changes the listener to all IPv4 interfaces. False returns it to loopback. |
 | GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§26). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§26) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
@@ -1257,6 +1261,38 @@ A tool-free verifier sees bounded excerpts and returns
 only issue codes. A single tool-free revision can replace the draft only if a second
 review finds strictly fewer issues and no new ones. The model review skips incomplete
 answers and requests over 2,400 characters or visible drafts over 12,000 characters.
+After an empty or thinking-only response to a tool result, one tool-free writing
+attempt shares the remaining budget and goes through the same final check.
+The writer and any repair receive the native response format. Issue-code audits
+have their own format. Replacements must pass strict JSON parsing and local
+validation. The local validator supports bounded structural JSON schemas
+(objects, arrays, types, enums and basic size and value bounds). For unsupported
+schemas, including references and patterns, or an unavailable validator, the
+server retains the constrained draft and flags the unverified format.
+For verified Auto requests initially routed to Standard, an explicit JSON
+requirement and an empty tool offer allow local label generation. Set
+`LLM_LOCAL_JSON_PLANS=0` to disable this optimization. Preview, approved and
+resumed plans bypass it. Admin planning statistics include initial mode and
+outcome counts, generated tokens and separate draft and final text timings
+with nearest-rank p95. See [benchmark instructions](ANSWER_PLANS.md#measure-quality).
+
+The local writer can infer a native format for the same verified, tool-free Auto
+requests, independently of the label switch. An explicit `response_format`
+(including `text`), thinking or an Office handoff disables inference. A direct
+final JSON instruction with up to 12 simple fields selects `json_schema` when
+each type is scalar and `json_object` for untyped or composite fields. Only
+explicit exclusivity disallows additional properties. The schema carries no
+example values. The local reviewer checks a directly assigned boolean, null
+or bounded integer separately, with strict type checks. Only the writer and
+its possible correction receive this format. As with caller formats, a length
+limit stops generation without appending a second JSON fragment.
+
+Both an early request for missing information and a reviewer verdict of
+`waiting` produce `waiting_input`. Neither trains Auto. Durable chat turns
+retain up to eight plan versions, 32 final steps, the review and specialist
+labels. Search events link evidence by step and event ID. The page also reads
+older single-plan messages and preserves the selected mode for recovery even
+after a switch to Deep.
 Local checks and model output are fallible. They do not certify a document's contents.
 
 `plan_requirements.py` extracts simple output constraints for routing, plan labels
@@ -1485,7 +1521,7 @@ problem). Each can be switched off in Manage tools and limited per member like a
 | Tool | File | What it does | Needs |
 |---|---|---|---|
 | `make_file` | `make_file.py` | `format` docx / xlsx / pptx, `title`, `content` (Markdown), `file_name`, `totals` (Excel). Single line breaks and `<br>` stay, as the chat page shows them (addresses, signatures); only long lines that go on in the middle of a sentence are joined. `\*` is a plain `*`, and `60*120*75` or `____` is no mark. Word (`write_blocks()`, which the Office reports use too): headings, paragraphs, bullet/numbered lists (nested by 2, 3 or 4 spaces), bold/italic/both/code, links as "text (url)", tables, code blocks; one title, also when the text starts with its own. Excel: one sheet per Markdown table (sheet named after the `##` heading above it), else CSV/TSV text; numbers, money (its format keeps the sign: `$`, `€`, `₫`), percents and ISO dates become real values with formats (codes with a leading zero, `+` phone numbers and numbers of 16+ digits stay text); bold header, frozen first row, filter, widths; `totals` adds a Total row of `=SUM()` for columns that are mostly numbers (not percents), and a total row that the model wrote gets real sums too. PowerPoint 16:9: title slide, one slide per `#`/`##` heading ("Slide 2:" prefixes dropped), up to 14 lines or rows per slide and fewer long ones (then "(cont.)"), in a size that fits the box, since PowerPoint shrinks text only when somebody edits it; tables on their own slide, `Notes: …` or `Ghi chú diễn giả: …` → speaker notes. Result to the model: "Saved X (size, summary). The user now sees a download button…". | python-docx, openpyxl, python-pptx; `ctx.save_file` |
-| `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; no `or`), `order`, `limit` (≤100), `columns`, `file`, `sheet`. The table is found as in the Office steps, below titles and above signatures (`_only_table()`); column names matched loosely ("amount" → "Amount (USD)"); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). `range` (`B3:F90`, with its header) and `header_rows` (1 to 3) pick one table of a sheet. Formula cells without a saved result and errors block a total, saved results are called possibly stale, repeated headers and the table's own total rows are left out, and two tables on a sheet ask for a `range`. A CSV file has no ranges: its first table counts, and the result says so. A `total` with `by` is answered as a `group`, because small models mean that. Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
+| `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; also as SQL writes it: `not`, `between`, `like`, `is null`, `N'…'`, `[Name]`; `or` only between values of one column), `order`, `limit` (≤100), `columns`, `file`, `sheet`. The table is found as in the Office steps, below titles and above signatures (`_only_table()`); column names matched loosely ("amount" → "Amount (USD)", but never 2025 for 2026); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). `range` (`B3:F90`, with its header) and `header_rows` (1 to 3) pick one table of a sheet. Formula cells without a saved result and errors block a total, saved results are called possibly stale, repeated headers and the table's own total rows are left out, and two tables on a sheet ask for a `range`. A CSV file has no ranges: its first table counts, and the result says so. A `total` with `by` is answered as a `group`, because small models mean that. Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
 | `convert_units` | `convert.py` | `value`, `from_unit`, `to_unit`; pint plus aliases (°C/°F, sq ft, m2, kph, mph, L/100km ↔ mpg, GB…). Takes only the powers that units have (`_plain_powers()`), because pint works out any. `Mb`/`Gb` are bits, `MB`/`GB` and all-lowercase `mb`/`gb` bytes. | pint |
 | `convert_currency` | `convert.py` | `amount`, `from_currency`, `to_currency` (codes or common names: dollar, euro, yen, dong…). Rates from open.er-api.com, then the jsDelivr currency-api as fallback (both free, no key), via `ctx.fetch` (public addresses only), cached 6 h per base currency; the answer names the rate date and source and that banks add a margin. If no feed answers, the error tells the model not to give a rate from memory. `REQUIRES = "web"`. | web access |
 
@@ -1607,6 +1643,11 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
 `query_database` is a built-in tool that is offered once an admin has saved a connection. Its description lists the picked tables with
 their columns and links; from about 3,000 characters on, only the names, and `describe` gives the columns.
 
+The SQL Server pane loads the connection on first use in Settings. Changing a connection field cancels any pending
+check and clears its table list. A saved password applies to the same address and login. Preselection also requires
+the same database. Filtering by name keeps checked tables in the selection, up to the server’s 40-table limit.
+Closing Settings clears the password field. Reopening the pane waits for a pending save or removal before reloading.
+
 - **No SQL from the model.** It fills in `operation` (total, group, top, rows, describe), `table`, `column`, `by`, `where` and so on, as
   for `analyze_table`. `Source` finds the columns, `Select` builds one statement from the names in the catalog, and every value is a
   parameter. `Session.rows()` sends nothing that doesn't start with `SELECT`.
@@ -1615,12 +1656,22 @@ their columns and links; from about 3,000 characters on, only the names, and `de
 - **What a small model needs** (measured, §24): the description lists the few values of a column, such as `Status (Paid/Unpaid)`, when the
   newest 2,000 rows hold at most six short ones (`Session.described()`, read when tables are picked, when their columns change and in the
   self-check), and ends with an example from the picked tables. An amount or a group that stands in the wrong place or is missing is filled
-  in where only one fits (`Lookup.amount()`, `grouping()`), and `top` with a `by` is a group: the best product, not the largest line.
+  in where only one fits (`Lookup.amount()`, `grouping()`).
   `CustomerId in (select … from Customers where City = …)` is read as `Customers.City = …` (`linked()`). A key comes with the name behind
   it, `Lê Thu Hà (2)` (`Source.name_of()`). Rows without an order show the newest first. A Vietnamese question gets 344.568.000
   (`Lookup.say()`), since the 4B made amounts a thousand times larger when it changed the commas itself. When not every group is shown,
   those that are get a total of their own. Notes under a result say what goes wrong otherwise: a quarter that the filter cuts off, bills
   counted without a look at their status, the way from a customer to the orders.
+- **The question decides where the call contradicts it** (`office_tools/_question.py`, the same for `analyze_table`): asked for the best
+  product, the 4B asks for the largest line, and for the weakest month in the order of the newest. `top` becomes a group when the
+  question asks which product, customer or month (`which()`, `period()`), and stays with single rows for “the largest order”. `arrange()`
+  puts the groups in the order asked for. The result says what was changed and how to get the other one.
+- **Nothing is counted twice:** an order's total that a call adds up for the order's lines is asked from the table of the orders, or refused
+  with a hint when the filter needs the lines (`Lookup.once()`). Two people with one name are two groups, told apart by their key
+  (`namesakes()`, `apart()`). Other months than those of the quarter that the question names are put right, or refused when only the model can tell (`right_quarter()`).
+- **Conditions of a pasted query:** `analyze_table`'s `parse_where()` reads `N'…'`, brackets, `NOT`, `BETWEEN`, `LIKE` and `OR` between
+  values of one column. `Lookup.dates()` turns `YEAR(…)`, `MONTH(…)`, `GETDATE()`, `DATEADD` and `CAST` into periods, and `Source.plain()`
+  the short names of its tables (`c.Name`) into real ones.
 - **Names stay inside:** the 4B searched the web for an employee's salary, often before it looked in the tables. So `WebSearch.known()`
   (`lookups.py`) asks the database first (`SqlServer.knows()`): one `SELECT` over the columns that name people and companies (`people()`,
   by the names of tables and columns), whether a full name of two words or more is in the search or the question. SQL Server compares
@@ -1630,8 +1681,8 @@ their columns and links; from about 3,000 characters on, only the names, and `de
   within `NAME_SECONDS`; it isn't asked again for `QUIET` seconds then, so that a server that is off doesn't slow down every search. For
   somebody who may not ask the database nothing is checked, since a search held back would tell them that the name is in it.
 - **Close values:** when no row fits a value that differs from one in the column only by accents or capitals, `Lookup.nothing()` asks once
-  more with that one. A question about what is overdue or owed gets a figure for each status in place of one for all bills
-  (`Lookup.owed`, `careful`). From a query that somebody pastes, `unjoined()` drops the join of two linked tables.
+  more with that one. A question about what is overdue or owed leaves the paid and the cancelled bills out when the values of the status tell them apart
+  (`Lookup.settle()`), and otherwise gets a figure for each status (`Lookup.owed`, `careful`). From a query that somebody pastes, `unjoined()` drops the join of two linked tables.
 - **SQL mode** (`database_only`, the SQL button of the message box in `app-database.js`): `prepare()` in `chat_service.py` leaves only
   `SQL_MODE_TOOLS`, and the system message gets `SQL_MODE` in place of the usual line about tools. `Lookup.told()` keeps the statement that
   the figures come from, with its values, and the event of the call carries it as `sql`. The page shows it under the reply, and it is saved
@@ -1639,7 +1690,8 @@ their columns and links; from about 3,000 characters on, only the names, and `de
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
-- **A second try:** a connection that can't be made for a question is tried once more after a second, though not with a wrong password (`SqlServer.open()`).
+- **A second try:** a connection that is refused is tried again for up to seven seconds, since SQL Server Express closes a database that
+  nobody uses. If nothing answers at all, a question tries once more and the settings page doesn't. A wrong password is never tried twice (`SqlServer.open()`).
 - **Values** come back as in the other tables: dates as YYYY-MM-DD, exact decimals, `bit` as yes and no. Vietnamese in `varchar` columns with
   code page 1258 keeps its marks in two characters, so a filter looks for both spellings.
 - **Errors:** the member reads one plain sentence. The address, the login and SQL Server's own words are only for the admin, in Settings and
@@ -1923,6 +1975,32 @@ The driver stops on a wrong answer, an undrained queue, a database error or an u
 restart. Use the separate `--expect-overload` run with a small queue to exercise refusal.
 Synthetic short answers do not predict throughput for long generations.
 
+To check whether a queue grows under steady traffic, replace `--spread` with
+`--rate`. For example, run a single CPU slot for 30 minutes with arrivals
+every three seconds across 13 rotating accounts.
+
+```sh
+python tools/load_peak.py --model /path/model.gguf --llama-server /path/llama-server \
+  --cpu --threads 3 --ctx 8192 --parallel 1 --users 13 --rate 0.3333333333333333 \
+  --soak-minutes 30 --output steady.jsonl
+```
+
+This submits 600 mixed operations on a fixed schedule, with a fresh
+conversation for each chat. Requests may overlap. The driver does not retry
+or wait for a wave to drain. It stops at 100 outstanding calls to bound its
+own resources. Samples report arrivals, finished calls, correct answers,
+errors and monitor counters. The final line records each operation in
+submission order, launch delay, latency from scheduled arrival and a summary.
+Check launch delay to detect an overloaded test driver. Compare queue age,
+refusals, process memory, completed calls and p95/p99 for the same traffic.
+Retest with a different slot count separately from a queue change.
+
+For a staged rollout, check the effective `max_queue` at `/health` and
+compare with `--queue 64` in the isolated load test. An explicit value in
+`config.json` overrides the new default. To roll back, drain accepted work,
+restore the previous value and restart while idle. Keep the existing
+memory, model timeout and per-caller protections during the comparison.
+
 ### More than one engine
 
 `Scheduler.others` holds a `Place` for each engine that takes the overflow. A model round goes to the first engine if it
@@ -2120,9 +2198,9 @@ can revoke an individual key independently of its owner's sessions.
 | Mechanism | Detail |
 |---|---|
 | Slots | Weighted rotation with an event per waiter and a separate admission limit. The default is **2** and the options are 1/2/3/4/6/8. `LlamaServerBackend` and `EchoBackend` both run in parallel. |
-| Queue | Up to `--max-queue` (64) waiting requests, 256 MB together; beyond that `503 Server busy`. |
+| Queue | Up to `--max-queue` (96) waiting requests, 256 MiB together. Excess calls get `503 Server busy`. |
 | Who asks | An account in the page, each of its app keys, and its apps without a key take turns separately (`api_generation.way_in`). |
-| Share of the queue | Nobody may have more waiting requests than places are still free. One asker gets 33 of 64, a second one about half of the rest, and so on, so there is room for the next one. |
+| Share of the queue | Before admitting a waiter, compare the caller’s existing waiters with the remaining free places. Count background reservations too. An uncontested caller can queue 49 of 96 (33 with an explicit limit of 64). Other callers retain room and take turns. |
 | Refusal | `Retry-After` is the time in which half of the queue will have moved on, from the last 32 model rounds (1 to 60 s; the OpenAI library waits no longer). Web Chat honors the full delay with jitter for up to ten minutes. It reuses a foreground submission ID on reconnect. The journal blocks duplicate dispatch for an hour and clears the ID on explicit pre-generation refusals. |
 | Background work | Never holds the last place at the model when there are two or more, and has at most half of the seats (requests at work, below). |
 | Context | `-c ctx` is one pool; with parallel > 1 `--kv-unified` lets a single conversation use the full context, but simultaneous long conversations share it. A reply reserves its usual length, not `max_tokens` (below). Default 16K. Stored at 8 bits (`q8_0`, §11.1). |
@@ -2143,6 +2221,14 @@ occupied slots, queue depth and estimated tokens to explicit budgets. The defaul
 `predicted_late` only. Test predictions on the intended workload before setting
 `LLM_QUEUE_PREDICTION=enforce` to refuse projected misses early. Remove it to return to
 observation. See `queue_refusals` and `queue_oldest_seconds` at `/api/monitor`.
+
+Compare `waiting - restart_waiting + queue_reserved_places` with `max_queue`
+for ordinary admission. Reservations cover the short interval while a new
+background job commits. `queue_waiting_bytes` includes these reservations.
+`restart_waiting_bytes` tracks the separate restart buffer. Both count UTF-8
+text and image URL bytes. Measure process memory separately for overhead,
+tool schemas, active work and model memory. These gauges also appear at
+`/metrics` with the `llm_server_` prefix.
 
 Set per-workload budgets with `LLM_BACKGROUND_PROMPT_TOKENS` and
 `LLM_BACKGROUND_MAX_TOKENS`. Substitute `INTERACTIVE` or `SUMMARY` for the other
@@ -2216,9 +2302,11 @@ eight calls in flight and with `--uncapped`. For example, use
 and put `--uncapped` before the separator with a different report path.
 The probe offers four calls per second while the installer runs. It includes
 local waiting in the 60-second budget and counts local refusals after 64
-waiting calls. The uncapped control has a 256-thread safety ceiling.
-Compare the per-call outcomes and IDs. A partial stream, duplicate response ID,
-client timeout, refusal or failed installer fails the check.
+waiting calls in the paced run. Both Windows and Linux installer CI use
+`--uncapped` so the test driver's local queue cannot hide requests from
+the server. The 256-thread ceiling covers a full minute of arrivals plus
+the four final calls. Compare the per-call outcomes and IDs. A partial stream,
+duplicate response ID, client timeout, refusal or failed installer fails the check.
 
 Start with one producer group sharing the eight-call limit. Compare queue age,
 first text, completion and refusals with the same workload. Introduce optional
@@ -2409,7 +2497,7 @@ give-up.
 
 `index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
 sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
-Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools, Users, Connect an app,
+Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools and web search, Users, Apps and devices,
 Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
 
 **Look and behaviour** follow Apple's Human Interface Guidelines, with this project's own name, logo and
@@ -2442,14 +2530,18 @@ SF Symbols. The rules that keep new parts in line:
 | Data | Where |
 |---|---|
 | Chats | Server (`/app/v1/conversations`), saved after each message/reply; saves per chat are serialized with a promise chain; client-only fields start with `_`. |
+| Unsent text | The tab's `sessionStorage` uses a key per account and chat. Editing the last message preserves the ordinary draft. Pending attachments and the edit itself stay in memory until you send, cancel or leave the chat. |
 | Preferences (toggles, voice, assistants, settings fields) | `localStorage` (wrapped in try/catch). |
+| Optional browser API key | Account > Advanced keeps the existing `llm_apiKey` in local storage. The tab uses the same key until reload. Replacements require a successful key-authenticated `/api/me` check and confirmation. Clearing it removes only the browser copy. |
 | Legacy chats (IndexedDB `llm-chat`) | Imported once into the signed-in account, then the database is deleted. |
 
 The browser retains six recently used full chats, allowing temporary overflow for
-active generations and pending or failed writes. Organization changes do not update
-chat timestamps or submit message bodies. Local find uses text ranges in rendered
-message nodes (up to 1,000 matches, within individual text nodes), with a message
-outline on browsers without CSS highlights. It never edits Markdown or sends the query.
+active generations and pending or failed writes. Renames and Canvas edits use the
+chat's save queue and update the cached copy only after the server accepts them.
+Folder and favorite changes send metadata only and preserve chat timestamps.
+Local find groups text across inline formatting within a block and maps up to 1,000
+matches back to DOM ranges. Browsers without CSS highlights outline the matching
+message. Find never edits Markdown or sends the query.
 
 **One chat open on two devices.** The page keeps what the server has of a chat (`_stored`). When a save or a reply is refused
 with `409`, or the page becomes visible or online again, `catchUp()` fetches the chat, takes over what the server has and puts
@@ -2498,6 +2590,11 @@ notes and the recent unsummarized turns are unchanged.
 
 ### 14.4 Other client behaviour
 
+- **Sign-in and account settings** (`login.html`, `app-accounts.js`) require an authenticator or recovery
+  code only when the server asks for one. Editing the username or password clears that prompt and its code.
+  The setup sheet ignores replies from earlier visits, warns before dismissing the one-time recovery codes
+  and clears its contents on close. Sign out returns to the login page only after a successful response
+  from `/logout`. On failure the user can retry from Account.
 - **Start-up** (`app-main.js`): you can send a message before the page knows the model, your account
   and your tools. `generate()` waits for `setup.known` (the first answers of `/health`, `/api/me` and
   `/api/tools`) before it builds the request; Stop ends the wait. The saved answer profile and sampling
@@ -2510,12 +2607,15 @@ notes and the recent unsummarized turns are unchanged.
 - Cells copied in Excel come with a picture of them: the text is pasted, not the picture. Files can be dropped on the chat; beside
   it nothing happens, as the browser would open the file in place of the page.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
-- Read aloud: Markdown stripped, split into ≤220-character chunks for `speechSynthesis`.
+- Read aloud strips Markdown and splits text into ≤220-character chunks for `speechSynthesis`.
+  Leaving the chat or replacing the spoken answer stops playback.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
   (Chrome, Edge, Safari; not Firefox) and the page is a secure context (HTTPS or this PC; plain http on
-  a LAN address hides it). Interim results fill the message box (appended to what was typed); press
-  again to stop; Send stops it and ignores late results. Chrome on Android marks every guess as final, with confidence 0, and
-  each one repeats the words before it: only the newest counts. Language: Settings > Voice > Voice input language
+  a LAN address hides it). Interim results append to the original draft. Pressing the microphone again
+  waits for a final transcript. Editing the draft manually, pressing Escape, sending or switching chats
+  aborts recognition and ignores late results. Chrome on Android marks every
+  guess as final, with confidence 0, and each one repeats the words before it: only the newest counts. The first Escape during dictation preserves an active
+  message edit. Settings > General > Voice > Voice input language selects the language
   (`llm_voiceLang`, default the device's). Chrome and Edge send the audio to Google's / Microsoft's
   speech service; nothing goes through this server.
 - **Chat menu** (`chatMenu()` in `app-messages.js`): favorite, rename, move, save and delete, from `⋯` beside a
@@ -2524,11 +2624,15 @@ notes and the recent unsummarized turns are unchanged.
   browser (You/Assistant headings, attachments named, images noted not embedded, reasoning in a
   collapsed `<details>` if you choose to include it, sources as a numbered list). **PDF** lays the
   chat out in `#printView` (print CSS shows only it) and opens the print dialog: "Save as PDF" on
-  desktop, Android and iOS. No PDF library; the suggested file name is the chat title.
+  desktop, Android and iOS. The export uses the same chat loaded for the reasoning prompt. Both formats
+  list generated files and use absolute links for knowledge base sources. The print copy expands answer
+  details, wraps long table cells and uses plain code without the chat theme or controls. PDF citations
+  use the same source numbers and links as the chat. The suggested file name is the chat title.
 - **Self-check** (Settings > Self-check, admin): runs `GET /api/selfcheck` and lists each check with
   what to do; the Backups row has **Back up now**.
-- Permissions: admin-only controls and disallowed features are hidden for members (cosmetic;
-  the server enforces).
+- Settings groups chat preferences, tools and data, server controls, and activity and support.
+  A heading disappears when all its rows are hidden. If an account loses access to the
+  current pane, Settings returns to General. The server enforces permissions independently.
 - Phone and narrow windows (800 px or less): the sidebar lies over the chat, sheets come from the bottom
   edge, and Settings shows its list or one page. Below 480 px the theme button gives way to Settings > General.
 - **Automatic tools**. For ordinary replies, `app-send.js` requests server tools and
@@ -2536,8 +2640,9 @@ notes and the recent unsummarized turns are unchanged.
   controls collection search. Continue skips automatic server tools and web search.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
-  The admin's Settings > Tools switches tools on/off, shows load problems
-  and the folder, and reloads it. The forms of a user and a role have the tools they may use.
+  Settings > Tools and web search lets an admin switch tools on or off, inspect load
+  problems and reload the folder. Search provider settings load independently of
+  the tool list. The forms of a user and a role have the tools they may use.
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
   the tool off it gets the whole text. A sheet too big for the context is attached with its preview
@@ -2633,7 +2738,7 @@ notes and the recent unsummarized turns are unchanged.
    creates its own socket helper under its virtual account. The installer monitors cancellation
    through an authenticated loopback connection, so Winsock never has to transfer a listener to
    the administrator. Desktop mode uses a private pipe or Unix socket.
-   `Door.pause` finishes pending accepts. The server retires keep-alives and checks requests through final
+   `Door.pause` finishes pending accepts. The server retires keep-alives, waits up to a second for the first request of a new connection, and checks requests through final
    delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
    acknowledgement, release the helper and keep the existing server. See [update limits](INSTALL.md#live-upgrade-limits).
    New connections wait in the OS backlog. The replacement inherits the listeners but does not accept until
@@ -2696,8 +2801,9 @@ server mode: `-ServerMode -Domain -AcmeEmail -ProxyPort -WinSWVersion -WinSWSha2
 
 - `enable-phone.ps1`: ensures an admin password, installs Tailscale (winget) if missing, runs
   `tailscale up` if not signed in, then `tailscale serve --bg <port>`; `-Off` runs
-  `tailscale serve --https=443 off`. The Settings panel shows the `https://<host>.<tailnet>.ts.net`
-  URL and a QR code (read via `tailscale serve status --json`).
+  `tailscale serve --https=443 off`. Settings > Apps and devices requests `/api/connect` on
+  entry. It shows the `https://<host>.<tailnet>.ts.net` URL and, for a local desktop
+  admin, a QR code and switches for Tailscale and LAN access.
 - `enable-lan.ps1`: says that this way isn't encrypted (plain HTTP), ensures a password, adds the firewall rule (elevated), warns if the network
   profile is Public, sets `host` to `0.0.0.0`, restarts the server, prints the LAN URL; `-Off`
   reverts.
@@ -2766,7 +2872,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--stats-db` | `<log-dir>/stats.db` | |
 | `--api-key` | — | Legacy shared key (admin) |
 | `--password` | — | Sets the admin password at start |
-| `--max-queue` | 64 | Waiting requests before 503 |
+| `--max-queue` | 96 | Waiting places across callers, subject to owner and memory limits |
 | `--auto-ctx` | off | Use `--ctx` as a ceiling and reduce it when GPU memory is short at start |
 | `--auto-batch` | off | Choose prompt batches for the GPU at start |
 | `--batch-size`, `--ubatch-size` | engine tuning | Prompt batch sizes in tokens; give both or neither |
@@ -2783,7 +2889,7 @@ each has the option's name with underscores (`--max-queue` is `max_queue`).
 | `--max-tokens` | 1024 | Default reply limit (installer: 4096) |
 | `--no-cors` | off | Disable CORS |
 | `--proxy-port` | — | Second listener on `127.0.0.1:<port>` for the HTTPS proxy (§5.1); needs a loopback `--host` |
-| `--public-url` | — | Public `https://` address, shown in Connect an app |
+| `--public-url` | — | Public `https://` address, shown in Apps and devices |
 | `--backup-dir` | — (off) | Daily backups folder (§6.6) |
 | `--backup-keep` | 14 | Backups kept |
 | `--backup-hour` | 3 | Hour of the daily backup (local time) |
@@ -2853,11 +2959,12 @@ each with its own temporary folder, and replace external systems with fakes:
 | `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, an exit that takes a second via `FAKE_SLOW_EXIT`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
 | `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
-| `tests/fakes/fake_tailscale.py` | `tailscale serve status --json` / `status --json` |
+| `tests/fakes/fake_tailscale.py` | Tailscale status and Serve commands with optional temporary configuration |
 | `EchoBackend` (built in) | A model: fake reasoning, fake tool calls (`search …`, `docs …`), usage |
 
 | Test file | Covers |
 |---|---|
+| `test_lan.py`, `test_tailscale.py` | Desktop sharing permissions, listener recovery, private Serve routes, conflict handling and admin activity logging |
 | `test_chat.py` | Streaming, usage, continue (`length`), queue 503, parallel overlap, file extraction, CORS, embeddings, engine flags, vision routing, Ollama API, settings apply |
 | `test_auth.py` | PC-only default, password migration, sessions/sign-out, lockout (slow), keys, cross-site/DNS-rebinding refusal and key apps under CORS, member permissions and limits, collection filtering, private chats, disable/password change |
 | `test_roles.py` | Named roles: their rules, an update and a rollback, only admins manage them, and each limit of a role at every way in (the page, `/v1`, Ollama, `/mcp`), also while a reply is running |
@@ -2872,7 +2979,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_report_tables.py` | Reports with titles, total rows and formulas: sums count nothing twice, dates keep their look, words sort in Vietnamese order, new files get real sums |
 | `test_real_excel.py` | Edits of workbooks as Excel and LibreOffice save them, and the saved results of their formulas |
 | `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
-| `test_office_comparisons.py`, `test_office_sorting.py` | Every way to say a comparison, an order or rows to leave out, in both languages |
+| `test_office_comparisons.py`, `test_office_sorting.py`, `test_office_values.py` | Every way to say a comparison, an order or rows to leave out, in both languages; values of several words |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
 | `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |
@@ -2899,6 +3006,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_api_*.py`, `test_app_runs.py`, `test_key_usage.py`, `test_quota.py`, `test_usage_batch.py`, `test_settings.py` | What apps and the page send and get, background runs, keys, daily limits and their accounting, the table of settings |
 | `test_durability.py`, `test_reliability.py`, `test_robustness.py`, `test_handover.py`, `test_takeover.py`, `test_releases.py` | Faults, restarts and hostile pages; updates that keep the port open and the model loaded, and go back when they fail |
 | `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |
+| `test_question.py` | What a question asks for when the model's call says something else: the best product by its total, the weakest month, a single row |
 | `test_sql_server.py`, `test_sql_server_real.py` | The connection, its login and who may ask, with a stand-in for the driver (`tests/fakes/driver`); every operation, filter and type, and what a login can't do, on SQL Server LocalDB (Windows only, `sql-server.yml`). `tools/benchmark_database.py` asks a real model there (§24) |
 
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
@@ -2947,7 +3055,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | Engine restarted by itself | `logs\llama-server.log.1` | What the engine said before it crashed or hung; Self-check names the reason. |
 | "Model failed to load" | `logs\llama-server.log` | Out of VRAM (lower context, 1 slot, `-NoVision`), unsupported architecture (update engine), wrong file. |
 | Stuck on "loading model" | `logs\llama-server.log` | Large model still loading; engine may have stalled — watchdog restarts after ~2 min. |
-| Phone can't connect | Settings > Phone access | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
+| Phone can't connect | Settings > Apps and devices | Tailscale not signed in on phone/PC, HTTPS not enabled for the tailnet, PC asleep. |
 | LAN device can't connect | Windows network profile | Network set to Public; firewall rule missing; IP changed (reserve it in the router). |
 | "Only this PC can use the server" | — | No password or key yet: Start menu > Set password, or create a key. |
 | `403` "Requests from other websites don't get this PC's admin access" | — | A browser/Electron app on the PC sent a foreign `Origin`, or the page was opened by a name other than `127.0.0.1`/`localhost` (§5.6) → open it at `http://127.0.0.1:<port>`, or give the app an API key. |
@@ -3009,7 +3117,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
    `-Parallel`. When asked, choose the **admin password** (12+ characters).
 5. **First sign-in.** Open `https://chat.example.com` (the first visit may take a minute while the
    certificate is issued), sign in as **admin** with that password. Then Settings > Users to add
-   members, Settings > Connect an app for API keys.
+   members, Settings > Apps and devices for API keys.
 6. **Updates.** Run the same command again (as administrator); `-Domain` can be left out.
    Settings, accounts, models and backups are kept.
 7. **Operations.** `Get-Service LLMServer, LLMCaddy`; `Restart-Service LLMServer` after editing
@@ -3215,6 +3323,8 @@ questions. An answer is right when it holds the known figures and names, and non
 | 7 | 32 of 34 | The web searched for the employee before the tables. Once the database didn't answer; a connection is tried twice since then |
 | 8, names looked up first | 33 of 36 | The largest single line for the product that sold most, overdue bills with the paid ones, a comparison of quarters given up after a wrong filter |
 | 9, in SQL mode | 34 of 36 | Overdue bills with the paid ones, no customers in “can tho” because of the missing accents |
+| 10, the 13 hardest on five machines | 60 of 65 | The comparison of quarters three times: wrong months, a date added up, given up after an error. The product that sold least twice |
+| 11, in SQL mode, four of them on seven machines | 25 of 28 | The same comparison given up twice after an error; the server puts the months right since then. A database that was still opening, now waited for |
 
 - **Names and the web:** in rounds 1, 3, 6 and 7 the web was searched for the employee whose salary was asked. Since names are looked up first
   and the model is told where people are, no answer of round 8 did, nor any of 24 more about an employee's or a customer's details.
@@ -3224,6 +3334,8 @@ questions. An answer is right when it holds the known figures and names, and non
 - **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
   a figure that matters. Questions that a round didn't reach aren't counted.
 - **Time:** one to four minutes for an answer on this processor, about two and a half on average.
+- **Rows of an attached workbook:** in 43 requests for some rows of a table of 60, such as “Remove the cancelled orders and save to Excel”, 35 files
+  were right. Of the others, two had wrong rows (“or” read as “and”, put right since then) and six requests got no file. Most took less than a second.
 - **Not measured:** a 9B model, more than five tables at once, and tables with names that say nothing.
 
 ---

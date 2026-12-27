@@ -2,6 +2,80 @@
 
 ## Unreleased
 
+- Find Settings by task under Chat, Tools and data, Server, and Activity and support. Empty groups and unavailable voice and image controls stay hidden.
+- **Apps and devices** brings together network sharing, the phone QR code, app addresses and API keys. Settings checks Tailscale only when you open this panel.
+- **General** now holds Voice, local OCR for attachments and keyboard shortcuts. Expand **Other shortcuts** to see the fixed keys.
+- **Tools and web search** shows the search provider and manages the Brave key. The optional browser key moved to **Account → Advanced**, where you can replace it or clear it even if it has expired.
+
+- Name the best product, customer or month by its total, in SQL Server tables and in Excel and CSV files. “Which product sold the most?” came back with the one with the largest single line, and the weakest month was often the newest one.
+- Leave paid and cancelled bills out of what is overdue or owed, and count an order once when a question goes through its lines. Revenue of a month could come out several times too large.
+- Keep two customers with the same name apart in a ranking of SQL Server tables. They were added together.
+- Read the conditions of a pasted SQL query: `N'Đã thanh toán'`, `[Total]`, `NOT`, `BETWEEN`, `LIKE`, `OR` between two values, `YEAR(…)`, `GETDATE()` and short names such as `c.Name`. `N'…'` found no row at all, and `NOT Status = 'Paid'` found the paid ones.
+- Compare quarters without a wrong period: a filter with the months of another quarter is put right, and the answer says so.
+- Wait up to seven seconds for a SQL Server Express whose database is asleep. A question gave up after one second with “The company database can't be asked right now”, and **Connect** and **Save** in Settings at once.
+- Say that a column such as 2026 or “Order ID” is missing. The answer came from the closest name, 2025 or “Order date”.
+- Tell “chưa” (not yet) from “chứa” (contains) in filters of Excel files. “Lọc các đơn chưa thanh toán” could keep the paid ones as well.
+- Do what “Drop the rows where …”, “Remove the cancelled orders” and “Export the 5 largest orders” ask, with the rows of the attached file. The first was read as “never mind”, and for the others the model typed the table again. A request with two parts, such as “filter … and remove …”, asks which rows to keep when only one of them is clear.
+- Filter Excel and CSV files by a value of several words, such as “Thành phố là Hà Nội” or “Status is On hold”. These requests were refused with “Please quote the complete filter value”.
+- Work on requests about cancelled, unpaid or undelivered rows, such as “Lọc các đơn đã hủy”, “các đơn chưa được giao” and “the customers who did not pay”. These words were taken for “never mind”, and the file was left alone.
+- Save the right rows at once for requests like “Export the unpaid orders from Huế”, without the model. It could take minutes to type the table again, keep just the rows that should go, or use one of two conditions.
+- Keep both conditions of a request like “Filter the paid orders over 5000”. The file had the unpaid ones over 5000 as well, like the file for “Export the paid orders sorted by amount”. For a chart or a PDF of some rows, the server asks you to save those rows first.
+- Tell “or” from “and” between conditions, as in “the unpaid orders or the ones over 5 million”.
+- Read “5 triệu”, “500k” and “5 million” in filters of Excel and CSV files. The request came back with “Write the amount with all its digits”.
+- Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
+- Answer “So sánh doanh thu quý 2 và quý 3” when the model writes the quarter in the wrong field, or makes the same mistake for both. The reply was “I wanted to use another tool, but this reply can't make more calls”.
+- Finish a comparison after one failed question to the tables. One try was left after an error, so the figure of the second quarter was missing.
+- Answer everybody who connects in the moment before an update takes over. A request that was still on its way got cut off.
+- Keep the **SQL** button on while the server starts again after an update.
+- Count the tokens of numbers. For the model each digit is a token, so a price list or a bank statement has about four times as many as the server thought, and the reply failed with a message from the engine. The page now shows the real size, takes the first part of a file that is too long, and also reads such documents in the knowledge base.
+- Limit the first rows that the model gets of a wide spreadsheet. Fifty rows with 40 amounts each filled the whole context.
+- Say it in words when a chat is too long: “This is too long for the model: 21,300 tokens, and it can read 16,384 at once.” Apps get the code `context_length_exceeded`, with which many of them shorten the chat by themselves.
+- Shorten long results of tools when the model has no room for them, instead of failing. The start and the end stay.
+- Count a member's daily tokens as tokens. The server checked the limit with the bytes of the text, so a long question in Vietnamese was refused although only a fraction of the allowance was used.
+- Read Word files as people see them. Tables stand where they belong in the text and not all at the end, a merged cell comes once, and the numbers that Word adds by itself are there. “What does Điều 5 say?” found nothing in a contract with automatic numbers. Form fields, text boxes and tracked insertions were left out, so “Trả tiền trong 45 ngày” read “Trả tiền trong ngày”. This also holds for the knowledge base, which reads its documents once more after the update, and for the Office steps.
+- Read Vietnamese text and CSV files that Windows programs save as “ANSI”. “Số lượng” came out as “Sôì lýõòng”. One broken letter no longer garbles a whole UTF-8 file.
+- Say it when a PDF, Word, Excel or PowerPoint file has a password or the format of an old Office version. The message was “File is not a zip file”.
+- Save chats while a backup runs. The backup copied the accounts database in one go and kept everybody waiting, and after 5 seconds a chat was not saved. A change to an account that failed at such a moment also kept the database locked until the next successful one.
+- Make the backup when a file has a date before 1980, such as a plugin copied from a disk without a clock. Every backup failed with “ZIP does not support timestamps before 1980”.
+- Search a document by its meaning as soon as the embedding model is back. One that was added while the model was away was found by its keywords only until the next start of the server.
+- Save all changes to a member or none. With a new password that was too short, the page showed an error, but the other changes were saved.
+- Search the web for the whole subject. “Google CEO” was sent as “CEO”, and “search engine market share” as “engine market share”. A Vietnamese search for something recent gets its month in Vietnamese.
+- Ask what is meant by `1250000 + 10%` in the **calculator**: a phone gives 10% more, a spreadsheet adds 0.1. It added 0.1, so a price with VAT was wrong.
+- Answer Ollama apps that send a chat without messages to load the model in advance, as Ollama does. They got an error.
+- Leave other files in the backup folder alone. Every install and update gave them a new owner (Linux) or new permissions (Windows). A backup folder next to the data folder with a name that starts the same, such as `C:\LLMData-backups`, got no permissions for the server at all.
+- Set up **phone access** on Windows. It stopped with “The password was not set” or “'tailscale serve' failed” although both had worked, and Tailscale's link for turning on HTTPS wasn't shown.
+- Keep the tray icon running when the disk is full. It stopped because it couldn't write its log.
+- Go on with a chat on another device while it is still open on the first one. The older page answered with “Could not save this chat”, and what was written there got lost. It now takes over the new messages, also when you come back to it.
+- Get a message back in the message box when you were signed out while typing, and send a message again whose saving failed.
+- Paste cells from Excel as text. The page took the picture that Excel puts beside them.
+- Use the microphone in Chrome on Android. Words came twice and more: “doanh thu doanh thu tháng”.
+- Make Word, Excel and PowerPoint files that look like the reply (**make_file**). Lines of an address or a signature were joined to one long line, `<br>`, `***`, `\*` and `_` stayed as signs, `____` for a signature disappeared, lists lost their third level, and a letter got two titles.
+- Keep `$`, `€` and `₫` in Excel files made from a reply. The amounts lost their currency.
+- Fit the text of a slide into its box. Long lists and tables ran over the slide's edge.
+- Add up all rows of a new Excel table that has no headers. The first row was taken for headers, so the total was too small.
+- Show headings, lists, tables and bold text in Word reports made by the Office steps. They showed the signs of the Markdown text, such as `**` and `|`. An exact text that you give stays as it is.
+- Fill Word templates, merge letters and replace words in the whole file. Headers, footers and text boxes were left out, and a paragraph with a link or a picture stopped the step. The answer now names all fields that have no value.
+- Make a deck with the number of slides that you ask for, also when one topic is long. One slide more made the whole step fail.
+- Write a long Word, Excel or PowerPoint file once more with twice the room when it reaches the limit for one reply, and say so if it is still too long. It was written up to three times and then failed with “expected valid JSON”. **Resume plan** and **Continue** start such a file again with more room.
+- Translate whole Word and PowerPoint files, up to 40,000 characters with headers, footers, links and dotted lines to fill in. The limit was 3,000 characters without links, and one changed number stopped the whole file. Such a line now stays as it was, and the answer names it.
+- Keep the days of the week in a translation. “Thứ 2” became Tuesday instead of Monday, and nothing noticed it. The model now learns what the weekdays in a text mean, and a wrong one is written again.
+- Let the model answer questions about a whole contract, email thread or meeting note. “Check this contract for risks” or “List the action items” listed the lines with certain keywords and missed the rest. Requests for a file, such as “Extract action items to Excel”, still make one, and the model writes it itself if no line looks like a task.
+- Make minutes, task lists, timelines, payment checks and briefings from Vietnamese files too. A plan with “Công việc, Bắt đầu, Kết thúc” and a payment table with “Tổng tiền (VNĐ)” were refused, and “Thống nhất ngân sách” or “Minh phụ trách khách hàng” counted as talk instead of a decision and a task. Vietnamese notes now get Vietnamese headings.
+- Answer ordinary questions about a spreadsheet. “Tổng doanh thu trong file này là bao nhiêu?” and “What is the average unit price?” ended with “Office operation failed. Choose an exact column from …”, because only a part of the column's name was read. “Tổng Net của Hà Nội” gave the total of all rows. A question with a condition now goes to the model, and so does one that isn't about the file, such as “Tổng thống Mỹ hiện nay là ai?”.
+- Show the lowest and highest value of a range, a what-if calculation and the check of a formula as a list. They came as raw JSON.
+- Find the table below a title in the chat too (**analyze_table**). In a report with a title right above the table it answered “no numbers in that column”, and it refused a table with a blank row above its total. Two different tables in one CSV file were added together. Now the first one counts, and the answer says so.
+- Answer “Tổng doanh thu theo chi nhánh” with the sum of each branch. A small model asks the tool for a total “by” a column, got one sum of all rows and added up the branches in its head.
+
+## [1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0) — 2026-12-26
+
+**[Back up before upgrading from v1.0.0](INSTALL.md#updates-and-recovery).** This release uses data format 2. Restoring an older application alone cannot undo the chat conversion.
+
+- Share web chat over a trusted home network from **Settings → Connect an app**. The switch updates the desktop listener without reloading the model. LAN access uses HTTP and may need a Windows Firewall rule.
+- Share web chat over private HTTPS using **Allow Tailscale access** under **Phone access** or **Connect an app**. Scan the QR code on another device in your tailnet. LAN access can stay off.
+- Only an administrator on the server PC can change sharing. Set an admin password before enabling either switch. The Tailscale switch leaves existing custom routes and public Funnel settings alone.
+
+- A busy server now has 96 waiting places by default. One application can queue up to 49 requests while leaving room for others. Existing explicit queue limits and the 256 MiB waiting budget stay in effect.
+
 - Busy servers can defer a planned upgrade without interrupting replies. The installer keeps the API and proxy ports open, checks the replacement model with a short reply and releases queued calls gradually. The first update from an older server requires a quiet maintenance window.
 - Linux setup checks Python and listener conflicts before downloading. Updates preserve custom proxy ports. Keeping data during Linux uninstall now protects nested data and backups.
 
@@ -52,44 +126,6 @@
 - Check the download of the Windows service wrapper against a known checksum, and close a new server's folders to other accounts before anything is put into them. On a Linux desktop, only your own account can read the data folder now.
 - Say in **Allow home network access** that this connection isn't encrypted.
 - Count the vision file in the label that says whether a model fits, as long as it is ticked for download. A model could say “fits” and still be too big for the graphics card.
-- Count the tokens of numbers. For the model each digit is a token, so a price list or a bank statement has about four times as many as the server thought, and the reply failed with a message from the engine. The page now shows the real size, takes the first part of a file that is too long, and also reads such documents in the knowledge base.
-- Limit the first rows that the model gets of a wide spreadsheet. Fifty rows with 40 amounts each filled the whole context.
-- Say it in words when a chat is too long: “This is too long for the model: 21,300 tokens, and it can read 16,384 at once.” Apps get the code `context_length_exceeded`, with which many of them shorten the chat by themselves.
-- Shorten long results of tools when the model has no room for them, instead of failing. The start and the end stay.
-- Count a member's daily tokens as tokens. The server checked the limit with the bytes of the text, so a long question in Vietnamese was refused although only a fraction of the allowance was used.
-- Read Word files as people see them. Tables stand where they belong in the text and not all at the end, a merged cell comes once, and the numbers that Word adds by itself are there. “What does Điều 5 say?” found nothing in a contract with automatic numbers. Form fields, text boxes and tracked insertions were left out, so “Trả tiền trong 45 ngày” read “Trả tiền trong ngày”. This also holds for the knowledge base, which reads its documents once more after the update, and for the Office steps.
-- Read Vietnamese text and CSV files that Windows programs save as “ANSI”. “Số lượng” came out as “Sôì lýõòng”. One broken letter no longer garbles a whole UTF-8 file.
-- Say it when a PDF, Word, Excel or PowerPoint file has a password or the format of an old Office version. The message was “File is not a zip file”.
-- Save chats while a backup runs. The backup copied the accounts database in one go and kept everybody waiting, and after 5 seconds a chat was not saved. A change to an account that failed at such a moment also kept the database locked until the next successful one.
-- Make the backup when a file has a date before 1980, such as a plugin copied from a disk without a clock. Every backup failed with “ZIP does not support timestamps before 1980”.
-- Search a document by its meaning as soon as the embedding model is back. One that was added while the model was away was found by its keywords only until the next start of the server.
-- Save all changes to a member or none. With a new password that was too short, the page showed an error, but the other changes were saved.
-- Search the web for the whole subject. “Google CEO” was sent as “CEO”, and “search engine market share” as “engine market share”. A Vietnamese search for something recent gets its month in Vietnamese.
-- Ask what is meant by `1250000 + 10%` in the **calculator**: a phone gives 10% more, a spreadsheet adds 0.1. It added 0.1, so a price with VAT was wrong.
-- Answer Ollama apps that send a chat without messages to load the model in advance, as Ollama does. They got an error.
-- Leave other files in the backup folder alone. Every install and update gave them a new owner (Linux) or new permissions (Windows). A backup folder next to the data folder with a name that starts the same, such as `C:\LLMData-backups`, got no permissions for the server at all.
-- Set up **phone access** on Windows. It stopped with “The password was not set” or “'tailscale serve' failed” although both had worked, and Tailscale's link for turning on HTTPS wasn't shown.
-- Keep the tray icon running when the disk is full. It stopped because it couldn't write its log.
-- Go on with a chat on another device while it is still open on the first one. The older page answered with “Could not save this chat”, and what was written there got lost. It now takes over the new messages, also when you come back to it.
-- Get a message back in the message box when you were signed out while typing, and send a message again whose saving failed.
-- Paste cells from Excel as text. The page took the picture that Excel puts beside them.
-- Use the microphone in Chrome on Android. Words came twice and more: “doanh thu doanh thu tháng”.
-- Make Word, Excel and PowerPoint files that look like the reply (**make_file**). Lines of an address or a signature were joined to one long line, `<br>`, `***`, `\*` and `_` stayed as signs, `____` for a signature disappeared, lists lost their third level, and a letter got two titles.
-- Keep `$`, `€` and `₫` in Excel files made from a reply. The amounts lost their currency.
-- Fit the text of a slide into its box. Long lists and tables ran over the slide's edge.
-- Add up all rows of a new Excel table that has no headers. The first row was taken for headers, so the total was too small.
-- Show headings, lists, tables and bold text in Word reports made by the Office steps. They showed the signs of the Markdown text, such as `**` and `|`. An exact text that you give stays as it is.
-- Fill Word templates, merge letters and replace words in the whole file. Headers, footers and text boxes were left out, and a paragraph with a link or a picture stopped the step. The answer now names all fields that have no value.
-- Make a deck with the number of slides that you ask for, also when one topic is long. One slide more made the whole step fail.
-- Write a long Word, Excel or PowerPoint file once more with twice the room when it reaches the limit for one reply, and say so if it is still too long. It was written up to three times and then failed with “expected valid JSON”. **Resume plan** and **Continue** start such a file again with more room.
-- Translate whole Word and PowerPoint files, up to 40,000 characters with headers, footers, links and dotted lines to fill in. The limit was 3,000 characters without links, and one changed number stopped the whole file. Such a line now stays as it was, and the answer names it.
-- Keep the days of the week in a translation. “Thứ 2” became Tuesday instead of Monday, and nothing noticed it. The model now learns what the weekdays in a text mean, and a wrong one is written again.
-- Let the model answer questions about a whole contract, email thread or meeting note. “Check this contract for risks” or “List the action items” listed the lines with certain keywords and missed the rest. Requests for a file, such as “Extract action items to Excel”, still make one, and the model writes it itself if no line looks like a task.
-- Make minutes, task lists, timelines, payment checks and briefings from Vietnamese files too. A plan with “Công việc, Bắt đầu, Kết thúc” and a payment table with “Tổng tiền (VNĐ)” were refused, and “Thống nhất ngân sách” or “Minh phụ trách khách hàng” counted as talk instead of a decision and a task. Vietnamese notes now get Vietnamese headings.
-- Answer ordinary questions about a spreadsheet. “Tổng doanh thu trong file này là bao nhiêu?” and “What is the average unit price?” ended with “Office operation failed. Choose an exact column from …”, because only a part of the column's name was read. “Tổng Net của Hà Nội” gave the total of all rows. A question with a condition now goes to the model, and so does one that isn't about the file, such as “Tổng thống Mỹ hiện nay là ai?”.
-- Show the lowest and highest value of a range, a what-if calculation and the check of a formula as a list. They came as raw JSON.
-- Find the table below a title in the chat too (**analyze_table**). In a report with a title right above the table it answered “no numbers in that column”, and it refused a table with a blank row above its total. Two different tables in one CSV file were added together. Now the first one counts, and the answer says so.
-- Answer “Tổng doanh thu theo chi nhánh” with the sum of each branch. A small model asks the tool for a total “by” a column, got one sum of all rows and added up the branches in its head.
 - **Removed:** the 13 older Excel tools that were off by default (`transform_table`, `compare_tables`, `merge_tables`, `pivot_table`, `validate_table`, `edit_workbook`, `excel_dashboard`, `excel_template`, `inspect_workbook`, `preserve_workbook`, `audit_formulas`, `table_insights` and `workbook_charts`). The Office tools do this work now, in the chat and on `/mcp`, except blank templates and some statistics, such as outliers and correlation. If you had switched one of them on, ask with the file attached instead. Your settings stay as they are.
 - **Changed:** a script of your own that uses names of `llm_server.py`, such as `llm_server.Scheduler`, has to import them from their module now: `from llmserver.scheduler import Scheduler`. That file no longer passes on names that nothing in the project uses.
 - **Changed:** the sample client of [OFFICE_MCP.md](OFFICE_MCP.md) is run with `python tools/office_agent.py` now, and only comes with the source code. An installed server doesn't need it.

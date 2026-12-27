@@ -124,13 +124,15 @@ def test_avoid_turning_data_into_instructions():
     assert not requirements(long_list).parts
 
 
-def test_preview_and_live_steps_match_and_auto_review_runs_once():
+@pytest.mark.parametrize("local", [True, False])
+def test_preview_and_live_steps_match_and_auto_review_runs_once(local):
     given = messages(TYPED)
     preview = list(stream_with_tools(Script("[]"), given, threading.Event(),
                    task_plan=PlanOptions("standard", preview=True, auto=True)))
-    script = Script("[]", '{"id":"A","qty":false}', "[]", '{"id":"A","qty":5}', "[]")
-    events = list(stream_with_tools(script, given, threading.Event(), task_plan=PlanOptions("standard", auto=True)))
+    script = Script(*([] if local else ["[]"]), '{"id":"A","qty":false}', "[]", '{"id":"A","qty":5}', "[]")
+    policy = PlanOptions("standard", auto=True, local_json=local)
+    events = list(stream_with_tools(script, given, threading.Event(), task_plan=policy))
     assert preview[0]["plan"] == events[0]["plan"] and preview[0]["steps"] == events[0]["steps"]
     assert events[-3]["assessment"]["corrected"] and events[-3]["assessment"]["escalated"]
     assert sum(e.get("stage") == "correcting" for e in events if isinstance(e, dict)) == 1
-    assert len(script.calls) == 5
+    assert len(script.calls) == (4 if local else 5)

@@ -85,10 +85,7 @@ $("chatTitle").onclick = () => {
   if (saved) chatMenu(saved, $("chatTitle"));
 };
 
-async function save(chat = current, quiet = false) {
-  if (!chat || chat._deleted || !chat.messages.length) return;
-  chat.updated = Date.now();
-  chat._dirty = true;
+function updateChatList(chat) {
   rememberChat(chat);
   const meta = { id: chat.id, title: chat.title, updated: chat.updated, assistantId: chat.assistantId };
   const i = chats.findIndex(c => c.id === chat.id);
@@ -97,8 +94,18 @@ async function save(chat = current, quiet = false) {
   if (hit) Object.assign(hit, meta);
   if (chat === current) store.set("llm_open", chat.id);
   renderSidebar();
-  try { await Chats.put(chat); }
-  catch (e) { if (!quiet) showError("Could not save this chat: " + e.message); }
+}
+
+async function save(chat = current, quiet = false) {
+  if (!chat || chat._deleted || !chat.messages.length) return;
+  chat.updated = Date.now();
+  chat._dirty = true;
+  updateChatList(chat);
+  try {
+    await Chats.put(chat);
+    // A new or edited message can change which chats match the active search or filter.
+    if (searchHits && !searchStatus && !chat._generating && !chat._dirty) void refreshChats();
+  } catch (e) { if (!quiet) showError("Could not save this chat: " + e.message); }
 }
 
 // Reuse formatted replies only while viewing this chat.
@@ -107,8 +114,11 @@ let opening = 0;
 function leaveChat() {
   closeFind();
   cancelListening();
+  stopReading();
   formatted = new WeakMap();
+  readButtons = new WeakMap();
   saveDraft();
+  endEdit();
   if (controller) { controller.detach = true; controller.abort(); }
   controller = null;
   setBusy(false);
@@ -130,10 +140,22 @@ function newChat() {
 async function openChat(meta) {
   const token = ++opening;
   let c = loadedChats.get(meta.id);
-  const kept = c && (c._dirty || !(c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, "")));
-  if (!kept) {
+  const reconnect = c && !c._dirty && (c.messages.at(-1)?.backgroundRun || store.get("llm_run_" + meta.id, ""));
+  const kept = c && !reconnect;
+  if (current?.id === meta.id && (controller || !reconnect)) {
+    closeSidebar();
+    void lookAgain(true);
+    return;
+  }
+  if (!c || reconnect) {
     try { c = await Chats.get(meta.id); }
-    catch (e) { showError("Couldn't open this chat: " + e.message); return; }
+    catch (e) {
+      if (token !== opening) return;
+      if (!current) newChat(); // Keep the other saved chats available on startup.
+      if (await ask({title: "Couldn’t open “" + shorten(meta.title, 60) + "”", message: e.message, action: "Retry"}))
+        return openChat(meta);
+      return;
+    }
   }
   if (token !== opening) return;
   leaveChat();
@@ -169,28 +191,27 @@ window.addEventListener("online", () => lookAgain(true));
 
 async function renameChat(meta) {
   const t = await ask({title: "Rename chat", action: "Rename", field: {value: meta.title, max: 80}});
-  if (!t) return;
+  if (!t || t === meta.title) return;
   const c = loadedChats.get(meta.id) || await Chats.get(meta.id);
-  c.title = meta.title = shorten(t, 80);
-  c._dirty = true; rememberChat(c);
-  const m = chats.find(x => x.id === c.id); if (m) m.title = c.title;
-  try { await Chats.put(c); } catch (e) { organizationError(e.message); }
-  renderSidebar();
+  const title = shorten(t, 80);
+  try { await Chats.put(c, {title}); }
+  catch (e) { return say(e.message, "Couldn’t rename chat"); }
+  c.title = title;
+  updateChatList(c);
+  if (searchHits) await refreshChats();
 }
 
 async function deleteChat(meta) {
   if (!await ask({title: `Delete “${shorten(meta.title, 60)}”?`, message: "This can't be undone.", action: "Delete", danger: true})) return;
-  const deleting = current?.id === meta.id;
-  if (deleting) newChat();
   const old = loadedChats.get(meta.id);
   if (old) { old._deleted = true; await old._saving?.catch(() => {}); }
   try { await Chats.del(meta.id); }
   catch (e) { if (old) old._deleted = false; throw e; }
-  try { sessionStorage.removeItem(draftKey(meta.id)); } catch {}
   chats = chats.filter(x => x.id !== meta.id);
   if (searchHits) searchHits = searchHits.filter(x => x.id !== meta.id);
   loadedChats.delete(meta.id);
   if (current && current.id === meta.id) newChat(); else renderSidebar();
+  try { sessionStorage.removeItem(draftKey(meta.id)); } catch {}
   if (meta.folder || searchHits) refreshChats();
 }
 
@@ -201,6 +222,7 @@ function lastIndex(role) {
 
 function renderMessages() {
   const box = $("messages"), top = $("chat").scrollTop;
+  const refocus = taskProgress.rememberFocus(box);
   if (!$("findBar").hidden) scheduleFind();
   box.innerHTML = "";
   if (!current || !current.messages.length) {
@@ -210,6 +232,7 @@ function renderMessages() {
     if (current.memory && i === current.memory.upto) box.appendChild(memoryNote(current.memory));
     box.appendChild(m.role === "user" ? userBubble(m, i) : assistantBubble(m, i));
   });
+  refocus?.();
   if (followReply) scrollDown(); else $("chat").scrollTop = top;
 }
 
@@ -241,9 +264,16 @@ function userBubble(m, i) {
   const acts = document.createElement("div");
   acts.className = "actions";
   addTime(acts, m);
-  acts.appendChild(iconBtn("copy", "Copy", el => copyText(m.text, el)));
-  if (!controller && i === lastIndex("user")) acts.appendChild(iconBtn("pen", "Edit", editLast, "Edit and resend"));
-  if (!controller && i === current.messages.length - 1) acts.appendChild(iconBtn("retry", "Retry", retry));
+  if (m.text) acts.appendChild(iconBtn("copy", "Copy", el => copyText(m.text, el)));
+  if (!controller && !messageEdit && i === lastIndex("user")) acts.appendChild(iconBtn("pen", "Edit", editLast, "Edit and resend"));
+  if (!controller && !messageEdit && i === current.messages.length - 1) {
+    if (m._planCancelled) {
+      const notice = Object.assign(document.createElement("span"), {className:"stats", textContent:"Plan cancelled"});
+      notice.setAttribute("role", "status");
+      acts.append(notice);
+    }
+    acts.appendChild(iconBtn("retry", "Retry", retry));
+  }
   wrap.append(b, acts);
   return wrap;
 }
@@ -256,7 +286,15 @@ function markWords(element, text, query) {
     element.append(terms.has(flat(word)) ? Object.assign(document.createElement("mark"), { textContent: word }) : word);
 }
 
-// Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
+// Saved copies and the live chat use the same sources and citation numbers.
+function sourcesOf(m) {
+  return (m.searches || []).flatMap(x => x.results || [])
+    .filter(r => typeof r.url === "string" && /^(https?:\/\/|\/api\/kb\/file\/)/i.test(r.url));
+}
+function usedSearch(m) {
+  return (m.searches || []).some(x => x.kind !== "tool" || x.results?.length);
+}
+
 function passageLink(link, source) {
   if (!source?.passage || !source.url.startsWith("/api/kb/file/")) return;
   link.addEventListener("click", e => {
@@ -279,12 +317,9 @@ function passageLink(link, source) {
   });
 }
 
+// Resolve plain citation text only after Markdown sanitization. Keep code and links intact.
 function linkCitations(root, sources) {
-  const urls = new Map();
-  for (const r of sources) {
-    if (typeof r.url === "string" && /^(https?:\/\/|\/api\/kb\/file\/)/i.test(r.url))
-      urls.set(String(r.n), r.url);
-  }
+  const urls = new Map(sources.map(r => [String(r.n), r.url]));
   // A model-supplied numeric Markdown link cannot override a returned source.
   for (const a of root.querySelectorAll("a")) {
     if (!a.closest("pre, code") && /^\[?\d+\]?$/.test(a.textContent))
@@ -389,10 +424,15 @@ function assistantBubble(m, i) {
   acts.className = "actions";
   const stats = document.createElement("span");
   stats.className = "stats";
-  acts.append(iconBtn("copy", "Copy", el => copyText(m.answer, el)));
-  if (window.speechSynthesis) acts.appendChild(speakingMsg === m ? iconBtn("stop", "Stop", () => toggleRead(m), "Stop reading")
-    : iconBtn("speaker", "Read", () => toggleRead(m), "Read aloud"));
-  const last = !controller && i === current.messages.length - 1;
+  if (m.answer) acts.append(iconBtn("copy", "Copy", el => copyText(m.answer, el)));
+  if (m.answer && window.speechSynthesis) {
+    const read = btn("", () => toggleRead(m));
+    read.className = "act";
+    readButtons.set(m, read);
+    updateReadButton(m);
+    acts.append(read);
+  }
+  const last = !controller && !messageEdit && i === current.messages.length - 1;
   if (last && (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status)))
     acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
   if (!controller && m.answer) {
@@ -410,7 +450,8 @@ function assistantBubble(m, i) {
       const action = m.status === "waiting_approval" ? "approve" : m.status === "failed" ? "retry" : "resume";
       const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[action];
       acts.appendChild(btn(label, () => recoverRun(m, action)));
-    } else if (m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish))) {
+    } else if (m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish)
+               || m.assessment?.steps?.some(step => step.state === "partial" && step.coverage?.next_part))) {
       acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
     } else if (m.finish === "length" || m.finish === "stopped")
       acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
@@ -436,7 +477,7 @@ function assistantBubble(m, i) {
         det.dataset.init = "1";
       }
     }
-    const found = (m.searches || []).flatMap(x => x.results || []);
+    const found = sourcesOf(m);
     srch.innerHTML = "";
     for (const x of m.searches || []) {
       const d = document.createElement("div");
@@ -466,18 +507,16 @@ function assistantBubble(m, i) {
     srcs.innerHTML = ""; srcs.hidden = !found.length || streaming;
     for (const r of found) {
       const a = document.createElement("a");
-      if (!/^(https?:\/\/|\/api\/kb\/file\/)/i.test(r.url)) continue;
       a.href = r.url; a.target = "_blank"; a.rel = "noopener noreferrer";
       passageLink(a, r);
       a.textContent = `[${r.n}] ${r.title}`; a.title = r.url;
       srcs.appendChild(a);
     }
-    const searched = (m.searches || []).some(x => x.kind !== "tool" || x.results?.length);
     const linked = m.answer;
     if (m.answer) {
       if (streaming || formatted.get(m)?.text !== linked) {
         renderMarkdown(ans, linked, streaming);
-        if (!streaming && searched) linkCitations(ans, found);
+        if (!streaming && usedSearch(m)) linkCitations(ans, found);
         if (streaming) formatted.delete(m);
         else formatted.set(m, { node: ans, text: linked });
       }
@@ -560,7 +599,7 @@ function showError(text, canRetry) {
   d.className = "error";
   d.setAttribute("role", "alert");
   d.append(icon("warn"), Object.assign(document.createElement("span"), { textContent: text }));
-  if (canRetry) d.appendChild(btn("Retry", () => { d.remove(); generate(); }));
+  if (canRetry) d.appendChild(btn("Retry", retry));
   $("messages").querySelector(".empty")?.remove();
   $("messages").appendChild(d); scrollDown();
 }
@@ -592,7 +631,23 @@ function setBusy(busy) {
   $("send").classList.toggle("primary", !busy);
 }
 
-let speakingMsg = null;
+let reading = null;
+let readButtons = new WeakMap();
+function updateReadButton(m) {
+  const button = readButtons.get(m);
+  if (!button) return;
+  const playing = reading?.message === m, label = playing ? "Stop" : "Read";
+  button.replaceChildren(icon(playing ? "stop" : "speaker"), label);
+  button.setAttribute("aria-label", label);
+  button.title = playing ? "Stop reading" : "Read aloud";
+}
+function stopReading() {
+  if (!reading) return;
+  const {message} = reading;
+  reading = null;
+  window.speechSynthesis.cancel();
+  updateReadButton(message);
+}
 function speechText(md) {
   return md.replace(/```[\s\S]*?```/g, " (code omitted) ")
     .replace(/`([^`]*)`/g, "$1")
@@ -613,18 +668,21 @@ function speechChunks(text) {  // long utterances get cut off in some browsers
 function toggleRead(m) {
   const synth = window.speechSynthesis;
   if (!synth) return;
-  if (speakingMsg === m) { synth.cancel(); speakingMsg = null; renderMessages(); return; }
-  synth.cancel();
+  const playing = reading?.message === m;
+  stopReading();
+  if (playing) return;
   const voice = synth.getVoices().find(v => v.voiceURI === $("voice").value);
   const chunks = speechChunks(speechText(m.answer || ""));
   if (!chunks.length) return;
-  speakingMsg = m;
+  const session = reading = {message:m};
+  updateReadButton(m);
   chunks.forEach((c, i) => {
     const u = new SpeechSynthesisUtterance(c);
     if (voice) { u.voice = voice; u.lang = voice.lang; }
     u.rate = parseFloat($("rate").value) || 1;
-    if (i === chunks.length - 1) u.onend = u.onerror = () => { if (speakingMsg === m) { speakingMsg = null; renderMessages(); } };
+    if (i === chunks.length - 1) u.onend = u.onerror = () => {
+      if (reading === session) { reading = null; updateReadButton(m); }
+    };
     synth.speak(u);
   });
-  renderMessages();
 }
