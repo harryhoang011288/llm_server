@@ -1237,13 +1237,26 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 
 ## 8. Streaming protocol
 
-#### Adaptive plans in web chat
+#### Answer plan in web chat
 
-For a fresh user turn, send `task_plan: true`, `stream: true`, `verify_answers: true`
-and a `planning_mode` of `auto`, `fast`, `standard` or `deep` to the chat completions endpoint.
-The mode field is optional. Omitting it preserves the original plan protocol. API clients
-that omit `task_plan` keep their regular generation path. Summaries, client tool requests
-and continuations bypass the web planner.
+The browser stores `llm_planning_mode` as `on` (default) or `off`. A previous
+`fast` setting becomes `off`. The other previous choices become `on`.
+The same selection applies to foreground and background turns and retries.
+
+- On sends `task_plan: true`, `planning_mode: "on"`, `stream: true` and
+  `verify_answers: true`. The server chooses Standard or Deep internally.
+  Simple tasks receive local answer and check steps without a planner call.
+  Approval and recovery keep the selected review depth when available.
+- Off sends `task_plan: false` and `planning_mode: "off"`. No plan events,
+  approval, specialist passes or checkpoints run. Local checks, web exclusions
+  and permitted tools still work. Earlier plans remain visible in history.
+
+API clients can opt in with `planning_mode: "on"`. An explicit `task_plan: false`
+or `planning_mode: "off"` takes precedence. The legacy strategies `auto`, `fast`,
+`standard` and `deep` remain available for API callers and saved runs. Sending
+`task_plan: true` alone preserves the original protocol. Clients that omit
+both fields keep direct generation. Summaries, client tool requests and
+continuations bypass the web planner.
 
 Extra stream frames have empty choices and report the selected mode, plan labels and
 tool bindings, search outcomes, draft review stages and a final assessment. Search
@@ -1265,12 +1278,24 @@ validation. The local validator supports bounded structural JSON schemas
 (objects, arrays, types, enums and basic size and value bounds). For unsupported
 schemas, including references and patterns, or an unavailable validator, the
 server retains the constrained draft and flags the unverified format.
-For verified Auto requests initially routed to Standard, an explicit JSON
+For verified On and legacy Auto requests initially routed to Standard, an explicit JSON
 requirement and an empty tool offer allow local label generation. Set
 `LLM_LOCAL_JSON_PLANS=0` to disable this optimization. Preview, approved and
 resumed plans bypass it. Admin planning statistics include initial mode and
 outcome counts, generated tokens and separate draft and final text timings
-with nearest-rank p95. See [benchmark instructions](ANSWER_PLANS.md#measure-quality).
+with nearest-rank p95. The table combines individual observations into On and
+Off groups and the monitor API retains the legacy per-strategy samples. See [benchmark instructions](ANSWER_PLANS.md#measure-quality).
+
+The local writer can infer a native format for the same verified, tool-free
+requests, independently of the label switch. An explicit `response_format`
+(including `text`), thinking or an Office handoff disables inference. A direct
+final JSON instruction with up to 12 simple fields selects `json_schema` when
+each type is scalar and `json_object` for untyped or composite fields. Only
+explicit exclusivity disallows additional properties. The schema carries no
+example values. The local reviewer checks a directly assigned boolean, null
+or bounded integer separately, with strict type checks. Only the writer and
+its possible correction receive this format. As with caller formats, a length
+limit stops generation without appending a second JSON fragment.
 
 Both an early request for missing information and a reviewer verdict of
 `waiting` produce `waiting_input`. Neither trains Auto. Durable chat turns

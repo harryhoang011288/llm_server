@@ -87,11 +87,17 @@ class Sample:
 class PlanMetrics:
     def __init__(self):
         self.lock = Lock()
-        self.samples = {mode: deque(maxlen=128) for mode in ("fast", "auto", "standard", "deep")}
+        self.samples = {mode: deque(maxlen=128) for mode in ("on", "off", "fast", "auto", "standard", "deep")}
 
     def record(self, mode, sample, ok):
+        row = sample.finish(ok)
         with self.lock:
-            self.samples[mode].append(sample.finish(ok))
+            # Keep the legacy API breakdown and aggregate individual observations
+            # for the two chat settings, including approved and resumed plans.
+            if mode not in ("on", "off"):
+                self.samples[mode].append(row)
+                mode = "off" if row["initial_mode"] == "fast" or mode == "fast" else "on"
+            self.samples[mode].append(row)
 
     def snapshot(self):
         with self.lock:

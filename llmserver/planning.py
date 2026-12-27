@@ -220,11 +220,15 @@ class PlanOptions:
     specialists: bool = False
     continuations: int | None = None
     local_json: bool = True
+    infer_json_object: bool = True
+    local_simple: bool = False
+
+    def automatic_output(self, offer):
+        return (self.auto and self.mode == "standard" and self.verify
+                and not (offer or self.preview or self.approved or self.checkpoint and self.checkpoint.resume))
 
     def local_json_plan(self, text, offer):
-        return (self.local_json and self.auto and self.mode == "standard" and self.verify
-                and not (offer or self.preview or self.approved or self.checkpoint and self.checkpoint.resume)
-                and requirements(text).json_output)
+        return self.local_json and self.automatic_output(offer) and requirements(text).json_output
 
     def normalize(self, steps, tools, question, calculator=False, gap=False):
         """Bind display actions only to tools actually offered this round."""
