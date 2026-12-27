@@ -120,3 +120,17 @@ def test_ambiguous_precision_or_out_of_range_request_uses_normal_planning(prompt
 ])
 def test_ambiguous_or_additional_steps_do_not_bind(prompt):
     assert chain(prompt) is None
+
+
+def test_core_only_server_can_route_a_measurement_without_office_tools(monkeypatch):
+    import sys
+    from llmserver.planning import choose_mode
+    prompt = "Convert 10 kg to g then double the result. Give only the number."
+    assert chain(prompt)
+    monkeypatch.setitem(sys.modules, "office_tools.convert", None)
+    assert chain(prompt) is None
+    assert choose_mode([{"role": "user", "content": prompt}], "auto") == "deep"
+
+
+def test_unknown_multiplier_spelling_does_not_raise():
+    assert chain("Convert 10 kg to g then trİple the result. Give only the number.") is None

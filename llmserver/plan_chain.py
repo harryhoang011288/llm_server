@@ -4,7 +4,6 @@ from decimal import Decimal
 from fractions import Fraction
 import re
 
-from office_tools.convert import _fmt as format_quantity
 from .plan_evidence import conversion_args, converted_answer
 
 
@@ -72,6 +71,11 @@ def _display(args):
             text = str(expected)
         pattern = r"-?[0-9]{1,18}(?:\.[0-9]{1,12})?"
     else:
+        # Core-only servers can start and choose a plan without the optional converter.
+        try:
+            from office_tools.convert import _fmt as format_quantity
+        except ImportError:
+            return None
         source = format_quantity(args["value"]).replace(",", "")
         if "e" in source or Decimal(source) != Decimal(str(args["value"])):
             return None
@@ -155,7 +159,9 @@ def chain(text):
             job = Chain("convert_units", "convert_units", first, other=second, integers=integers)
     elif m := _AFTER.fullmatch(text):
         if first := _convert(*m.group(1, 2, 3)):
-            factor = m[5] or {"double": "2", "triple": "3", "quadruple": "4"}[m[4].casefold()]
+            factor = m[5] or {"double": "2", "triple": "3", "quadruple": "4"}.get(m[4].casefold())
+            if not factor:
+                return None
             job = Chain("convert_units", "calculator", first, factor=factor)
     elif m := _BEFORE.fullmatch(text):
         job = Chain("calculator", "convert_units", {"expression": f"{m[1]} * {m[2]}"}, units=m.group(3, 4))
