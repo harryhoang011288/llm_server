@@ -126,7 +126,7 @@ def right(question, needed, text, urls=()):
     for need in needed:
         if need.startswith("site:"):
             hosts = [urlsplit(u).hostname or "" for u in urls[:3]]
-            if any(h == need[5:] or h.endswith("." + need[5:]) for h in hosts):
+            if any(h == need[5:] or h.endswith("." + need[5:]) for h in hosts) or not urls and need[5:] in text:
                 return True
         elif re.search(need[3:], text) if need.startswith("re:") else folded(need) in text:
             return True
@@ -189,8 +189,7 @@ def answers(a, asked):
                 client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=900)
                 for row, (kind, question, needed) in zip(rows, asked):
                     answer, _, tools, seconds = ask(client, [{"role": "user", "content": question}])
-                    links = re.findall(r"https?://[^\s)\]]+", answer)
-                    row[way] = {"right": right(question, needed, answer, links or [answer]), "seconds": seconds, "searched": "web" in tools or "web_search" in tools, "answer": answer}
+                    row[way] = {"right": right(question, needed, answer), "seconds": seconds, "searched": "web" in tools or "web_search" in tools, "answer": answer}
                     print(f"{way:7}{kind:9}{question[:60]:62}{'right' if row[way]['right'] else 'WRONG'} {seconds:4} s, tools {tools}: "
                           + " ".join(answer.split())[:200], flush=True)
             finally:

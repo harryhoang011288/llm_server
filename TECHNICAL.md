@@ -1864,7 +1864,11 @@ the model gets has the answer (for "a website by its name": when it is among the
 - General knowledge is what a small index lacks. With 350,000 Wikipedia articles in it, the index alone had 18 of these 24, DuckDuckGo
   23, both 23. Wikipedia only lets programs in that name a contact.
 - Median time for searching and reading: 0.3 s, 1.8 s and 0.5 s.
-@@MODEL@@
+
+A real model (Qwen3.5-4B on 4 processors, through the whole server) got 23 of these questions, without the bare names of websites. It
+decided itself when to search. Its answers were right for 21 of 23 with the index alone, with DuckDuckGo alone and with both. All three missed
+Python's `zip(strict=True)`, because the model answered without a search. With the index, "weather in London today" came without
+figures, from a newspaper's article. With DuckDuckGo, one question met the human check, and the model said that it can't search.
 
 **Why its own index and not one of these** (looked up in December 2026):
 
