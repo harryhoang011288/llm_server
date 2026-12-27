@@ -1,0 +1,71 @@
+"""The admin's side of the server's own web index: what is in it, and which websites it visits."""
+import threading
+import time
+
+from fastapi import HTTPException, Request
+
+from . import state as shared
+from . import web_settings
+from .accounts import read_json, update_json
+from .web_index import SIZES, WIDE
+
+
+def register(app, deps):
+    """Adds these endpoints to app."""
+    config, lock = deps.auth.config_path, threading.Lock()
+    counted = [0.0, {}]     # counting millions of addresses takes a moment
+    unsaved = {}            # a server that runs without a settings file
+
+    def index():
+        if not shared.OWN_SEARCH:
+            raise HTTPException(status_code=409, detail="The web index couldn't be opened. See the server's log")
+        return shared.OWN_SEARCH.index
+
+    def settings():
+        return web_settings.clean(read_json(config).get("web_index") if config else unsaved)
+
+    @app.get("/api/search")
+    def get_search():
+        web = index()
+        if time.monotonic() - counted[0] > 5 or not counted[0]:
+            counted[:] = [time.monotonic(), web.counts()]
+        now, sites, wide = settings(), [], {}
+        for site in web.sites():
+            read, known = counted[1].get(site["id"], (0, 0))
+            row = {"url": site["url"], "size": site["size"], "read": read, "known": known, "note": site["note"], "most": SIZES[site["size"]][0]}
+            if site["url"] == WIDE:
+                wide = row if not site["gone"] else {}
+            elif not site["gone"]:
+                sites.append(row)
+        read, known = (sum(n[i] for n in counted[1].values()) for i in (0, 1))
+        return {**now, "sites": sites, "wider_web": wide or None, "read": read, "known": known, "bytes": web.bytes(),
+                "backup_engine": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo"}
+
+    @app.post("/api/search")
+    def set_search(body: dict, request: Request):
+        """Changes the settings that are given. `add` ({"url", "size"}) and `remove` (an address) change the list of websites."""
+        web = index()
+        with lock:
+            now, about = settings(), []
+            wanted = {**now, **{k: v for k, v in body.items() if k not in ("add", "remove")}}
+            try:
+                if "remove" in body:
+                    wanted["sites"] = [s for s in wanted["sites"] if s["url"] != body["remove"]]
+                    about.append(f"removed {body['remove']}")
+                if "add" in body:
+                    before = [s for s in wanted["sites"] if s["url"] != web_settings.clean({"sites": [body["add"]]})["sites"][0]["url"]]
+                    wanted["sites"] = [*before, body["add"]]
+                wanted = web_settings.clean(wanted)
+            except ValueError as e:
+                raise HTTPException(status_code=400, detail=str(e)) from None
+            if "add" in body:
+                about.append(f"added {wanted['sites'][-1]['url']}")
+            about += [f"{k.replace('_', ' ')} {', '.join(v) if isinstance(v, list) else v}" for k, v in wanted.items() if k != "sites" and v != now[k]]
+            request.state.about = ", ".join(about) or None
+            if config:
+                update_json(config, lambda cfg: cfg.update(web_index=wanted))
+            unsaved.update(wanted)
+            web_settings.apply(web, wanted)
+            shared.SETTINGS["search_backup"] = wanted["backup"]
+            counted[0] = 0.0
+        return get_search()

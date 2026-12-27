@@ -152,7 +152,7 @@ def register(app, deps):
     def get_settings():
         args = getattr(backend, "args", None)
         return {"brave_key_set": bool(shared.SETTINGS.get("brave_api_key")),
-                "search_provider": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo",
+                "search_provider": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo",   # the backup of the own index
                 "parallel": state["sched"].parallel, "ctx": getattr(args, "ctx", None),
                 "effective_ctx": backend.ctx,
                 "can_cache": bool(getattr(args, "llama_server", None)),

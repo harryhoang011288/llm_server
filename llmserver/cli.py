@@ -130,6 +130,27 @@ def files_dir(args) -> str:
     return os.path.join(base, "files")
 
 
+def search_dir(args) -> str:
+    """The server's own web index: search\\ in the data folder. Backups leave it out, since it can be built again."""
+    base = os.path.dirname(os.path.abspath(args.config)) if args.config else os.path.join(HERE, "..")
+    return os.path.join(base, "search")
+
+
+def start_web_index(args, settings):
+    """Opens the web index and applies its settings (config web_index). Without it, web search asks the backup engine."""
+    from . import web_settings
+    from .web_answers import OwnSearch
+    from .web_index import WebIndex
+    try:
+        index = WebIndex(search_dir(args))
+        settings = web_settings.clean(settings)
+        shared.SETTINGS["search_backup"] = settings["backup"]
+        web_settings.apply(index, settings)
+        shared.OWN_SEARCH = OwnSearch(index)
+    except Exception as e:      # a damaged file or a setting somebody wrote by hand: the server must still start
+        print(f"The web index is off: {e}", flush=True)
+
+
 def parse(argv=None):
     """The command line. Returns the arguments and a function that ends with an error about them."""
     p = argparse.ArgumentParser(description="Small self-hosted LLM server")
@@ -230,6 +251,7 @@ def make_app(args, error):
     auth = Auth(args.config, str(api_key) if api_key else None, args.password, accounts)
     if saved.get("brave_api_key"):
         shared.SETTINGS["brave_api_key"] = saved["brave_api_key"]
+    start_web_index(args, saved.get("web_index"))
     stats = Stats(stats_path(args))
     embedder = EmbedHolder(args, ready.get("embed")) if args.embed_model else None
     shared.KB = KnowledgeBase(args.kb_dir or os.path.join(HERE, "..", "knowledge"), embedder)

@@ -22,6 +22,7 @@ ACTIONS = {
     ("POST", "/api/connect/tailscale"): "Set network access",
     ("PATCH", "/api/tools/{name}"): "Switched a tool", ("POST", "/api/tools/reload"): "Reloaded the tools folder",
     ("PUT", "/api/database"): "Connected SQL Server tables", ("DELETE", "/api/database"): "Removed the SQL Server connection",
+    ("POST", "/api/search"): "Changed the web index",
     ("POST", "/api/backups"): "Made a backup",
     ("POST", "/api/models/activate"): "Switched the model", ("POST", "/api/models/delete"): "Deleted a model",
     ("POST", "/api/downloads"): "Started a model download", ("POST", "/api/downloads/{did}/cancel"): "Cancelled a model download",
