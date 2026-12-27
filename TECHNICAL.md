@@ -3565,3 +3565,17 @@ range on a delimited file needs clarification before reading any rows.
 When bounded metadata identifies the columns, the schema constrains column,
 grouping and selection fields. Invalid input reaches the usual single
 correction opportunity and cannot start an identical job twice.
+
+For a plain request with an explicit decision rule, the planner can compare
+exact values, ratios or total prices and apply the stated tie and output
+order. A named threshold keeps its inclusive or exclusive boundary. Local
+calendar calculations require fixed offsets or fully specified dates and
+times. An explicit change in a short conversation can replace a single
+user-supplied field. Assistant suggestions cannot supply missing facts.
+Ambiguous ties, dates, rates and unsupported rounding return to the writer.
+
+For a bounded quantity problem the planner derives both the arithmetic
+expression and its decimal or integer result. If the built-in calculator is
+available, the normal dispatcher runs it and both the expression and value
+must match before the result can be returned directly. A conflicting writer
+answer cannot complete that plan.

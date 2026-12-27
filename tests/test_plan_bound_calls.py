@@ -70,3 +70,30 @@ def test_dual_conversions_return_in_request_order():
     frames = run(DUAL)
     assert json.loads("".join(f for f in frames if isinstance(f, str))) == [2000, 33000]
     assert len({f["search"]["step_id"] for f in frames if isinstance(f, dict) and "search" in f}) == 2
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("West=0, North=-1, East=0, South=2. Sort labels by increasing value. Keep ties in input order. "
+     "JSON array only.", ["North", "West", "East", "South"]),
+    ("Convert 00:05 UTC+01:00 to UTC-02:00. HH:MM only.", "21:05"),
+])
+def test_fully_specified_decision_needs_no_external_context(text, expected):
+    frames = run(text)
+    answer = "".join(f for f in frames if isinstance(f, str))
+    assert (json.loads(answer) if isinstance(expected, list) else answer) == expected
+    assert not any("search" in f for f in frames if isinstance(f, dict))
+
+
+def test_user_revisions_require_plain_history():
+    history = [*messages("The city is Oslo."), {"role": "assistant", "content": "Paris."},
+               *messages("Change the city to Madrid. Give only the city.")]
+    model = Script()
+    plan = PlanOptions("standard", auto=True)
+    result = list(stream_with_tools(model, history, threading.Event(), task_plan=plan))
+    assert "".join(f for f in result if isinstance(f, str)) == "Madrid"
+    assert not model.calls
+    policy = [{"role": "system", "content": "Respond with the country."}]
+    backend = Script("[]", "Spain")
+    other = list(stream_with_tools(backend, policy + history, threading.Event(), task_plan=plan))
+    assert "".join(f for f in other if isinstance(f, str)) == "Spain"
+    assert backend.calls

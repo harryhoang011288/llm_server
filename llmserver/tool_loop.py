@@ -21,6 +21,7 @@ from .lookups import LOOKUP_CLASSES
 from .plan_redaction import redact
 from .plan_restrictions import copy_target, exclude_tools
 from .plan_units import request as unit_request
+from .plan_updates import updated_value
 from .plan_requirements import requirements, set_bullets
 from .plan_sources import document_number, note_time, venue_request
 from .plan_checks import completion_issue, limitation
@@ -479,7 +480,16 @@ class Reply:
                 return LocalPlan(answer=self.units.answer)
             if self.units.args:
                 return LocalPlan("convert_units", self.units.args)
-        if not plain_turn(self.messages) or self.messages[-1]["content"].strip() != self.question_text:
+        start = 1 if self.messages and self.messages[0]["role"] == "system" else 0
+        prior = self.messages[start:-1]
+        if (not plain_turn(self.messages[:start] + self.messages[-1:])
+                or self.messages[-1]["content"].strip() != self.question_text):
+            return None
+        if not self.policy.specialists:
+            allow_json = self.policy.local_json and self.policy.infer_json_object
+            if value := updated_value(self.question_text, prior, allow_json):
+                return LocalPlan(answer=value)
+        if prior:
             return None
         if value := copy_target(self.question_text):
             return LocalPlan(answer=value, copy_code=True)
@@ -1038,7 +1048,8 @@ class Reply:
         self.recovery.closed.add(name)
         result = self.check.results[-1]
         if name == "calculator":
-            answer = self.check.expected if result == f"{args['expression']} = {self.check.expected}" else None
+            expected = self.direct.answer or self.check.expected
+            answer = expected if result == f"{args['expression']} = {expected}" else None
         else:
             answer = converted_answer(self.question_text, result)
         return (yield from self.local_answer(answer))
@@ -1103,6 +1114,8 @@ class Reply:
         if report["state"] == "done" and self.policy.auto:
             issue = completion_issue(self.question_text, visible_answer(text), check.completed_tools,
                                      self.ctx.files, check.sources, check.results)
+            if self.direct and self.direct.answer and not local and visible_answer(text).strip() != self.direct.answer:
+                issue = "The final response differs from the verified result."
             if self.table and self.table.answer() != visible_answer(text).strip():
                 issue = "The answer could not be verified against the selected rows."
             if (self.direct and (self.direct.offset or self.direct.chain)

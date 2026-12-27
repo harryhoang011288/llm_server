@@ -9,6 +9,9 @@ from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
 from .plan_evidence import conversion_args
 from .plan_requirements import long_form, requirements, routing_text, set_bullets, web_intent
+from .plan_calendar import time_answer
+from .plan_decisions import decision
+from .plan_quantities import quantity
 from .plan_chain import Chain, chain
 from .plan_comparison import Adjustment, adjustment, comparison
 from .plan_output import exact_output
@@ -118,7 +121,9 @@ def choose_mode(messages, mode, files=False, review=False):
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):
             return simple
-    if chain(request_text(messages)) or adjustment(request_text(messages)) or comparison(request_text(messages), allow_json=True):
+    raw = request_text(messages)
+    if (chain(raw) or adjustment(raw) or comparison(raw, allow_json=True)
+            or decision(raw, allow_json=True) or time_answer(raw)):
         return "standard"
     if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
         return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
@@ -273,9 +278,16 @@ class PlanOptions:
             return LocalPlan("convert_units", args)
         if "convert_units" in tools and "calculator" in tools and (offset := adjustment(text)):
             return LocalPlan("convert_units", conversion_args(offset.conversion), offset=offset)
-        if not self.specialists and (value := label_target(text) or comparison(text, self.local_json and self.infer_json_object)):
-            return LocalPlan(answer=value)
-        if value := exact_output(text, self.local_json and self.infer_json_object):
+        allow_json = self.local_json and self.infer_json_object
+        if not self.specialists:
+            if value := label_target(text) or comparison(text, allow_json) or decision(text, allow_json) or time_answer(text):
+                return LocalPlan(answer=value)
+            if job := quantity(text):
+                expr, expected = job
+                if "calculator" in tools:
+                    return LocalPlan("calculator", {"expression": expr}, answer=expected)
+                return LocalPlan(answer=expected)
+        if value := exact_output(text, allow_json):
             return LocalPlan(answer=value)
         if match := _COPY.fullmatch(text):
             # A code is supplied verbatim. Avoid treating an ordinary noun as a value to copy.
@@ -369,7 +381,8 @@ class PlanOptions:
                 verify = "Đối chiếu câu trả lời với nguồn" if vi else "Check the answer against the sources"
             elif any(s.startswith("[convert_units]") for s in actions):
                 verify = "Kiểm tra giá trị và đơn vị" if vi else "Check the converted value and unit"
-        if calculator and arithmetic(question) is not None and not gap:
+        if calculator and not gap and (arithmetic(question) is not None or
+                                       direct and direct.tool == "calculator" and direct.answer):
             actions = ["[calculator] " + ("Tính biểu thức" if vi else "Evaluate the expression")]
             answer = "Tính kết quả" if vi else "Calculate the result"
             verify = "Đối chiếu với máy tính" if vi else "Check against the calculator"
