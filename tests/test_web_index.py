@@ -202,6 +202,23 @@ def test_a_website_is_found_by_its_name(index):
     for query in ("thegioididong", "thế giới di động", "the gioi di dong"):
         assert index.search(query)[0]["url"] == "https://www.thegioididong.com/"
     assert index.search("vietcombank")[0]["score"] >= web_ranking.HOME
+    # Others write about it, more and better. It still comes first, if it is well known.
+    put(index, "https://a.org/tgdd", "Điện thoại Thế Giới Di Động", "Thế Giới Di Động bán điện thoại. Mua ở Thế Giới Di Động trả góp. " * 9)
+    assert index.search("the gioi di dong")[0]["url"] == "https://a.org/tgdd"
+    with index.db:
+        index.db.execute("INSERT INTO fame VALUES ('thegioididong.com', 5000)")
+    assert [r["url"] for r in index.search("the gioi di dong")[:2]] == ["https://www.thegioididong.com/", "https://a.org/tgdd"]
+
+
+def test_a_website_that_turns_programs_away_is_found_by_its_name(tmp_path, web, monkeypatch):
+    site = web({"/robots.txt": "User-agent: *\nDisallow: /", "/": html("Shop")})
+    away = web({"/": (403, {}, "no")})
+    index = WebIndex(str(tmp_path))
+    index.set_sites([], wide=True)
+    index.add_known(index.sites()[0]["id"], [Entry(site.url + "/"), Entry(away.url + "/")], 0, wide=True)
+    crawl(tmp_path, {"wide": True}, until=lambda i: "/robots.txt" in site.asked and "/" in away.asked)
+    assert site.asked == ["/robots.txt"]
+    assert not index.reader().execute("SELECT 1 FROM pages WHERE state!=0").fetchone()
 
 
 def test_the_part_of_a_page_that_answers():

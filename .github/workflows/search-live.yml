@@ -1,7 +1,7 @@
 # The server's own web search on real websites: it fills an index for an hour, following each website's
 # rules, then answers the same questions from the index alone, from DuckDuckGo alone, and from both
 # (tools/benchmark_search.py). Started by hand only, because it visits other people's websites: at most
-# 20,000 pages, one every two seconds from a website.
+# 20,000 pages, never more than one every two seconds from a website.
 name: Web search on real websites
 
 on:

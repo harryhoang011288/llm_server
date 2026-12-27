@@ -177,6 +177,7 @@ def _pairs(words):
 
 NEEDED = .6     # share of the query's words, by weight, that a page must have
 HOME = 3        # the score of a website that is asked for by its name
+WELL_KNOWN = 26     # web_index.FAME of the 100,000 most visited websites
 UNSURE = 1.5    # the most that a page without the query's numbers can get
 
 
@@ -192,7 +193,8 @@ def score(query: Query, c: Candidate, weight, now=None) -> float:
     if not words:       # only "news today": the newest pages
         return fresh and fresh + known
     if urlsplit(c.url).path in ("", "/") and (host == [query.joined] or set(host) == set(words)):
-        return HOME + known     # somebody asks for that website
+        # Somebody asks for that website. A well-known one comes before every page that only writes about it.
+        return HOME + known + (3 if c.fame <= WELL_KNOWN else 0)
     near = _heard(c.near, query) + tokens(c.address)
     body = [*title, *near, *_heard(c.about, query), *_heard(c.text[:40_000], query)]
     named = set(title) | set(near) | set(host)

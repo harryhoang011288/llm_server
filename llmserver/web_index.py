@@ -338,7 +338,7 @@ class WebIndex:
         scored = sorted((s for s in scored if s[0] > 0), key=lambda s: -s[0])
         out, hosts, later, seen = [], {}, [], set()
         for points, c in scored:
-            if points < scored[0][0] * .45:
+            if points < min(scored[0][0], 4) * .45:
                 break       # much worse than the best: it only shares some words
             same = c.url.partition("://")[2].removeprefix("www.").rstrip("/")
             if same in seen:

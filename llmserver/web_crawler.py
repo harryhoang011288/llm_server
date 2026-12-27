@@ -308,12 +308,16 @@ class Crawler:
         try:
             r = self.get(site, url, etag if state == READ else None, modified if state == READ else None)
         except Refused as e:
+            if wide and depth == 0:     # it can still be found by its name
+                return self.put_off(pid, 100, now + 7 * DAY)
             self.index.leave_out(pid, now + 7 * DAY)
             return self.index.note(sid, str(e)) if front else None
         except BlockedAddress as e:     # not a public address, or it leads away from this website
             self.index.leave_out(pid, now + 30 * DAY)
             return self.index.note(sid, "It can't be visited: " + str(e)) if front else None
         except Away as e:
+            if wide and depth == 0:
+                return self.put_off(pid, 100, now + 7 * DAY)
             if str(e) != "None" and not wide:
                 self.index.note(sid, str(e))
             return self.later(pid, state, tries, now)
