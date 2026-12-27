@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from office_tools import _numbers
 from office_tools import _question
 from office_tools._tables import MAX_CELLS, create
-from office_tools.analyze_table import PERIODS, _date_span, md_table, parse_where, ungrouped
+from office_tools.analyze_table import PERIODS, _date_span, listed, md_table, parse_where, ungrouped
 
 from . import state as shared
 from .sql_server import MOST, SHOWN, Source, folded, naming, people, quoted, short_names
@@ -305,12 +305,6 @@ def cell_of(value, column=None):
     if isinstance(value, str):
         return "".join(c for c in unicodedata.normalize("NFC", value) if c in "\n\t" or unicodedata.category(c) != "Cc")
     return value
-
-
-def listed(value):
-    """The values of "in (A, 'B, C')"."""
-    inside = value[1:-1] if value[:1] + value[-1:] in ("()", "[]") else value
-    return [v for v in (v.strip().strip("'\"") for v in re.findall(r"'[^']*'|\"[^\"]*\"|[^,]+", inside)) if v]
 
 
 class Lookup:

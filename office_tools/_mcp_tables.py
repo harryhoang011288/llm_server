@@ -17,6 +17,7 @@ from office_tools._excel_navigation import inspect_sheets
 from office_tools._fields import FileId
 from office_tools._mcp_reports import font_path, office_font
 from office_tools._numbers import number
+from office_tools._order import groups as same_names
 from office_tools._tables import Day, create, data_rows, fits, in_order, index, noted, put, reader, save_book, workbook, worksheet
 from office_tools._xlsx import values
 
@@ -146,15 +147,14 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
         notes.append(note)
     key, metric = index(headers, group_by), index(headers, column)
     groups, labels = defaultdict(list), {}
-    for row in rows:
-        require(row[key] not in ("", None), "Missing group label. Filter blank labels first.")
+    for row, name in zip(rows, same_names([row[key] for row in rows])):
         value = row[metric]
         if value in ("", None):
             continue
         n = 1 if operation == "count" else read(value)
         require(n is not None, f"Column {column} contains non-numeric values.")
-        groups[str(row[key])].append(n)
-        labels[str(row[key])] = row[key]
+        groups[str(name)].append(n)
+        labels[str(name)] = name
     require(groups, "No nonblank values to aggregate.")
     reduce = {"sum": sum, "min": min, "max": max, "mean": lambda a: sum(a)/len(a), "count": len}[operation]
     results = sorted(((label, reduce(v)) for label, v in groups.items()), key=lambda r: r[1], reverse=order == "desc")

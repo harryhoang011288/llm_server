@@ -11,7 +11,7 @@ from . import _dates, _excel_quality
 from ._excel_arithmetic import read_rectangle
 from ._excel_columns import BLANK, MAX_TEXT, Columns, check_cells, condition, load_source, numeric, plain, typed
 from ._numbers import number
-from ._order import letters
+from ._order import groups as same_names, letters
 from ._tables import MAX_CELLS, create, index, missing, noted, saved_rows, table_bounds, workbook, worksheet
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
@@ -194,7 +194,7 @@ def _stat(values, op, styles, totals=None, change=None):
     if op == "count":
         return len(present)
     if op == "distinct":
-        return len(set(map(_identity, present)))
+        return len(set(map(_identity, same_names(present))))
     require(present, "No nonblank values to analyze.")
     numbers = [typed(v, "number", styles[0]) for v in present]
     if change is not None:
@@ -224,10 +224,10 @@ def _group(headers, rows, q, op, columns):
     default_label = f"{op.title()} of {q['column']}"
     if "percent_change" in q:
         default_label = f"Projected sum of {q['column']} ({q['percent_change']:+}%)"
-    for row in rows:
-        key = tuple(_identity(row[i]) for i in positions)
-        label = row[pivot] if pivot is not None else default_label
-        require(not any(v in BLANK for _, v in key) and label not in BLANK, "Filter out missing group labels first.")
+    names = zip(*(same_names([row[i] for row in rows]) for i in [*positions, *([] if pivot is None else [pivot])]))
+    for row, name in zip(rows, names):
+        key = tuple(map(_identity, name[:len(positions)]))
+        label = name[-1] if pivot is not None else default_label
         require(labels.setdefault(str(label), _identity(label)) == _identity(label),
                 "Pivot headers must be unique after conversion to text.")
         groups[key][str(label)].append(row)

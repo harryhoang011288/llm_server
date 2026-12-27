@@ -1,5 +1,6 @@
-"""The order of words in a sorted table. Vietnamese has letters of its own, each after the plain one: a ă â b c d đ e ê."""
+"""The order of words in a sorted table, and which of them are the same name. Vietnamese has letters of its own, each after the plain one: a ă â b c d đ e ê."""
 import unicodedata
+from collections import Counter, defaultdict
 
 # The marks that make another letter, as characters after all others: breve, circumflex, horn. The bar of đ counts as one.
 _LETTERS = {"\u0306": "\U0010fff1", "\u0302": "\U0010fff2", "\u031b": "\U0010fff3"}
@@ -21,3 +22,19 @@ def letters(text):
         elif tones:
             tones[-1] += chr(_TONES.find(c) + 1) if c in _TONES else c
     return "".join(word), tones
+
+
+EMPTY = "(empty)"
+
+
+def groups(values):
+    """The name of each value's group. "Huế", "HUẾ" and "Huế " are one city, as in a pivot table of Excel, under the spelling that is there most often.
+    Whoever sold the most came out wrong with one half of the sales under each. Cells without a value are a group, too."""
+    def same(v):
+        return " ".join(unicodedata.normalize("NFC", v).casefold().split())
+    spellings = defaultdict(Counter)
+    for v in values:
+        if isinstance(v, str):
+            spellings[same(v)][v if type(v) is not str else " ".join(v.split())] += 1
+    usual = {key: found.most_common(1)[0][0] or EMPTY for key, found in spellings.items()}
+    return [EMPTY if v is None else usual[same(v)] if isinstance(v, str) else v for v in values]
