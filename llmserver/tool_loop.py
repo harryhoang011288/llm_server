@@ -745,7 +745,7 @@ class Reply:
                      if n not in self.withheld and (n not in self.plugins or n in self.fitting)]
         if self.approved:
             proposed, cost = list(self.approved), {}
-        elif policy and not rnd and policy.local_json_plan(self.question_text, offer):
+        elif policy and not rnd and (policy.local_simple or policy.local_json_plan(self.question_text, offer)):
             # These labels are display-only. with_plan omits them from the writer prompt.
             proposed, cost = [], {}
         elif policy and self.calculator and arithmetic(self.question_text) is not None:

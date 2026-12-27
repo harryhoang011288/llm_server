@@ -7,7 +7,7 @@ function repeatedEnding(text) {
 }
 // cont: an assistant message to continue (it was cut off at max tokens).
 async function changePlan(m, action, row = null) {
-  if (m !== current?.messages.at(-1) || !m.planId || (controller && !m._pause)) return;
+  if (!planningOn() || m !== current?.messages.at(-1) || !m.planId || (controller && !m._pause)) return;
   const command = {id:m.planId, action};
   if (row) command.step = row.id;
   // Abort frees the slot. The server commits evidence before announcing it.
@@ -19,8 +19,9 @@ async function changePlan(m, action, row = null) {
 async function generate(cont = null, maxOverride = null, recovery = null, reconnect = null) {
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
-  const planning = recovery?.previous.runMode || $("planningMode").value;
-  const review = !reconnect && !recovery && !cont && planning !== "fast" && $("reviewPlan").checked;
+  const planning = !cont && planningOn();
+  if (recovery && !planning) return;
+  const review = planning && !reconnect && !recovery && $("reviewPlan").checked;
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   // Retry and plan recovery replace a turn. Keep the answer if the new request never gets going.
@@ -39,7 +40,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   } else if (!cont) chat.messages.push(m);
   if (cont) taskProgress.answering(m);
   chat._generating = true;
-  let complete = false, terminal = false;
+  let complete = false, terminal = false, queued = false;
   const pendingKey = "llm_run_" + chat.id;
   let durable = !!reconnect;
   const background = reconnect || (!cont && $("backgroundRuns").checked);
@@ -123,8 +124,8 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     const request = {
         conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system,
         use_previews: tableToolOn(),
-        stream: true, queue_updates: true, task_plan: !cont,
-        planning_mode: cont ? undefined : planning,
+        stream: true, queue_updates: true, task_plan: planning,
+        planning_mode: cont ? undefined : recovery?.previous.runMode || (planning ? "on" : "off"),
         verify_answers: !cont,
         ...options,
         ...(sql && { database_only: true }),
@@ -137,7 +138,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
     };
-    if (!cont && !reconnect && planning !== "fast") {
+    if (planning && !reconnect) {
       request.plan_checkpoint = !!recovery || planCheckpoints;
       request.plan_specialists = m.useSpecialists = recovery?.previous.useSpecialists ?? specialistRoles;
       if (recovery) request.resume_plan = recovery.command;
@@ -226,6 +227,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         const data = line.slice(6).trim();
         if (data === "[DONE]") { complete = true; continue; }
         const j = JSON.parse(data);
+        queued = !!j.queue_position;
         if (j.error) {
           if (!durable) throw new Error(j.error.message);
           failed = j.error.message;
@@ -337,8 +339,13 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         total: (usage && usage.total_tokens) || null,
       };
     }
-    if (!durable && previous && !m.planId && !raw) chat.messages[chat.messages.indexOf(m)] = previous;
-    else if (!durable && !raw && !base && !m.progress && !m.backgroundRun) chat.messages.splice(chat.messages.indexOf(m), 1);  // drop an empty reply
+    // A local plan can arrive before the first model slot. Stopping in that
+    // queue should leave no empty reply. Keep explicit pauses and tool work.
+    const stoppedBeforeWork = queued && active.signal.aborted && !paused && !recovery && !m.searches?.length;
+    if (!durable && !raw && !base && !m.backgroundRun) {
+      if (previous && (!m.planId || stoppedBeforeWork)) chat.messages[chat.messages.indexOf(m)] = previous;
+      else if (!m.progress || stoppedBeforeWork) chat.messages.splice(chat.messages.indexOf(m), 1);
+    }
     if (controller !== active) { if (!durable) await save(chat); return; }
     controller = null;
     // Draw the finished reply before Send comes back, so the button never says "done"

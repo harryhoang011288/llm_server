@@ -1348,6 +1348,10 @@ def test_stop_while_queued(browser, make_server):
         pg.wait_for_selector("#send:has-text('Send')")
         assert pg.locator("#replyStatus").is_hidden()
         assert pg.locator(".msg.assistant").count() == 0
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    assert pg.locator(".msg.user").count() == 1 and pg.locator(".msg.assistant").count() == 0
     assert not pg.errors
 
 
@@ -2438,7 +2442,7 @@ def test_automatic_web_search(browser, make_server, fake_search):
                if not (r.get("system") or "").startswith("Create a public task plan."))
     assert request.value.post_data_json["task_plan"] is True
     plan = pg.locator(".assistant .taskPlan").last
-    assert request.value.post_data_json["planning_mode"] == "auto"
+    assert request.value.post_data_json["planning_mode"] == "on"
     assert "Updated plan" not in plan.inner_text()
     assert plan.locator(":scope > ol > li[data-state=done]").count() == 3
     assert plan.locator("[aria-current=step]").count() == 0
@@ -2508,6 +2512,9 @@ def test_retry_partial_answer_replaces_it_and_stop_restores_it(browser, make_ser
     pg.evaluate("delete window.emitStep")
     pg.click('.assistant [aria-label="Retry"]')
     pg.wait_for_function("!!window.emitStep")
+    emit({"type": "plan.updated", "plan": ["Write"], "plan_tools": ["answer"], "plan_id": "unused"})
+    emit({"type": "run.queued", "queue_position": 1})
+    pg.wait_for_selector("#replyStatus:has-text('Queue position 1')")
     pg.click("#send")
     pg.wait_for_selector("#send.primary")
     assert pg.locator(".assistant .md").all_inner_texts() == ["Complete story"]
@@ -2716,26 +2723,67 @@ def test_plan_evidence_stays_open_as_answer_updates(browser, make_server):
     assert evidence.locator("a").is_visible() and not pg.errors
 
 
+def test_answer_plan_default_migration_and_background_opt_out(browser, make_server):
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, server, width=375)
+    ready(pg)
+    with pg.expect_request("**/app/v1/chat/completions") as req:
+        send(pg, "Hello")
+    assert req.value.post_data_json["task_plan"] and req.value.post_data_json["planning_mode"] == "on"
+    assert pg.locator(".assistant .taskPlan").last.is_visible()
+    assert len(server.engine_requests()) == 1  # Local plan, no extra model call.
+    pg.wait_for_function("!current._dirty")
+    for previous in ("auto", "standard", "deep", "unknown", "fast"):
+        pg.evaluate("mode => localStorage.setItem('llm_planning_mode', mode)", previous)
+        pg.reload()
+        ready(pg)
+        expected = "off" if previous == "fast" else "on"
+        assert pg.input_value("#planningMode") == expected
+        assert pg.evaluate("localStorage.getItem('llm_planning_mode')") == expected
+    setting(pg, "answers")
+    pg.check("#backgroundRuns")
+    close_settings(pg)
+    with pg.expect_request("**/app/v1/runs") as req:
+        send(pg, "Research the history of apples.")
+    body = req.value.post_data_json
+    assert body["planning_mode"] == "off" and body["task_plan"] is False
+    assert not any(k.startswith("plan_") for k in body)
+    # A permitted tool can still run or request clarification with planning off.
+    calls = server.engine_requests()[1:]
+    assert calls and all("Create a public task plan" not in (r["system"] or "") for r in calls)
+    assert not pg.locator(".assistant").last.locator(".taskPlan").is_visible()
+    pg.reload()
+    ready(pg)
+    assert pg.input_value("#planningMode") == "off"
+    assert pg.locator(".assistant").first.locator(".taskPlan").is_visible()
+    assert not pg.locator(".assistant").last.locator(".taskPlan").is_visible()
+    assert not pg.errors
+
+
 def test_plan_editor_approval_and_modes(browser, make_server):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, server, width=390)
     ready(pg)
     setting(pg, "answers")
-    assert pg.input_value("#planningMode") == "auto"
+    assert pg.input_value("#planningMode") == "on"
+    assert pg.locator("#planningMode option").all_text_contents() == ["On", "Off"]
     assert pg.locator('[data-view="answers"] select, [data-view="answers"] input').evaluate_all(
         "fields => fields.map(f => f.id)") == ["planningMode", "reviewPlan", "backgroundRuns"]
     pg.check("#reviewPlan")
-    pg.select_option("#planningMode", "fast")
+    pg.select_option("#planningMode", "off")
     assert pg.is_hidden("#reviewPlan") and pg.is_hidden("#planRetention")
     assert pg.is_visible("#backgroundRuns")
     close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as request:
         send(pg, "Compare apples and pears")
-    assert not {"plan_checkpoint", "plan_specialists", "plan_preview"} & request.value.post_data_json.keys()
+    assert request.value.post_data_json["task_plan"] is False
+    assert request.value.post_data_json["planning_mode"] == "off"
+    disabled = {"plan_checkpoint", "plan_specialists", "plan_preview", "approved_plan", "resume_plan"}
+    assert not disabled & request.value.post_data_json.keys()
     assert pg.locator(".taskPlan:visible").count() == 0
     assert len(server.engine_requests()) == 1
     setting(pg, "answers")
-    pg.select_option("#planningMode", "standard")
+    pg.select_option("#planningMode", "on")
     assert pg.is_visible("#reviewPlan") and pg.is_checked("#reviewPlan")
     assert pg.is_visible("#planRetention")
     close_settings(pg)
@@ -2772,7 +2820,7 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     assert not any(r["tool_text"] for r in server.engine_requests() if r.get("tool_text"))
     pg.reload()
     ready(pg)
-    assert pg.input_value("#planningMode") == "standard" and pg.is_checked("#reviewPlan")
+    assert pg.input_value("#planningMode") == "on" and pg.is_checked("#reviewPlan")
     pg.fill("#input", "Summarize caching in 2 bullets.")
     pg.press("#input", "Enter")
     pg.wait_for_selector("#planEditor[open]")
@@ -2843,6 +2891,7 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
     pg.evaluate("openUsage()")
     table = pg.locator('table[aria-label="Answer plans by requested mode"]')
     table.wait_for()
+    assert table.locator("th").all_text_contents() == ["Answer plans", "On", "Off"]
     assert "1/1" in table.inner_text()
     assert "Corrections accepted" in table.inner_text() and "First token" in table.inner_text()
     assert table.evaluate("t => t.getBoundingClientRect().right <= window.innerWidth")
@@ -2958,7 +3007,7 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     pg = page(browser, s, width=375)
     ready(pg)
     setting(pg, "answers")
-    pg.select_option("#planningMode", "standard")
+    pg.select_option("#planningMode", "on")
     close_settings(pg)
     # Keep the first transport open long enough to pause after the plan frame.
     pg.evaluate("""() => {
@@ -2990,10 +3039,19 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     assert command["action"] == "cancel" and command["step"] == "1"
     pg.wait_for_selector('.taskPlan li[data-state=skipped]:has-text("Find release news")')
     pg.get_by_role("button", name="Pause plan", exact=True).click()
-    pg.get_by_role("button", name="Resume plan", exact=True).wait_for()
+    resume = pg.get_by_role("button", name="Resume plan", exact=True)
+    resume.wait_for()
     pg.wait_for_function("!current._dirty")
+    setting(pg, "answers")
+    pg.select_option("#planningMode", "off")
+    close_settings(pg)
+    assert resume.count() == 0
     pg.reload()
     ready(pg)
+    assert resume.count() == 0
+    setting(pg, "answers")
+    pg.select_option("#planningMode", "on")
+    close_settings(pg)
     with pg.expect_request("**/app/v1/chat/completions") as req:
         pg.get_by_role("button", name="Resume plan", exact=True).click()
     assert req.value.post_data_json["resume_plan"]["action"] == "resume"
@@ -3209,7 +3267,6 @@ def test_plan_survives_reload(browser, make_server, background):
     pg = page(browser, make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf"), width=375)
     ready(pg)
     pg.evaluate("""background => {
-        $("planningMode").value = "standard";
         $("backgroundRuns").checked = background;
     }""", background)
     for prompt, verdict in [("Summarize caching in 2 bullets.", "insufficient"), ("Compare apples and pears.", "done")]:

@@ -216,6 +216,42 @@ def test_retry_after_incomplete_result():
     assert events[-2]["assessment"]["state"] == "done"
 
 
+def test_on_always_plans_and_off_never_plans(make_server):
+    from conftest import FAKE_ENGINE
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    options = dict(verify_answers=True, plan_checkpoint=True, plan_specialists=True)
+    for prompt in ("Hello", "Translate this sentence into English."):
+        previous = len(server.engine_requests())
+        _, events = server.stream(prompt, planning_mode="on", **options)
+        assert next(e["planning_mode"] for e in events if "planning_mode" in e) == "standard"
+        plan = next(e for e in events if "plan" in e)
+        assert plan["plan_tools"] == ["answer", "verify"] and plan["plan_id"]
+        assert len(server.engine_requests()) == previous + 1
+
+    prompt = "Research the history of apples."
+    _, events = server.stream(prompt, planning_mode="on", task_plan=True, **options)
+    assert next(e["planning_mode"] for e in events if "planning_mode" in e) == "deep"
+    assert any(e.get("plan") for e in events)
+
+    for mode, enabled in (("off", False), ("off", True), ("on", False)):
+        previous = len(server.engine_requests())
+        answer, events = server.stream(prompt, planning_mode=mode, task_plan=enabled, **options)
+        assert answer and len(server.engine_requests()) == previous + 1
+        assert not any(set(e) & {"plan", "plan_id", "planning_mode", "specialist", "assessment"} for e in events)
+    assert server.chat(prompt, planning_mode="off", task_plan=True, plan_preview=True).status_code == 400
+    stats = server.get("/api/monitor").json()["planning"]
+    assert stats["on"]["requests"] == stats["off"]["requests"] == 3
+
+
+def test_on_preserves_native_writer_and_off_preserves_web_exclusion(make_server):
+    from conftest import FAKE_ENGINE
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    server.stream("Return JSON only with key total (integer).", planning_mode="on", verify_answers=True)
+    assert server.engine_requests()[0]["extras"]["response_format"]["type"] == "json_schema"
+    server.stream("Do not search the web. Discuss this.", web_search=True, planning_mode="off")
+    assert "web_search" not in server.engine_requests()[-1]["tools"]
+
+
 def test_preview_http(make_server):
     from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
