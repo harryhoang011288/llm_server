@@ -15,7 +15,7 @@ from typing import List, Optional
 from . import state as shared
 from .admission import estimate_tokens
 from .backends import Backend, text_only
-from .chat_tools import LOOKUPS, about, exact, lookup_name, reads
+from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
 from .plan_requirements import requirements, set_bullets
@@ -24,8 +24,8 @@ from .plan_continuation import extend_answer
 from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
 from .plan_roles import guide, paired_lookup, select_roles
-from .plan_evidence import missing_input, valid_output, valid_measurement
-from .quality import compact_model
+from .plan_evidence import converted_answer, missing_input, valid_output, valid_measurement
+from .quality import compact_model, plain_turn
 from .sql_tool import SQL_MODE
 from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
@@ -442,10 +442,26 @@ class Reply:
             return missing_input(self.question_text, self.ctx, messages)
         return None
 
+    def standalone(self):
+        """Only a fresh, complete user turn with optional bundled tools can bypass model selection."""
+        if (not self.policy or not self.policy.automatic() or not self.free_choice or self.thinking
+                or self.opts.get("response_format") or self.opts.get("stop") or self.office or self.kb_collections
+                or self.ctx.files or getattr(self.ctx, "database_only", False) or not plain_turn(self.messages)
+                or self.messages[-1]["content"].strip() != self.question_text
+                or any(t.source != "built-in" or name not in TOOLS or t.requires == "database"
+                       for name, t in self.plugins.items())):
+            return None
+        return self.policy.standalone(self.question_text, self.plugins)
+
     def choose_tools(self):
         """Which server tools this reply offers. Returns a question if it is open which table an analysis is about."""
         messages, ctx = self.messages, self.ctx
         self.routing_messages = messages
+        self.direct = self.standalone()
+        if self.direct:
+            name = self.direct.tool
+            self.web = False
+            self.plugins = {name: self.plugins[name]} if name else {}
         analyzer = self.plugins.get("analyze_table")
         auto_analysis = (analyzer and analyzer.source == "built-in" and self.free_choice and not self.cancel.is_set())
         if auto_analysis:
@@ -629,6 +645,11 @@ class Reply:
                 return STOP
         if self.cancel.is_set():
             return STOP
+        if not rnd and self.direct:
+            if self.direct.tool:
+                return (yield from self.compute(schemas))
+            if self.direct.code:
+                return (yield from self.local_answer(self.direct.code))
         if self.graph and offer and not self.steady:  # a long chat keeps its list: _dispatch turns down a step that must wait
             if ready := self.ready(offer):
                 kw["tools"] = ready
@@ -698,8 +719,10 @@ class Reply:
                      if n not in self.withheld and (n not in self.plugins or n in self.fitting)]
         if self.approved:
             proposed, cost = list(self.approved), {}
-        elif policy and not rnd and (policy.local_simple or policy.local_json_plan(self.question_text, offer)):
-            # These labels are display-only. with_plan omits them from the writer prompt.
+        elif policy and not rnd and (self.direct or policy.local_simple or policy.local_json_plan(self.question_text, offer)):
+            # Local steps do not need model-generated labels or instructions for the writer.
+            if self.direct and self.roles:
+                yield {"stage": "specialist", "specialist": "planner", "local": True}
             proposed, cost = [], {}
         elif policy and self.calculator and arithmetic(self.question_text) is not None:
             proposed, cost = [], {}
@@ -712,7 +735,7 @@ class Reply:
                                              self.deep, specialists=bool(self.roles))
         self.guided = bool(proposed)
         if policy and not self.approved:
-            proposed = policy.normalize(proposed, available, self.question_text, self.calculator, self.gap)
+            proposed = policy.normalize(proposed, available, self.question_text, self.calculator, self.gap, self.direct)
             self.revised = bool(rnd)
         self.charge(cost)
         if self.cancel.is_set():
@@ -819,6 +842,33 @@ class Reply:
         if hold and text:
             yield text
         return DONE
+
+    def compute(self, schemas):
+        """Run a literal call through the regular validator, budget, cache and checkpoint machinery."""
+        name, args = self.direct.tool, self.direct.args
+        call = {"id": "call_" + uuid.uuid4().hex, "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
+        self.check_calls([call], schemas)
+        yield from self.use_tools(0, [call], schemas)
+        if self.cancel.is_set():
+            return STOP
+        if self.graph.missing() or not self.check.results:
+            return AGAIN
+        self.recovery.closed.add(name)
+        result = self.check.results[-1]
+        if name == "calculator":
+            answer = self.check.expected if result == f"{args['expression']} = {self.check.expected}" else None
+        else:
+            answer = converted_answer(self.question_text, result)
+        return (yield from self.local_answer(answer))
+
+    def local_answer(self, answer):
+        """Publish a complete result that fits the limit, otherwise leave it for the writer."""
+        if (not answer or len(answer.encode()) > (self.opts.get("max_tokens") or 4096)
+                or self.check.needs_review(answer)):
+            return AGAIN
+        self.stats = {"finish_reason": "stop", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+        return (yield from self.review(answer, self.msgs, True, []))
 
     def calculate(self):
         """A literal expression can be checked locally without another model round."""
