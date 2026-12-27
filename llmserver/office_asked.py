@@ -38,9 +38,9 @@ def _words(plainly):
     w.money = r"\s*(?:" + say("đồng|đ|vnd|vnđ|₫|dollars?|usd") + r")(?!\w)"
     # What can follow an amount without a column. "More than 3 orders" and "trên 30 ngày" are no amounts.
     w.after = re.compile(say(r"\s*(?:$|[.,;:!?)\ue000-\ue0ff]|(?:and|or|to|in|into|from|of|for|by|as|with|but|then|ra|và|hoặc|rồi|lưu|xuất|vào|của|ở|tại|từ|thành|sang|trong|"
-                             r"chưa|đã|cho|nhưng|trừ|ngoại|không|except|excluding|not|without)(?!\w))"), re.I)
+                             r"chưa|đã|cho|nhưng|trừ|ngoại|không|đi|lại|nhé|giúp|except|excluding|not|without|please)(?!\w))"), re.I)
     w.output = re.compile(say(r"\b(?:excel|xlsx|workbook|spreadsheet|file|tệp|bảng tính|save|export|lưu|xuất)\b"), re.I)
-    new = r"(?:give me|make|create|tạo|cho (?:tôi|mình)|lập) (?:[\w-]+ ){0,8}?(?:orders|rows|records|products|customers|transactions|invoices|đơn|dòng|khách|hóa đơn|giao dịch|sản phẩm)"
+    new = r"\bput (?:them|these|those)\b|(?:give me|make|create|i (?:need|want)|tạo|cho (?:tôi|mình|em|anh|chị)|lập|cần|muốn) (?:[\w-]+ ){0,8}?(?:orders|rows|records|products|customers|transactions|invoices|đơn|dòng|khách|hóa đơn|giao dịch|sản phẩm)"
     sorted_ = r"(?:sort|arrange) (?:[\w-]+ ){0,5}(?:rows?|records?|orders?|products?|customers?|invoices?)|(?:sắp xếp|xếp) (?:[\w-]+ ){0,4}(?:dòng|hàng|đơn|khách|sản phẩm)"
     w.keeps = re.compile(say(rf"\b(?:{office_comparisons.PICKS_ROWS}|{new}|{sorted_})\b"), re.I)
     w.drops = re.compile(say(rf"\b(?:{office_comparisons.TAKES_OUT})\b"), re.I)
@@ -49,15 +49,18 @@ def _words(plainly):
     w.either = re.compile(say(r"(?<!\w)(?:or|hoặc)(?!\w)"), re.I)
     w.others = re.compile(say(r"(?<!\w)(?:and|và)\s+(?:also\s+|cả\s+)?(?:those|(?:(?:the|all|any|các|những)\s+)*(?:ones|" + office_comparisons.ROW_WORDS.pattern + r"))(?!\w)"), re.I)
     w.but_not = re.compile(say(
-        r"(?:(?<!\w)(?:but|and|nhưng|và)\s+)?(?<!\w)(?:not|except(?:\s+for)?|excluding|without|other\s+than|apart\s+from|ngoại\s+trừ|trừ(?:\s+ra)?|không(?:\s+(?:lấy|gồm|bao\s+gồm|tính|kể|phải))?)\s+"
+        r"(?:(?<!\w)(?:but|and|nhưng|và)\s+)?(?<!\w)(?:(?:(?:is|are|was|were)n['’]?t|not)|except(?:\s+for)?|excluding|without|other\s+than|apart\s+from|ngoại\s+trừ|trừ(?:\s+ra)?|không(?:\s+(?:lấy|gồm|bao\s+gồm|tính|kể|phải))?)\s+"
         r"(?:(?:the|those|any|ones|orders|rows|customers|from|in|of|các|những|đơn|dòng|khách|hàng|ở|tại|của|là)\s+)*$"), re.I)
     down = r"(?:high|large|big|new|low|small|old|cheap)(?:g?est|st|g?er|r)?"
     down_vi = r"(?:lớn|cao|nhiều|mới|nhỏ|thấp|ít|cũ)"
     w.sort = say(
         r"(?:(?:,|and|then|và|rồi|sau\s+đó)\s*)*(?<!\w)(?:sort(?:ed)?|ordered|arranged?|sắp\s+xếp|xếp)(?:\s+(?:it|them|the\s+rows|lại|chúng|các\s+dòng))?\s+(?:by|theo)\s+(?:the\s+|cột\s+)?"
         r"(?P<h>HEADERS)(?!\w)(?:(?:\s*,)?(?:\s+(?:and|và))?\s+(?:in\s+|theo\s+thứ\s+tự\s+)?(?:descending|ascending|desc|asc|decreasing|increasing|giảm(?:\s+dần)?|tăng(?:\s+dần)?)(?:\s+order)?|"
-        rf"(?:\s*,)?\s+(?:with\s+)?(?:the\s+)?(?:from\s+)?{down}\s+(?:first|to\s+{down})|(?:\s*,)?\s+từ\s+{down_vi}\s+(?:đến|tới|xuống|lên)\s+{down_vi})?")
+        rf"(?:\s*,)?\s+(?:with\s+)?(?:the\s+)?(?:from\s+)?{down}\s+(?:first|to\s+{down})|(?:\s*,)?\s+từ\s+{down_vi}\s+(?:đến|tới|xuống|lên)\s+{down_vi}|"
+        rf"(?:\s*,)?\s+{down_vi}\s+nhất\s+(?:trước|lên\s+(?:đầu|trước)))?")
     w.sort_rows = say(r"(?<!\w)(?:sort|order|arrange|sắp\s+xếp|xếp)\s+((?:[^\s.;]+\s+){1,10}?)((?:by|theo)\s+(?:the\s+|cột\s+)?(?:HEADERS)(?!\w))")
+    w.first = say(rf"(?:(?:,|and|with|và)\s*)*(?<!\w)(?:the\s+)?(?P<how>highest|largest|biggest|lowest|smallest|newest|latest|most\s+recent|oldest|earliest)(?:\s+(?P<h>HEADERS))?\s+(?:ones\s+)?first(?!\w)|"
+                  rf"(?:(?:,|và)\s*)*(?<!\w)(?:(?P<h_vi>HEADERS)\s+)?(?P<how_vi>{down_vi})\s+nhất\s+(?:trước|lên\s+(?:đầu|trước))(?!\w)")
     w.rank = say(
         rf"(?<!\w)(?:(?:the|top)\s+)*(?P<n>\d{{1,2}}|{'|'.join(_COUNT)})(?:(?P<between>(?:\s+(?!(?:to|and|then)\b)\w+){{0,5}}?\s+(?:rows?|orders?|records?|invoices?|products?|customers?|ones))\s+with\s+the)?\s+"
         r"(?P<how>highest|largest|biggest|greatest|lowest|smallest|cheapest|newest|latest|most\s+recent|oldest|earliest)(?:\s+(?P<h>HEADERS)(?!\w))?|"
@@ -67,12 +70,13 @@ def _words(plainly):
     # Words around the conditions that say nothing about which rows are meant. "Not", "except" and numbers do.
     w.filler = re.compile(
         rf"(?<!\w)new{_TO_A_FILE}|" + say(r"(?<=(?<!\w)excel )mới(?!\w)|(?<=(?<!\w)file )mới(?!\w)|(?<=(?<!\w)tệp )mới(?!\w)|(?<=(?<!\w)tính )mới(?!\w)|") +
-        r"(?<!\w)(?:please|can|could|you|the|an?|all|any|only|just|these|those|my|our|and|then|to|into|in|as|from|of|for|with|at|that|which|who|are|is|were|was|have|has|where|"
+        r"(?<!\w)(?:please|can|could|you|i|need|want|the|an?|all|any|every|only|just|these|those|my|our|and|then|to|into|in|as|from|of|for|with|at|that|which|who|are|is|were|was|have|has|where|"
         r"excel|xlsx|files?|workbook|spreadsheet|sheet|table|copy|save|export|keep|extract|pull|filter|out|remove|delete|drop|exclude|leave|skip|take|get|rid|others?|rest|"
         r"remaining|everything|ones?|them|it|results?|containing|give|me|put|create|make|rows?|records?|orders?|entries|lines?|items?|transactions?|sales|trips?|products?|customers?|invoices?|bills?|people|" + say(
             r"xuất|lưu|lọc|giữ|lấy|tách|trích|bỏ|xóa|xoá|loại|ra|đi|lại|chỉ|các|những|tất|cả|mọi|dòng|hàng|đơn|hóa|hoá|khách|sản|phẩm|giao|dịch|bản|ghi|của|ở|tại|từ|trong|thuộc|có|là|đang|"
-            r"bị|đã|được|và|rồi|sau|đó|vào|sang|thành|tệp|bảng|tính|một|giúp|cho|tôi|mình|nhé|hãy|vui|lòng|bạn|phần|số|còn|danh|sách|người|tạo|lập|gồm|đính|kèm|này")
+            r"bị|đã|được|và|rồi|sau|đó|vào|sang|thành|tệp|bảng|tính|một|giúp|cho|tôi|mình|nhé|hãy|vui|lòng|bạn|em|anh|chị|ạ|cần|muốn|riêng|phần|số|còn|danh|sách|người|tạo|lập|gồm|đính|kèm|này")
         + ("" if plainly else "|chứa") + r")(?!\w)|[^\w]+", re.I)      # without accents, chứa (contains) is chưa (not yet)
+    w.names = say("an|anh|thành|danh|lập|tính|đính|lưu|lại|tạo")      # of people too, with a capital: "the unpaid orders of An" isn't "an"
     # "More than 3 orders" and "over 30 days" need a count or a date, unless a column has them.
     w.counted = re.compile(say(rf"(?:(?<!\w)(?:with|have|has|having|made|placed|có|mua|đặt)\s+(?P<count>(?:MORE)\s*\d+\s+(?P<rows>{office_comparisons.ROW_WORDS.pattern}))|"
                                r"(?P<time>(?:MORE)\s*\d+\s+(?P<unit>days?|weeks?|months?|hours?|ngày|tuần|tháng|giờ)))(?!\w)").replace("MORE", "|".join(w.more_or_less.values())), re.I)
@@ -150,14 +154,19 @@ class Asked:
             self.order.update(sort_by=header, sort=office_sorting.order(m[0].replace(m["h"], ""), time=header in self.days) or "asc")
             return " "
 
-        def rank(m):
-            name, how, n = (m[k] or m[k + "_vi"] for k in ("h", "how", "n")) if not m["n_top"] else (None, "highest", m["n_top"])
+        def rank(m, whole=False):
+            name, how, n = [m[k] or m[k + "_vi"] for k in ("h", "how")] + [""] if whole else (m[k] or m[k + "_vi"] for k in ("h", "how", "n")) if not m["n_top"] else (None, "highest", m["n_top"])
             days = bool(re.match(self.w.say(r"newest|latest|most\s+recent|oldest|earliest|mới|cũ"), how, re.I))
-            self.order.update(sort_by=self.column(name, self.days if days else self.numbers if name else self.amounts), limit=int(n) if n.isdigit() else _COUNT.index(n.casefold()) + 1,
-                              sort=office_sorting.order(how + " nhất" * bool(m["how_vi"]), time=True))
+            self.order.update(sort_by=self.column(name, self.days if days else self.numbers if name else self.amounts), sort=office_sorting.order(how + " nhất" * bool(m["how_vi"]), time=True))
+            if whole:       # "largest amount first" is all of them
+                return " "
+            self.order["limit"] = int(n) if n.isdigit() else _COUNT.index(n.casefold()) + 1
             return f" {m['between'] or m['between_vi'] or ''} "
+        def first(m):
+            return rank(m, whole=True)
         text = re.sub(self.w.sort_rows.replace("HEADERS", names), r"\1 sort \2", text, count=1, flags=re.I)        # "Sort the paid orders by Amount"
         text = re.sub(self.w.sort.replace("HEADERS", names), sort, text, count=1, flags=re.I)
+        text = re.sub(self.w.first.replace("HEADERS", names), first, text, count=1, flags=re.I) if not self.order else text
         return re.sub(self.w.rank.replace("HEADERS", names), rank, text, count=1, flags=re.I) if not self.order else text
 
     def dated(self, text, cells, sheet):
@@ -212,7 +221,7 @@ class Asked:
                 if not 1 < len(key) <= LONGEST or key in heads or not re.search(r"[^\W\d_]", key):
                     continue
                 if key.startswith("un"):        # "not yet paid" is Unpaid where that is a status. Without one it is everything but Paid.
-                    lower = re.sub(rf"(?<!\w)not\s+(?:yet\s+)?(?:been\s+)?{re.escape(key[2:])}(?!\w)", lambda m: key.ljust(len(m[0])), lower)
+                    lower = re.sub(rf"(?<!\w)(?:not|(?:ha(?:s|ve|d)|is|are|was|were)n['’]?t)\s+(?:yet\s+)?(?:been\s+)?{re.escape(key[2:])}(?:\s+yet)?(?!\w)", lambda m: key.ljust(len(m[0])), lower)
                 if key in lower:
                     homes.setdefault(key, set()).add((h, value))
                     if not self.w.filler.sub("", key):
@@ -220,6 +229,11 @@ class Asked:
 
         def take(m):
             home, here = homes.get(key := " ".join(m[0].split()), ()), self.w.filler.match(lower, m.start())
+            if not home:
+                if key not in heads and not re.match(_TO_A_FILE, lower[m.end():]) and re.search(
+                        r"[^\s.!?:;•*-]\s+$" if text[m.start()].isupper() else self.w.say(r"(?<!\w)của\s+$"), text[:m.start()]):
+                    self.vague.append(key)
+                return m[0]
             if here and here.end() >= m.end():      # "to an Excel file" where An is a customer, or "to a new file" where New is a status
                 if key not in common or re.match(_TO_A_FILE, lower[m.end():]):
                     return m[0]
@@ -230,7 +244,7 @@ class Asked:
                 return m[0]
             h, value = min(home)
             return self.mark(dict(column=h, operator="eq", value=value))
-        return re.sub(rf"(?<!\w)(?:{one_of(homes)})(?!\w)", take, lower) if homes else text
+        return re.sub(rf"(?<!\w)(?:{one_of([*homes, *heads])}|{self.w.names})(?!\w)", take, lower)
 
     def joined(self, text):
         """What stands between the conditions says how they belong together."""

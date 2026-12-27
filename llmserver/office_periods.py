@@ -21,6 +21,8 @@ _WHEN = (rf"(?:(?P<{{0}}iso>{_YEAR}-\d\d?(?:-\d\d?)?)(?![\w/-])"
          rf"|(?P<{{0}}m8>{_MONTH})(?!\w){_OF_YEAR.replace('{0}', '{0}e')}"
          rf"|(?:quý|quarter|q)\s*(?P<{{0}}q1>[1-4]|iv|i{{{{1,3}}}})(?!\w){_OF_YEAR.replace('{0}', '{0}f')}"
          rf"|(?P<{{0}}q2>{'|'.join(_NTH)})\s+quarter(?!\w){_OF_YEAR.replace('{0}', '{0}g')}"
+         rf"|(?P<{{0}}h1>first|second|1st|2nd)\s+(?:half|(?:six|6)\s+months)(?:\s+of\s+the\s+year|(?!\s+of\s+(?!{_YEAR})))(?!\w){_OF_YEAR.replace('{0}', '{0}h')}"
+         rf"|(?:nửa|(?:6|sáu)\s+tháng)\s+(?P<{{0}}h2>đầu|cuối|sau)(?:\s+(?:của\s+)?năm(?!\s+(?:nay|ngoái|trước|sau)))?(?!\w|\s+(?:tháng|quý|tuần|năm))\s*(?P<{{0}}iy>{_YEAR})?(?![\w/-])"
          rf"|(?:năm\s+|(?:the\s+)?year\s+)?(?P<{{0}}y3>{_YEAR})(?![\w/.,-]*\d)(?!\w)"
          r"|(?P<{0}rel>(?:this|last)\s+(?:week|month|quarter|year)|today|yesterday|hôm\s+(?:nay|qua)|(?:tuần|tháng|quý|năm)\s+(?:này|trước)|năm\s+(?:nay|ngoái)))")
 # What stands in front of it, and behind it. The first that fits counts.
@@ -61,7 +63,7 @@ def _span(m, end, year, day_first, today):
             return (dt.date(y, mo, d[0]), dt.date(y, mo, d[0]) + dt.timedelta(days=1)) if d else (_start(y, mo), _start(y, mo, 1))
         if "y3" in found:
             return dt.date(int(found["y3"]), 1, 1), dt.date(int(found["y3"]) + 1, 1, 1)
-        year = next((int(v) for k, v in found.items() if re.fullmatch(r"[a-g]y|y[12]", k)), year)
+        year = next((int(v) for k, v in found.items() if re.fullmatch(r"[a-i]y|y[12]", k)), year)
         if not year:
             return None
         quarter = found.get("q1") or found.get("q2")
@@ -69,6 +71,9 @@ def _span(m, end, year, day_first, today):
             text = quarter.casefold()
             n = int(text) if text.isdigit() else ["i", "ii", "iii", "iv"].index(text) + 1 if "q1" in found else next(i for i, w in enumerate(_NTH, 1) if text in w.split("|"))
             return _start(year, 3 * n - 2), _start(year, 3 * n + 1)
+        if half := found.get("h1") or found.get("h2"):
+            first = 1 if half.casefold() in ("first", "1st", "đầu", "dau") else 7
+            return _start(year, first), _start(year, first, 6)
         month = next(v for k, v in found.items() if re.fullmatch(r"m\d", k)).rstrip(".")
         month = int(month) if month.isdigit() else next(i for i, name in enumerate(_MONTHS, 1) if name.startswith(month.casefold()[:3]))
         day = next((int(v) for k, v in found.items() if re.fullmatch(r"d\d", k)), None)

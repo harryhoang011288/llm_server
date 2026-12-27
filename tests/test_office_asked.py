@@ -70,6 +70,26 @@ def test_a_value_that_is_also_an_ordinary_word(request_, found):
     assert (asked and [f["value"] for f in asked["filters"]]) == found
 
 
+@pytest.mark.parametrize("request_, found", [
+    ("Export the unpaid orders of An to Excel", None), ("Lọc các đơn chưa thanh toán của Thành rồi lưu ra Excel", None), ("xuat cac don chua thanh toan cua an ra excel", None),
+    ("Export the orders of An over 5 million to Excel", None), ("Lọc các đơn chưa thanh toán. Lưu ra file Excel", 1), ("Lọc các đơn ở Thành phố Huế rồi lưu thành file Excel", 1),
+    ("Export the unpaid orders. An Excel file, please", 1), ("Export the unpaid orders to An Excel file", 1)])
+def test_a_first_name_is_no_small_word(request_, found):
+    """The customers are "Trần Văn An" and "Nguyễn Văn An". "Of An" was left out as if it were "an", and the file had everybody's orders."""
+    table = "Mã\tTrạng thái\tKhách hàng\tThành phố\tSố tiền\nA\tChưa thanh toán\tTrần Văn An\tHuế\t5000\nB\tUnpaid\tNguyễn Văn An\tHà Nội\t6000\nC\tChưa thanh toán\tLê Văn Thành\tHuế\t7000"
+    asked = alone(request_, table)
+    assert (asked and len(asked["filters"])) == found
+
+
+@pytest.mark.parametrize("request_, vi, said", [
+    ("Export the orders that haven't been paid to Excel", False, "Kept the rows where Status is Unpaid."), ("Who hasn't paid yet? Put them in an Excel file", False, "Kept the rows where Status is Unpaid."),
+    ("Export every order that isn't cancelled to Excel", False, "Left out the rows where Status is Cancelled."), ("Tách riêng các đơn chưa thanh toán ra một file Excel mới giúp em", True, "Kept the rows where Trạng thái is Chưa thanh toán."),
+    ("Mình cần danh sách đơn trên 8 triệu, xuất Excel nhé", True, "Kept the rows where Giá is over 8000000."), ("Bỏ các đơn dưới 1 triệu đi rồi lưu lại file Excel", True, "Left out the rows where Giá is under 1000000.")])
+def test_the_way_people_ask(request_, vi, said):
+    table = XLSX if vi else "## Sheet: S\nCode\tCustomer\tStatus\nA\tLê Hà\tPaid\nB\tMai\tUnpaid\nC\tHoa\tCancelled"
+    assert rows(scaled(request_, [("a.xlsx", table)]), [("a.xlsx", table)])[0] == said
+
+
 @pytest.mark.parametrize("name", ["Đơn.xlsx", "Đơn.csv"])
 @pytest.mark.parametrize("request_, found", [
     ("Lọc các dòng có Giá trên 5 triệu và lưu ra Excel", [(PRICE, "gt", "5000000")]), ("Lọc các đơn đã hủy trên 5 triệu và lưu ra Excel", [(STATUS, "eq", "Đã hủy"), (PRICE, "gt", "5000000")]),
@@ -104,6 +124,8 @@ def test_and_or(request_, together):
 @pytest.mark.parametrize("request_, order", [
     ("Export the 2 largest orders to Excel", (PRICE, "desc", 2)), ("Lấy 2 đơn mới nhất ở Huế lưu ra Excel", (DAY, "desc", 2)), ("Keep the top 3 orders from Huế, save to Excel", (PRICE, "desc", 3)),
     ("Export the orders from Huế sorted by Giá to Excel", (PRICE, "asc", None)), ("Lọc đơn ở Huế sắp xếp theo Ngày giảm dần rồi lưu ra Excel", (DAY, "desc", None)),
+    ("Xuất đơn ở Huế, sắp xếp theo Ngày mới nhất trước, ra Excel", (DAY, "desc", None)), ("Export the orders from Huế to Excel, largest Giá first", (PRICE, "desc", None)),
+    ("Xuất đơn ở Huế ra Excel, mới nhất lên đầu", (DAY, "desc", None)), ("I need the 2 most recent orders as an Excel file", (DAY, "desc", 2)),
     ("Sort the orders from Huế by Giá, largest first, and save to Excel", (PRICE, "desc", None)), ("Lấy 2 đơn có Giá thấp nhất ra Excel", (PRICE, "asc", 2)), ("Export the two oldest orders to Excel", (DAY, "asc", 2))])
 def test_an_order_or_the_first_ones(request_, order):
     asked = alone(request_)
@@ -123,7 +145,8 @@ def test_the_words_without_accents():
     ("Export the orders after 30 June 2026 to Excel", "2026-07-01", None), ("Export the orders since 1 July to Excel", "2026-07-01", None), ("Export the orders in March to Excel", "2026-03-01", "2026-04-01"),
     ("Lọc các đơn từ tháng 7 trở đi ra Excel", "2026-07-01", None), ("Lọc các đơn trước ngày 30/6/2026 ra Excel", None, "2026-06-30"), ("Export the orders of the first quarter to Excel", "2026-01-01", "2026-04-01"),
     ("Export the orders from 2026-03-05 to 2026-06-30 to Excel", "2026-03-05", "2026-07-01"), ("Lọc đơn từ tháng 3 đến tháng 6 ra Excel", "2026-03-01", "2026-07-01"),
-    ("Export the orders until 30 June to Excel", None, "2026-07-01"), ("Export the orders with Ngày on or after 2026-07-01 to Excel", "2026-07-01", None)])
+    ("Export the orders until 30 June to Excel", None, "2026-07-01"), ("Export the orders with Ngày on or after 2026-07-01 to Excel", "2026-07-01", None),
+    ("Export the orders in the second half of the year to Excel", "2026-07-01", "2027-01-01"), ("Xuất đơn 6 tháng đầu năm 2026 ra Excel", "2026-01-01", "2026-07-01"), ("Xuất đơn nửa cuối năm ra Excel", "2026-07-01", "2027-01-01")])
 def test_days_and_months(request_, low, high):
     assert short(query(request_))[0] == [(DAY, op, value) for op, value in (("gte", low), ("lt", high)) if value]
 
@@ -145,6 +168,7 @@ def test_days_that_count_from_today():
     assert read("this quarter") == read("quý này") == [("2026-01-01", "2026-04-01")] and read("last quarter") == [("2025-10-01", "2026-01-01")]
     assert read("last week") == [("2026-02-02", "2026-02-09")] and read("since yesterday") == [("2026-02-10", "None")] and read("năm ngoái") == read("last year") == [("2025-01-01", "2026-01-01")]
     assert read("orders that may be late") == read("over 2026") == read("model 12.5.2026.1") == [] and read("in June and August 2026") == [("None", "None")]
+    assert read("the last 6 months") == [] and read("nửa đầu tháng 3/2026") == [("2026-03-01", "2026-04-01")]      # and "nửa đầu" stays in the text
 
 
 def test_a_table_in_millions_keeps_its_numbers():
