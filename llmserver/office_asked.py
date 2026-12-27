@@ -39,10 +39,11 @@ def _words(plainly):
     # What can follow an amount without a column. "More than 3 orders" and "trên 30 ngày" are no amounts.
     w.after = re.compile(say(r"\s*(?:$|[.,;:!?)\ue000-\ue0ff]|(?:and|or|to|in|into|from|of|for|by|as|with|but|then|ra|và|hoặc|rồi|lưu|xuất|vào|của|ở|tại|từ|thành|sang|trong|"
                              r"chưa|đã|cho|nhưng|trừ|ngoại|không|đi|lại|nhé|giúp|except|excluding|not|without|please)(?!\w))"), re.I)
-    w.output = re.compile(say(r"\b(?:excel|xlsx|workbook|spreadsheet|file|tệp|bảng tính|save|export|lưu|xuất|filter|lọc)\b"), re.I)
+    w.output = re.compile(say(r"\b(?:excel|xlsx|workbook|spreadsheet|file|tệp|bảng tính|save|export|lưu|xuất)\b"), re.I)
     new = r"\bput (?:them|these|those)\b|(?:give me|make|create|i (?:need|want)|tạo|cho (?:tôi|mình|em|anh|chị)|lập|cần|muốn) (?:[\w-]+ ){0,8}?(?:orders|rows|records|products|customers|transactions|invoices|đơn|dòng|khách|hóa đơn|giao dịch|sản phẩm)"
     sorted_ = r"(?:sort|arrange) (?:[\w-]+ ){0,5}(?:rows?|records?|orders?|products?|customers?|invoices?)|(?:sắp xếp|xếp) (?:[\w-]+ ){0,4}(?:dòng|hàng|đơn|khách|sản phẩm)"
     w.keeps = re.compile(say(rf"\b(?:{office_comparisons.PICKS_ROWS}|{new}|{sorted_})\b"), re.I)
+    w.filters = re.compile(say(r"(?<!\w)(?:filter|lọc)(?!\w)"), re.I)
     w.drops = re.compile(say(rf"\b(?:{office_comparisons.TAKES_OUT})\b"), re.I)
     w.both = re.compile(say(r"\b(?:only|just|keep|chỉ|giữ|filter(?! out)|lọc(?! bỏ))\b"), re.I)     # "filter ... and remove ..." are two
     w.rows = re.compile(say(office_comparisons.ROW_WORDS.pattern), re.I)
@@ -72,9 +73,9 @@ def _words(plainly):
         rf"(?<!\w)new{_TO_A_FILE}|" + say(r"(?<=(?<!\w)excel )mới(?!\w)|(?<=(?<!\w)file )mới(?!\w)|(?<=(?<!\w)tệp )mới(?!\w)|(?<=(?<!\w)tính )mới(?!\w)|") +
         r"(?<!\w)(?:please|can|could|you|i|need|want|the|an?|all|any|every|only|just|these|those|my|our|and|then|to|into|in|as|from|of|for|with|at|that|which|who|are|is|were|was|have|has|where|"
         r"excel|xlsx|files?|workbook|spreadsheet|sheet|table|copy|save|export|keep|extract|pull|filter|out|remove|delete|drop|exclude|leave|skip|take|get|rid|others?|rest|"
-        r"remaining|everything|ones?|them|it|results?|containing|give|me|put|create|make|rows?|records?|orders?|entries|lines?|items?|transactions?|sales|trips?|products?|customers?|invoices?|bills?|people|" + say(
+        r"remaining|everything|ones?|them|it|we|results?|containing|give|me|put|create|make|rows?|records?|orders?|entries|lines?|items?|transactions?|sales|trips?|products?|customers?|invoices?|bills?|people|" + say(
             r"xuất|lưu|lọc|giữ|lấy|tách|trích|bỏ|xóa|xoá|loại|ra|đi|lại|chỉ|các|những|mấy|tất|cả|mọi|dòng|hàng|đơn|hóa|hoá|khách|sản|phẩm|giao|dịch|bản|ghi|của|ở|tại|từ|trong|thuộc|có|là|đang|"
-            r"bị|đã|được|và|rồi|sau|đó|vào|sang|thành|tệp|bảng|tính|một|giúp|cho|tôi|mình|nhé|hãy|vui|lòng|bạn|em|anh|chị|ạ|cần|muốn|riêng|phần|số|còn|danh|sách|người|tạo|lập|gồm|đính|kèm|này")
+            r"bị|đã|được|và|rồi|sau|đó|vào|sang|thành|tệp|bảng|tính|một|giúp|cho|tôi|mình|nhé|hãy|vui|lòng|bạn|em|anh|chị|ạ|cần|muốn|riêng|phần|số|còn|danh|sách|người|tạo|lập|gồm|đính|kèm|này|mà|với")
         + ("" if plainly else "|chứa") + r")(?!\w)|[^\w]+", re.I)      # without accents, chứa (contains) is chưa (not yet)
     w.names = say("an|anh|thành|danh|lập|tính|đính|lưu|lại|tạo")      # of people too, with a capital: "the unpaid orders of An" isn't "an"
     w.people = re.compile(say(r"\b(?:customer|client|name|employee|staff|agent|owner|seller|salesperson|contact|student|member|khách|tên|nhân viên|người|phụ trách|học sinh|thành viên)"), re.I)
@@ -84,6 +85,9 @@ def _words(plainly):
     w.no_amount = re.compile(say(r"\b(?:id|code|no|number|year|phone|mã|stt|số (?:hđ|điện thoại|hóa đơn|thứ tự)|năm|sđt)\b"), re.I)
     w.states = [(re.compile(say(r"(?<!\w)(chưa|đã)\s+(?:được|bị)(?=\s)"), re.I), r"\1"),
                 (re.compile(say(r"(?<!\w)bị(?=\s+(?:hủy|huỷ|hoãn|trả|từ\s+chối)(?!\w))"), re.I), say("đã"))]
+    # Other words for a status that the table has.
+    w.same = [(re.compile(say(words), re.I), say(usual)) for words, usual in (
+        (r"(?<!\w)(?:chưa\s+trả\s+tiền|còn\s+nợ(?:\s+tiền)?)(?!\w)", "chưa thanh toán"), (r"(?<!\w)đã\s+trả\s+tiền(?!\w)", "đã thanh toán"), (r"(?<!\w)(?:still\s+)?owes?(?:\s+us)?(?:\s+money)?(?!\w)", "unpaid"))]
     return w
 
 
@@ -215,6 +219,9 @@ class Asked:
         """Takes out "unpaid" and "from Huế", values of the table."""
         for pattern, usual in self.w.states:
             text = pattern.sub(usual, text)
+        values = {_folded(self.w.say(v)) for h in self.header for v in cells[h]}
+        for pattern, usual in self.w.same:
+            text = pattern.sub(lambda m, usual=usual: usual if usual in values and _folded(m[0]) not in values else m[0], text)
         text = LITERAL.sub(lambda m: " " + m[0][1:-1] + " ", text)
         lower, homes, common = _folded(text), {}, set()
         if len(lower) != len(text):
@@ -303,7 +310,7 @@ def rows(request, tables):
     for any other, and what to say if no filter can do it."""
     text, w = LITERAL.sub(" ", request).casefold(), _words(request.isascii())
     drop, output = leaves_out(text), w.output.search(request)
-    if drop and w.both.search(text) or not (w.keeps.search(text) and output or drop and (output or w.rows.search(text))):
+    if drop and w.both.search(text) or not (w.keeps.search(text) and output or not drop and w.filters.search(text) or drop and (output or w.rows.search(text))):
         return None
     asked = Asked(request, tables)
     if asked.counted:

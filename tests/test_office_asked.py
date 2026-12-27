@@ -55,7 +55,7 @@ def test_rows_named_by_their_values_need_no_model(name, request_, found, exclude
     "Export the orders to Excel", "Export the orders of Võ Hân from Huế to Excel", "Export the orders from Huế over 25.000 to Excel", "Export the orders from Huế as CSV",
     "Create a chart of the orders from Huế", "Don't export the orders from Huế", "Should I export the orders from Huế to Excel?", "Which orders are from Huế?", "Xóa Lê Hà", "Tô vàng các đơn ở Huế",
     "Export at least 5 orders to Excel", "Export no more than 10 cancelled orders to Excel", "Lọc các đơn của Võ Hân trên 5 triệu ra Excel", "Export the rows from 5 to 10 to Excel",
-    "Export the cancelled orders to Excel with only Mã and Giá", "Export the orders in June and August to Excel", "Export the first 2 orders to Excel"])
+    "Export the cancelled orders to Excel with only Mã and Giá", "Export the cancelled orders from US to Excel", "Export the orders in June and August to Excel", "Export the first 2 orders to Excel"])
 def test_anything_more_is_left_to_the_other_steps(request_):
     assert alone(request_) is None
 
@@ -87,6 +87,8 @@ def test_a_first_name_is_no_small_word(request_, found):
     ("Export every order that isn't cancelled to Excel", False, "Left out the rows where Status is Cancelled."), ("Tách riêng các đơn chưa thanh toán ra một file Excel mới giúp em", True, "Kept the rows where Trạng thái is Chưa thanh toán."),
     ("Mình cần danh sách đơn trên 8 triệu, xuất Excel nhé", True, "Kept the rows where Giá is over 8000000."), ("Bỏ các đơn dưới 1 triệu đi rồi lưu lại file Excel", True, "Left out the rows where Giá is under 1000000."),
     ("Xuất các đơn trên một triệu ra Excel", True, "Kept the rows where Giá is over 1000000."), ("Lọc giúp mình mấy đơn của Lê Hà dưới nửa triệu", True, "Kept the rows where Khách is Lê Hà and Giá is under 500000."),
+    ("Lấy ra các đơn mà khách còn nợ tiền, lưu Excel", True, "Kept the rows where Trạng thái is Chưa thanh toán."), ("Xuất Excel các đơn ở Huế với Đà Nẵng đã trả tiền", True, "Kept the rows where Thành phố is Huế or Đà Nẵng and Trạng thái is Đã thanh toán."),
+    ("Export the orders of customers who still owe us money to Excel", None, "Kept the rows where Status is Unpaid."), ("Filter for Mai and Hoa, only the unpaid ones", None, "Kept the rows where Customer is Mai or Hoa and Status is Unpaid."),
     ("Export orders with a total under a million that were paid", None, "Kept the rows where Total is under 1000000 and Status is Paid.")])
 def test_the_way_people_ask(request_, vi, said):
     """An amount in words was left out, and the file had every paid order. "Lọc" alone took one condition of two."""
