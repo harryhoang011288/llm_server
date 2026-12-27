@@ -138,7 +138,8 @@ def register(app, deps):
 
         if req.stream:
             async def events(pieces):
-                sample = Sample(started, mode) if mode else None
+                # Off records direct-reply timings without emitting a plan or training the planner.
+                sample = Sample(started, mode or "off") if mode or req.planning_mode == "off" else None
                 actions = []
                 stats, ok = {}, False
                 try:
@@ -194,7 +195,7 @@ def register(app, deps):
                     yield {"error": completion_error(e, application), **({"type": "run.failed"} if application else {})}
                 finally:
                     if sample:
-                        if ok and sample.checked and not sample.waiting and stats.get("finish_reason", "stop") == "stop":
+                        if key and ok and sample.checked and not sample.waiting and stats.get("finish_reason", "stop") == "stop":
                             service.strategies.remember(key, mode, not sample.incomplete and not sample.escalated,
                                                 round(1000 * (time.perf_counter() - started)), actions)
                         app.state.plan_metrics.record(req.planning_mode, sample,

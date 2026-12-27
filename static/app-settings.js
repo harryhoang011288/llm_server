@@ -277,29 +277,33 @@ $("checkUpdate").onclick = async () => {
 const planCheckpoints = store.get("llm_keep_plan", "on") !== "off";
 const specialistRoles = store.get("llm_plan_specialists", "on") !== "off";
 
+function planningOn() {
+  return $("planningMode").value === "on";
+}
+
 function loadPlanning() {
   const mode = $("planningMode"), review = $("reviewPlan");
-  const hints = {
-    auto: "Answer simple requests directly and plan more complex work.",
-    fast: "Start answering immediately. Tools remain available.",
-    standard: "Show a short plan and check results as they arrive.",
-    deep: "Show a draft while it’s checked. The final answer may include one correction."
-  };
   $("backgroundRuns").checked = store.get("llm_background", "off") === "on";
   $("backgroundRuns").onchange = () => store.set("llm_background", $("backgroundRuns").checked ? "on" : "off");
-  mode.value = store.get("llm_planning_mode", "auto");
-  if (!mode.value) mode.value = "auto";
+  // Fast was the only previous setting that always skipped the planner.
+  mode.value = ["off", "fast"].includes(store.get("llm_planning_mode", "on")) ? "off" : "on";
   review.checked = store.get("llm_review_plan", "off") === "on";
   const update = () => {
-    const fast = mode.value === "fast";
-    review.closest("label").hidden = fast;
-    $("planRetention").hidden = fast || !planCheckpoints;
-    $("planningHint").textContent = review.checked && mode.value === "auto"
-      ? "Review every request, including simple ones." : hints[mode.value];
+    const enabled = planningOn();
+    review.closest("label").hidden = !enabled;
+    review.disabled = !enabled;
+    $("planRetention").hidden = !enabled || !planCheckpoints;
+    $("planningHint").textContent = enabled
+      ? "Plan every answer, including short replies."
+      : "Answer directly without a plan. Tools remain available.";
     store.set("llm_planning_mode", mode.value);
     store.set("llm_review_plan", review.checked ? "on" : "off");
   };
-  mode.onchange = review.onchange = update;
+  review.onchange = update;
+  mode.onchange = () => {
+    update();
+    renderMessages();  // Refresh recovery actions on the last message.
+  };
   update();
 }
 loadPlanning();

@@ -118,21 +118,19 @@ belong to one chat and are saved and backed up with it.
 
 ### Answer planning
 
-Choose **Settings → Answers → Answer planning**. The browser remembers these choices on this device.
+Choose **Settings → Answers → Answer plan**. The browser remembers the choice on this device.
 
-| Mode | What happens |
+| Setting | What happens |
 | --- | --- |
-| Auto | Simple questions and translations usually go directly to the model. More involved work uses Standard or Deep. |
-| Fast | Skip the planner. Permitted tools and local checks still work. |
-| Standard | Show a short plan, stream the reply and check applicable arithmetic, output constraints, files and source references. |
-| Deep | Review a draft for missing parts, evidence, calculations, language and formatting. Allow one correction and check it before showing the final reply. This takes longer. |
+| **On** (default) | Plan every new answer, including short replies. The server chooses how much review the task needs. |
+| **Off** | Answer directly without creating or resuming a plan. Permitted tools and local checks remain available. |
 
-Turn on **Edit and approve before running** to change labels or add and remove tools.
+With **On**, select **Edit and approve before running** to change labels or add and remove tools.
 Press **Enter** in a step label to move to the next label or the approval button.
 Choose **Approve and run** to start.
-Auto will also plan simple requests when review is on. Only the listed tools can run
-after approval. A listed tool can run more than once. Cancel to leave the request
-unanswered. Fast has no approval step.
+Only the listed tools can run after approval. A listed tool can run more than once.
+Cancel to leave the request unanswered. Switching **Off** keeps earlier plans in chat
+history. Switch **On** again to resume a paused plan.
 
 Expand a finished step to inspect its result, sources, files or warnings. An empty
 search shows **Insufficient evidence**. If the assistant needs clarification, reply in

@@ -221,6 +221,7 @@ class PlanOptions:
     continuations: int | None = None
     local_json: bool = True
     infer_json_object: bool = True
+    local_simple: bool = False
 
     def automatic_output(self, offer):
         return (self.auto and self.mode == "standard" and self.verify

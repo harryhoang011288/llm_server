@@ -362,8 +362,12 @@ function compareAnswers(i) {
   dlg.showModal();
 }
 
+function canRecoverRun(m) {
+  return planningOn() || !(m.planId || m.plan?.length || m.plans?.length || ["standard", "deep"].includes(m.runMode));
+}
+
 async function recoverRun(m, action) {
-  if (controller || current.messages.at(-1) !== m || !m.runId) return;
+  if (controller || current.messages.at(-1) !== m || !m.runId || !canRecoverRun(m)) return;
   const chat = current;
   try {
     const url = "/app/v1/runs/" + encodeURIComponent(m.runId) + "/" + action;
@@ -425,8 +429,8 @@ function assistantBubble(m, i) {
     if (m.runId && ["paused","interrupted","failed","waiting_approval"].includes(m.status)) {
       const action = m.status === "waiting_approval" ? "approve" : m.status === "failed" ? "retry" : "resume";
       const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[action];
-      acts.appendChild(btn(label, () => recoverRun(m, action)));
-    } else if (m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish)
+      if (canRecoverRun(m)) acts.appendChild(btn(label, () => recoverRun(m, action)));
+    } else if (planningOn() && m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish)
                || m.assessment?.steps?.some(step => step.state === "partial" && step.coverage?.next_part))) {
       acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
     } else if (m.finish === "length" || m.finish === "stopped")
