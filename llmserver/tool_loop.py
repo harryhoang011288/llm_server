@@ -645,8 +645,11 @@ class Reply:
                 return STOP
         if self.cancel.is_set():
             return STOP
-        if not rnd and self.direct and self.direct.tool:
-            return (yield from self.compute(schemas))
+        if not rnd and self.direct:
+            if self.direct.tool:
+                return (yield from self.compute(schemas))
+            if self.direct.code:
+                return (yield from self.local_answer(self.direct.code))
         if self.graph and offer and not self.steady:  # a long chat keeps its list: _dispatch turns down a step that must wait
             if ready := self.ready(offer):
                 kw["tools"] = ready
@@ -732,8 +735,7 @@ class Reply:
                                              self.deep, specialists=bool(self.roles))
         self.guided = bool(proposed)
         if policy and not self.approved:
-            proposed = policy.normalize(proposed, available, self.question_text, self.calculator, self.gap,
-                                        conversion=bool(self.direct and self.direct.tool == "convert_units"))
+            proposed = policy.normalize(proposed, available, self.question_text, self.calculator, self.gap, self.direct)
             self.revised = bool(rnd)
         self.charge(cost)
         if self.cancel.is_set():
@@ -852,13 +854,16 @@ class Reply:
             return STOP
         if self.graph.missing() or not self.check.results:
             return AGAIN
-        # Only publish a complete, checked numeric result. Otherwise let the writer use the evidence.
         self.recovery.closed.add(name)
         result = self.check.results[-1]
         if name == "calculator":
             answer = self.check.expected if result == f"{args['expression']} = {self.check.expected}" else None
         else:
             answer = converted_answer(self.question_text, result)
+        return (yield from self.local_answer(answer))
+
+    def local_answer(self, answer):
+        """Publish a complete result that fits the limit, otherwise leave it for the writer."""
         if (not answer or len(answer.encode()) > (self.opts.get("max_tokens") or 4096)
                 or self.check.needs_review(answer)):
             return AGAIN

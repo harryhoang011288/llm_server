@@ -48,10 +48,21 @@ def test_one_permitted_call_with_normal_plan_and_evidence(bundled, text, tool, e
     assert events[-1]["finish_reason"] == "stop" and events[-1]["usage"]["total_tokens"] == 0
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("Reply with exactly the code Sky-123 and nothing else.", "Sky-123"),
+    ("Chỉ trả lời đúng mã X1-Ba, không thêm gì khác.", "X1-Ba"),
+    ("Return exactly OK.", "OK"),
+])
+def test_copy_exact_code_without_model_prose_or_code_in_plan(bundled, text, expected):
+    events = automatic(Script(), text, bundled)
+    value, report = answer(events)
+    assert value == expected and report["state"] == "done" and events[-1]["usage"]["total_tokens"] == 0
+    assert expected not in str(events[0]["plan"]) and not any("search" in p for p in events)
+
+
 @pytest.mark.parametrize("text,reply,expected", [
     ("Return JSON only with key ready set to false.", '{"ready":false}', '{"ready":false}'),
     ('Chỉ trả về JSON với một khóa duy nhất "giá" có giá trị số nguyên 0.', '{"giá":0}', '{"giá":0}'),
-    ("Reply with exactly the code SKY-123 and nothing else.", "SKY-123", "SKY-123"),
     ("Compare 60 units in Q1 and 75 in Q2. Calculate the percentage increase. Return only the percentage.", "0%", "25%"),
     ("A=19, B=13. Return only the name with the smallest value.", "A", "B"),
 ])
@@ -74,7 +85,8 @@ def test_one_writer_and_no_tool_definitions_for_self_contained_outputs(bundled, 
     "Convert 3 km to m and 8 kg to g", "Convert 3 km to m and explain why", "Convert 1 MB to Mb",
     "2026-01-15", "01/03/2026", "Calculate 25.000 + 1", "Calculate 2/0", "Calculate 2**900",
     "Find the exchange rate. Return JSON only with key ready set to false.",
-    "Search the web. Return JSON only with key price (integer).", "Give only news",
+    "Search the web. Return JSON only with key price (integer).", "Give only news", "Chỉ trả lời đúng giờ.",
+    "Reply with exactly the code from this link.",
     "Return JSON with key date.", "Return JSON with key ready set to false if missing.",
 ])
 def test_uncertain_or_multi_step_requests_keep_normal_routing(text):

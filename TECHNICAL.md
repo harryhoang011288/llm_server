@@ -1269,9 +1269,11 @@ stop strings and response formats keep their normal paths.
   a model-selected call. If the result passes the local check and fits the output
   limit, the server returns it with zero model tokens. A failed tool still enters
   normal recovery. The converter can return just the number when requested.
+- A single explicitly supplied code can be copied verbatim without a model
+  generation. The code stays out of public step labels.
 - The writer receives no tool definitions for a standalone literal JSON assignment,
-  exact single-token copying, an exactly checkable percentage change or a supported
-  ranking with specialist roles. The normal writer and verification rules apply.
+  an exactly checkable percentage change or a supported ranking with specialist
+  roles. The normal writer and verification rules apply.
   A separate lookup or export instruction prevents this optimization.
 
 Extra stream frames have empty choices and report the selected mode, plan labels and

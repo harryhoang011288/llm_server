@@ -209,14 +209,15 @@ def output_labels(requested, vi):
 _COPY = re.compile(
     r"(?:(?:please )?(?:(?:reply|respond) with|return|output|give) exactly (?:the code )?|"
     r"chỉ (?:trả lời|ghi|trả về) đúng (?:mã )?)"
-    r"[\w-]{1,64}(?: and nothing else|, không thêm gì khác)?[.!]?", re.I)
+    r"((?a:[a-z0-9][\w-]{0,63}))(?: and nothing else|, không thêm gì khác)?[.!]?", re.I)
 
 
 @dataclass(frozen=True)
 class LocalPlan:
-    """A writer-only request or one literal call to a bundled calculation tool."""
+    """A writer-only request, an exact copy or one literal call to a bundled calculation tool."""
     tool: str = ""
     args: dict | None = None
+    code: str = ""
 
 
 @dataclass
@@ -260,11 +261,15 @@ class PlanOptions:
                 return LocalPlan("calculator", {"expression": expr})
         if "convert_units" in tools and (args := conversion_args(text)):
             return LocalPlan("convert_units", args)
+        if match := _COPY.fullmatch(text):
+            # A code is supplied verbatim. Avoid treating an ordinary noun as a value to copy.
+            if match[1].isupper() or any(ch.isdigit() for ch in match[1]):
+                return LocalPlan(code=match[1])
         if (self.local_json and self.infer_json_object and requirements(text).literal_only
-                or percentage_target(text) or self.specialists and label_target(text) or _COPY.fullmatch(text)):
+                or percentage_target(text) or self.specialists and label_target(text)):
             return LocalPlan()
 
-    def normalize(self, steps, tools, question, calculator=False, gap=False, conversion=False):
+    def normalize(self, steps, tools, question, calculator=False, gap=False, direct=None):
         """Bind display actions only to tools actually offered this round."""
         vi = bool(re.search(r"[đăâêôơưạ-ỹ]|\b(tính|hãy|dịch|và|là|cho|của)\b", question.casefold()))
         text = question.casefold()
@@ -303,7 +308,10 @@ class PlanOptions:
                               r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b",
                               action_text(text))):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
-        if conversion and not gap and "convert_units" in tools:
+        if direct and direct.code:
+            answer = "Sao chép mã" if vi else "Copy the requested code"
+            verify = "Kiểm tra từng ký tự" if vi else "Check every character"
+        if direct and direct.tool == "convert_units" and not gap and "convert_units" in tools:
             actions = ["[convert_units] " + ("Đổi đơn vị" if vi else "Convert the measurement")]
             answer = "Trả về kết quả" if vi else "Return the converted value"
         # Preserve explicitly distinct lookups while removing redundant steps.
