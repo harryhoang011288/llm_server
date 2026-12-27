@@ -8,14 +8,16 @@ and only what robots.txt allows. It says what it is. A website that turns it awa
 requests" is left alone for longer each time. Feeds are read every half hour, start pages hourly at first, other pages again
 after days or weeks, depending on how often they change."""
 import hashlib
+import io
 import multiprocessing
 import os
 import shutil
 import sqlite3
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from urllib.parse import urljoin, urlsplit
 
 from . import robots
@@ -24,7 +26,7 @@ from .web_pages import Entry, adult_host, clean_url, for_readers, other_language
 from .websearch import BlockedAddress, safe_get
 
 PAUSE = float(os.environ.get("LLM_CRAWL_PAUSE", 2))     # seconds between two visits to one host
-SPEEDS = {"slow": (3, 30), "normal": (8, 150), "fast": (24, 900)}       # visits at the same time, and in a minute
+SPEEDS = {"slow": (4, 30), "normal": (16, 150), "fast": (64, 900)}       # visits at the same time, and in a minute
 # What people with Chrome visit most, made monthly from Google's public Chrome UX Report (CC BY-SA 4.0). It is only a list of
 # names: no question is ever sent there.
 TOP_LIST = os.environ.get("LLM_TOP_LIST", "https://raw.githubusercontent.com/zakird/crux-top-lists/main/data/global/current.csv.gz")
@@ -84,7 +86,9 @@ class Crawler:
         self.busy = set()       # websites, and hosts of the wider web, with a visit under way
         self.turn = {}          # website -> number of visits so far
         self.idle = {}          # website -> when to look for work there again
-        self.waiting = deque()  # the next pages of the wider web
+        self.waiting = deque()  # the next pages of the wider web, and
+        self.queued = set()     # what is in there
+        self.same = Counter()   # host -> pages there that were the same without what follows the "?" of their address
         self.refilled = 0
         self.lock = threading.Lock()
 
@@ -133,6 +137,8 @@ class Crawler:
             self.stop.wait(5)
         except Exception as e:
             print(f"Web index: a visit to {site['url']} failed: {type(e).__name__}: {e}", flush=True)
+            if work == self.visit:      # not again at once
+                self.later(args[0][0], args[0][2], args[0][8], time.time())
         finally:
             with self.lock:
                 self.busy.discard(key)
@@ -186,35 +192,56 @@ class Crawler:
 
     def next_wide(self, wide):
         """The next page of the wider web whose host is free."""
-        now, db, sid = time.time(), self.index.reader(), wide["id"]
-        if not self.waiting and now - self.refilled > min(2, PAUSE):
+        now = time.time()
+        for _ in range(2):
+            for _ in range(len(self.waiting)):
+                work, row, host = self.waiting.popleft()
+                if host in self.busy or self.ready.get(host, 0) > now:
+                    self.waiting.append((work, row, host))
+                    continue
+                self.queued.discard(row[0])
+                _, _, wait = self.index.host(host)
+                if wait > now:      # another day
+                    if work == self.visit:
+                        self.put_off(row[0], 60, wait)
+                    continue
+                if work == self.visit and row[2] == KNOWN and row[-1] > -300 and self.index.read_there(host) >= self.index.fame(host)[1]:
+                    self.put_off(row[0], 1000, now + 90 * DAY)      # this website has had its share
+                    continue
+                self.ready[host] = now + PAUSE
+                return host, wide, work, row
+            if now - self.refilled < min(1, PAUSE):
+                return None
             self.refilled = now
-            if not db.execute("SELECT 1 FROM lists WHERE site=? AND kind='top'", (sid,)).fetchone():
-                self.add_lists(wide, [(TOP_LIST, "top", None)])
-            for row in db.execute("SELECT url, kind, etag, modified, every FROM lists WHERE site=? AND next_at<=? ORDER BY kind='top' DESC, next_at LIMIT 50", (sid, now)):
-                self.waiting.append((self.read_list, row, urlsplit(row[0]).netloc))
-            for state, most in ((READ, 50), (OUT, 10)):
-                for row in db.execute(PAGE + "WHERE site=? AND state=? AND next_at<=? ORDER BY next_at LIMIT ?", (sid, state, now, most)):
-                    self.waiting.append((self.visit, row, urlsplit(row[1]).netloc))
-            if not self.full:
-                for row in db.execute(PAGE + "WHERE site=? AND state=? AND (next_at IS NULL OR next_at<=?) ORDER BY rank LIMIT 400", (sid, KNOWN, now)):
-                    self.waiting.append((self.visit, row, urlsplit(row[1]).netloc))
-        for _ in range(len(self.waiting)):
-            work, row, host = self.waiting.popleft()
-            if host in self.busy or self.ready.get(host, 0) > now:
-                self.waiting.append((work, row, host))
-                continue
-            _, _, wait = self.index.host(host)
-            if wait > now:      # another day
-                if work == self.visit:
-                    self.put_off(row[0], 60, wait)
-                continue
-            if work == self.visit and row[2] == KNOWN and row[-1] > -300 and self.index.read_there(host) >= self.index.fame(host)[1]:
-                self.put_off(row[0], 1000, now + 90 * DAY)      # this website has had its share
-                continue
-            self.ready[host] = now + PAUSE
-            return host, wide, work, row
+            self.refill(wide["id"], now)
         return None
+
+    def refill(self, sid, now):
+        """More pages of the wider web to choose from. Two of a host at most: the others can go meanwhile."""
+        db, there = self.index.reader(), Counter(host for _, _, host in self.waiting)
+
+        def add(work, row, url):
+            host = urlsplit(url).netloc
+            if row[0] in self.queued or host in self.busy or there[host] >= 2:
+                return 0
+            there[host] += 1
+            self.queued.add(row[0])
+            self.waiting.append((work, row, host))
+            return 1
+        if not db.execute("SELECT 1 FROM lists WHERE site=? AND kind='top'", (sid,)).fetchone():
+            self.add_lists({"id": sid}, [(TOP_LIST, "top", None)])
+        for row in db.execute("SELECT url, kind, etag, modified, every FROM lists WHERE site=? AND next_at<=? ORDER BY kind='top' DESC, next_at LIMIT 100", (sid, now)):
+            add(self.read_list, row, row[0])
+        for state in (READ, OUT):
+            for row in db.execute(PAGE + "WHERE site=? AND state=? AND next_at<=? ORDER BY next_at LIMIT 100", (sid, state, now)):
+                add(self.visit, row, row[1])
+        added, seen = 0, 0
+        while not self.full and added < 200 and seen < 10_000:      # a news website can have hundreds that come first
+            rows = db.execute(PAGE + "WHERE site=? AND state=? AND (next_at IS NULL OR next_at<=?) ORDER BY rank LIMIT 2000 OFFSET ?", (sid, KNOWN, now, seen)).fetchall()
+            added += sum(add(self.visit, row, row[1]) for row in rows)
+            seen += 2000
+            if len(rows) < 2000:
+                break
 
     def put_off(self, pid, places, until):
         with self.index.lock, self.index.db as db:
@@ -272,6 +299,12 @@ class Crawler:
     def visit(self, site, page):
         pid, url, state, depth, every, etag, modified, digest, tries, _ = page
         now, sid, front, wide = time.time(), site["id"], url == site["url"], site["url"] == WIDE
+        host, asked = urlsplit(url).netloc, "?" in url
+        if asked and state != READ and self.same[host] >= 3:
+            url, asked = url.partition("?")[0], False
+            pid = self.index.real_address(pid, url)
+            if pid is None:
+                return None     # it has been read already
         try:
             r = self.get(site, url, etag if state == READ else None, modified if state == READ else None)
         except Refused as e:
@@ -302,6 +335,8 @@ class Crawler:
         if found.canonical and urlsplit(found.canonical).path != "/" and (
                 urlsplit(found.canonical).netloc == urlsplit(final).netloc if wide else inside(found.canonical, site["host"], site["path"])):
             own = found.canonical
+        if asked:
+            self.same[host] = self.same[host] + 1 if own == url.partition("?")[0] else -1000
         first = state == KNOWN
         self.links(site, found, depth, first, front, directives)
         if own != url and not front:
@@ -439,25 +474,26 @@ class Crawler:
         now = time.time()
         try:
             r = safe_get(url, {"User-Agent": self.agent}, timeout=30, max_bytes=60_000_000)
-            lines = unpacked(r.content).decode("utf-8", "replace").splitlines() if r.status_code == 200 else []
+            data = unpacked(r.content) if r.status_code == 200 else b""
         except Exception as e:
             print(f"Web index: the list of websites can't be read: {e}", flush=True)
-            lines = []
-        found = []
-        for line in lines[:1_100_000]:
-            start, _, visits = line.strip().partition(",")
-            if visits.isdigit() and int(visits) in FAME and (start := clean_url(start)) and not adult_host(urlsplit(start).netloc):
-                found.append((start, int(visits)))
-        found = found[:int(self.most_bytes / 5000)]     # a small index has no room for all their names
-        found.sort(key=lambda x: x[1])
+            data = b""
+        most = min(1_100_000, int(self.most_bytes / 5000))      # a small index has no room for all their names
+
+        def websites():     # the most visited ones first. One at a time, because a million of them take hundreds of MB
+            for line in islice(io.BytesIO(data), most):
+                start, _, visits = line.decode("utf-8", "replace").strip().partition(",")
+                if visits.isdigit() and int(visits) in FAME and (start := clean_url(start)) and not adult_host(urlsplit(start).netloc):
+                    yield start, int(visits)
         with self.index.lock, self.index.db as db:
-            for start, visits in found:
-                db.execute("INSERT INTO fame VALUES (?,?) ON CONFLICT(host) DO UPDATE SET visits=min(visits, excluded.visits)",
-                           (urlsplit(start).netloc.removeprefix("www."), visits))
-        for i in range(0, len(found), 1000):
+            db.executemany("INSERT INTO fame VALUES (?,?) ON CONFLICT(host) DO UPDATE SET visits=min(visits, excluded.visits)",
+                           ((urlsplit(start).netloc.removeprefix("www."), visits) for start, visits in websites()))
+        found, more = False, websites()
+        while part := list(islice(more, 1000)):
             if self.stop.is_set():
                 return
-            self.index.add_known(site["id"], [Entry(u) for u, _ in found[i:i + 1000]], 0, wide=True, languages=self.languages)
+            found = True
+            self.index.add_known(site["id"], [Entry(u) for u, _ in part], 0, wide=True, languages=self.languages)
             self.stop.wait(.02)     # let others write in between
         self.index.note(site["id"], None if found else "The list of the most visited websites couldn't be read. It is tried again every hour")
         with self.index.lock, self.index.db as db:
@@ -473,6 +509,7 @@ class Crawler:
             if site["url"] == WIDE:     # turned on again, it starts from nothing
                 db.execute("UPDATE hosts SET known=0, pages=0")
                 self.waiting.clear()
+                self.queued.clear()
 
 
 class Away(Exception):

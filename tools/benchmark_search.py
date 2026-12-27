@@ -61,25 +61,28 @@ def visit(a):
     web_settings.apply(index, web_settings.clean({
         "wide": not a.no_wide, "sites": [s for s in a.sites.split(",") if s], "languages": [x for x in a.languages.split(",") if x],
         "speed": a.speed, "max_gb": 20}))
+    def visited():
+        rows = dict(index.reader().execute("SELECT state, COUNT(*) FROM pages GROUP BY state"))
+        return rows.get(READ, 0), rows.get(OUT, 0), rows.get(KNOWN, 0)
+    old, had = visited(), index.bytes()      # an index can go on where it was
     crawler, start, before = CrawlerProcess(index), time.monotonic(), received()
     crawler.start()
     seen, work = 0, (0, 0)
     try:
         while (minutes := (time.monotonic() - start) / 60) < a.minutes and seen < a.most - min(60, a.most // 10):     # visits under way aren't counted yet
             time.sleep(2 if seen > a.most - 2000 else 10)
-            rows = dict(index.reader().execute("SELECT state, COUNT(*) FROM pages GROUP BY state"))
-            seen, work = rows.get(READ, 0) + rows.get(OUT, 0), used(crawler.pid) if crawler.pid else work
+            now = visited()
+            seen, work = now[0] + now[1] - old[0] - old[1], used(crawler.pid) if crawler.pid else work
             if int(minutes) != int((time.monotonic() - start) / 60):
-                print(f"{minutes:5.1f} min: {rows.get(READ, 0)} read, {rows.get(OUT, 0)} left out, {rows.get(KNOWN, 0)} known, "
+                print(f"{minutes:5.1f} min: {now[0]} read, {now[1]} left out, {now[2]} known, "
                       f"{index.bytes() / 1e6:.0f} MB, {(received() - before) / 1e6:.0f} MB received", flush=True)
     finally:
         crawler.close()
-    db, minutes = index.reader(), (time.monotonic() - start) / 60
-    read, out = (db.execute("SELECT COUNT(*) FROM pages WHERE state=?", (s,)).fetchone()[0] for s in (READ, OUT))
-    size, traffic = index.bytes(), received() - before
+    db, minutes, now = index.reader(), (time.monotonic() - start) / 60, visited()
+    read, out, size, traffic = now[0] - old[0], now[1] - old[1], index.bytes(), received() - before
     print(f"\n{read} pages read and {out} left out in {minutes:.0f} minutes, {(read + out) / minutes:.0f} a minute, {(read + out) / minutes * 1440:,.0f} a day")
     print(f"Received {traffic / 1e6:.0f} MB, {traffic / max(1, read + out) / 1000:.0f} KB a visit, {traffic / minutes * 1440 / 1e9:.1f} GB a day at this speed")
-    print(f"The index has {size / 1e6:.0f} MB, {read} texts and {db.execute('SELECT COUNT(*) FROM pages WHERE state=0').fetchone()[0]} addresses more")
+    print(f"The index has {size / 1e6:.0f} MB ({had / 1e6:.0f} before), {now[0]} texts and {now[2]} addresses more")
     print(f"The crawler used {work[0] / minutes / 60:.0%} of one processor and at most {work[1]} MB of memory")
     hosts = db.execute("""SELECT COUNT(*), SUM(pages>0), SUM(fails>0), SUM(robots LIKE '%["/", false]%'), SUM(robots LIKE '%true]') FROM hosts
                           WHERE robots IS NOT NULL""").fetchone()
@@ -222,6 +225,7 @@ def main():
     q.add_argument("--folder", required=True)
     q.add_argument("--kinds", default="", help="only these, with commas")
     q.add_argument("--most", type=int, default=0, help="questions of each kind")
+    q.add_argument("--part", default="1/1", help="2/4: the second of four parts")
     q.add_argument("--pause", type=float, default=4, help="seconds between questions to the backup")
     q.add_argument("--llama-server")
     q.add_argument("--model")
@@ -231,6 +235,8 @@ def main():
     if a.what == "visit":
         return visit(a)
     asked = questions({k for k in a.kinds.split(",") if k}, a.most)
+    part, parts = map(int, a.part.split("/"))
+    asked = asked[part - 1::parts]
     rows = answers(a, asked) if a.model else compare(a, asked)
     summary(rows, a.ways.split(",") if a.model else WAYS)
     if a.output:

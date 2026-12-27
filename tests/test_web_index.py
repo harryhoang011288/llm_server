@@ -390,6 +390,49 @@ def test_the_wider_web_starts_from_the_most_visited_websites(tmp_path, web, monk
     assert index.counts() == {}
 
 
+def test_addresses_of_the_same_page_are_visited_once(tmp_path, web):
+    """learn.microsoft.com links each page as ?view=sql-server-ver17, and the page says that it is the same without it."""
+    site = web({"/": html("Start", links=[(f"/p{n}?view=v{n % 3}", f"Page number {n}") for n in range(12)])})
+    for n in range(12):
+        site.pages[f"/p{n}"] = html(f"Page {n}", f"About number {n}.", head=f'<link rel="canonical" href="/p{n}">', links=[(f"/p{m}?view=v{m % 3}", "x y") for m in range(12)])
+        for v in range(3):
+            site.pages[f"/p{n}?view=v{v}"] = site.pages[f"/p{n}"]
+    index = crawl(tmp_path, {"sites": [site.url]})
+    assert index.counts()[1] == (13, 13)
+    assert sum("?view" in path for path in site.asked) <= 4 and all(site.asked.count(f"/p{n}") <= 1 for n in range(12))
+
+
+def test_a_queue_of_many_websites(tmp_path):
+    """A website with hundreds of new pages doesn't hold up the others, and no page is in the queue twice."""
+    index = WebIndex(str(tmp_path))
+    index.set_sites([], wide=True)
+    wide = index.sites()[0]
+    news = time.time()
+    index.add_known(wide["id"], [Entry(f"https://news.org/{n}", "News", published=news) for n in range(300)], 1, wide=True)
+    index.add_known(wide["id"], [Entry(f"https://w{n}.org/") for n in range(20)], 0, wide=True)
+    crawler = web_crawler.Crawler(index, threading.Event())
+    crawler.add_lists(wide, [(web_crawler.TOP_LIST, "top", None)])
+    with index.db:
+        index.db.execute("UPDATE lists SET next_at=4e9")
+    hosts, pages = [], []
+    while work := crawler.next_wide(wide):
+        crawler.busy.add(work[0])
+        hosts.append(work[0])
+        pages.append(work[3][0])
+    assert sorted(hosts) == sorted(["news.org", *(f"w{n}.org" for n in range(20))])       # one of each while they are busy
+    crawler.busy.clear()
+    crawler.ready.clear()
+    assert crawler.next_wide(wide)[3][0] not in pages
+
+
+def test_a_page_that_breaks_the_reader_is_not_read_again_at_once(tmp_path, web, monkeypatch):
+    site = web({"/": html("Start", links=[("/bad", "A bad page"), ("/good", "A good page")]), "/bad": html("Bad"), "/good": html("Good")})
+    read = web_crawler.read_page
+    monkeypatch.setattr(web_crawler, "read_page", lambda text, url: read(text, url) if "bad" not in url else 1 / 0)
+    index = crawl(tmp_path, {"sites": [site.url]})
+    assert site.asked.count("/bad") == 1 and index.counts()[1] == (2, 3)
+
+
 def test_the_index_keeps_to_its_disk_space(tmp_path):
     index = WebIndex(str(tmp_path))
     web_settings.apply(index, web_settings.clean({"wide": True, "sites": ["a.org"]}))

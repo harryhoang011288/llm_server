@@ -1797,6 +1797,9 @@ CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages 
 countries of the wanted languages first, and then along the links. Adult websites are left out by their names and labels. A page
 that a question needed and only the backup knew is read next.
 
+A website that links its pages with something behind a "?" that its pages call the same without it (`rel=canonical`) is visited
+without it after three of them.
+
 **How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
 `llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
 up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is. Every fetch goes through
