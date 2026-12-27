@@ -134,6 +134,7 @@ def compare(a, asked):
     """What the model gets for each question."""
     own, answers, backup = OwnSearch(WebIndex(str(Path(a.folder) / "search"))), {}, websearch.search_backup
     own.index.set_options(paused=True)
+    own.remember = lambda results: None     # it would learn from the backup what it is asked next
 
     def once(query, **region):      # the backup is asked once for a question, not twice
         if query not in answers:

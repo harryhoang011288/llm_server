@@ -28,6 +28,7 @@ function showWebIndex(j) {
   $("webIndex").hidden = !started;
   $("webBackupName").textContent = engine;
   $("webBackup").checked = j.backup;
+  $("webBackupTitle").textContent = started ? "When the index finds too little" : "Search engine";
   if (!started) return;
   const size = j.bytes >= 1e9 ? (j.bytes / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(j.bytes / 1e6)) + " MB";
   $("webState").textContent = `${count(j.read)} pages read, ${count(j.known - j.read)} more known by their links. ${size} of ${j.max_gb} GB.` +
@@ -41,6 +42,7 @@ function showWebIndex(j) {
   if (![...$("webSpace").options].some(o => +o.value === j.max_gb)) $("webSpace").append(new Option(j.max_gb + " GB", j.max_gb));
   $("webSpace").value = String(j.max_gb);
   $("webSpeed").value = j.speed;
+  $("webSpeedText").textContent = "Up to " + { slow: "40,000", normal: "200,000", fast: "1 million" }[j.speed] + " pages a day";
   $("webSites").replaceChildren(...j.sites.map(webSite));
 }
 const webSizes = { small: "Small, 300 pages", medium: "Medium, 3,000 pages", large: "Large, 30,000 pages" };
