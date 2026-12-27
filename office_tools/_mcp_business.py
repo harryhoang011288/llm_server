@@ -7,6 +7,7 @@ from pydantic import Field
 
 from llmserver.office_base import require, tool
 from llmserver.office_excel_language import fold
+from . import _numbers
 from ._fields import FileId
 from ._mcp_ppt import load, save
 from ._mcp_review import content, sources
@@ -196,7 +197,7 @@ def document_translate(store, file_id: FileId, language: Title, translations: li
         return {"language": language, "segments": [p.text for p in parts]}
     require(len(parts) == len(translations), "Supply one translated string for every source paragraph.")
     for p, text in zip(parts, translations):
-        require(text.strip() and len(text) <= 6000 and re.findall(r"\d+", p.text) == re.findall(r"\d+", text),
+        require(text.strip() and len(text) <= 6000 and _numbers.kept(p.text, text),
                 "Check missing translations or changed numbers.")
         if is_word:
             rewrite(p, re.compile(r".+", re.S), lambda _: text, [1, 6000])

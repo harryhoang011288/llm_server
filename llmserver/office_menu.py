@@ -72,6 +72,13 @@ def _format(args):
     return _change(kind="style", format=FORMATS[args["format"]], **where)
 
 
+def _calculated(a):
+    right = [a[k] for k in ("right", "number") if a.get(k) is not None]
+    if len(right) != 1 or a.get("number") == 0:
+        raise ValueError("Give either right, a header, or number, such as 0.1 for 10%.")
+    return _change(kind="add_column", name=a["name"], left=a["left"], operator=a["operator"], right=right[0])
+
+
 FLAG = {"type": "boolean"}
 HEADER, COLUMN = "header", "column"     # become the file's real headers, and those plus the column letters
 # The same actions as people type them without accents, which a small model does not always recognise.
@@ -82,9 +89,9 @@ VIETNAMESE = {
     "freeze_header": "co dinh dong dau", "hide_columns": "an cot", "show_columns": "hien lai cot",
     "rename_sheet": "doi ten sheet", "make_chart": "ve bieu do", "replace_words": "thay chu",
     "add_comment": "them nhan xet", "compare_documents": "so sanh", "convert_to_pdf": "chuyen sang pdf",
-    "translate_document": "dich", "join_pdfs": "ghep pdf", "take_out_pages": "tach trang",
+    "translate_document": "dich", "join_pdfs": "ghep pdf", "take_out_pages": "tach, xoa, xoay trang",
     "black_out_text": "che chu", "read_scanned_page": "doc ban scan", "table_to_excel": "lay bang ra excel",
-    "fill_form": "dien form", "edit_slide": "sua slide", "slide_notes": "ghi chu slide",
+    "fill_form": "dien form", "edit_slide": "sua, xoa slide", "slide_notes": "ghi chu slide",
     "zip_files": "nen file",
 }
 CONDITIONS = {"type": "array", "minItems": 1, "maxItems": 4, "description": "The rows that are named. One entry for each condition, and two for two cities.", "items": {
@@ -112,10 +119,11 @@ ACTIONS = {
                            "value": _text("The value to compare with"), "color": {"type": "string", "enum": list(COLORS)}},
                           lambda a: _change(kind="mark_cells", column=a.get("column", ""), operator=COMPARE[a["comparison"]],
                                             value=a["value"], color=a["color"])),
-    "add_calculated_column": Action("add a new column calculated from two columns", XLSX, "excel_batch",
+    "add_calculated_column": Action("add a new column calculated from two columns, or from a column and a number", XLSX, "excel_batch",
                                     {"name": _text("Header of the new column"), "left": HEADER,
-                                     "operator": {"type": "string", "enum": ["+", "-", "*", "/"]}, "right": HEADER},
-                                    lambda a: _change(kind="add_column", **a)),
+                                     "operator": {"type": "string", "enum": ["+", "-", "*", "/"]}, "right": {"optional": HEADER},
+                                     "number": {"optional": {"type": "number", "description": "In place of right: a number, such as 0.1 for 10%"}}},
+                                    _calculated),
     "add_row": Action("add a new row at the end", XLSX, "excel_batch",
                       {"values": {"type": "array", "items": {"type": ["string", "number", "null"]}, "minItems": 1, "maxItems": 100,
                                   "description": "One value for each column, in order"}},
@@ -143,12 +151,12 @@ ACTIONS = {
     "convert_to_pdf": Action("save the document as a PDF", frozenset({"docx"}), "file_convert"),
     "translate_document": Action("translate the whole document into a new file", frozenset({"docx"}), "document_translate"),
     "join_pdfs": Action("join several PDFs into one", frozenset({"pdf"}), "pdf_merge"),
-    "take_out_pages": Action("save some pages of the PDF as a new file", frozenset({"pdf"}), "pdf_split"),
+    "take_out_pages": Action("save some pages of the PDF as a new file, or remove or rotate pages", frozenset({"pdf"}), "pdf_split"),
     "black_out_text": Action("black out (hide) names, numbers or words in the PDF", frozenset({"pdf"}), "pdf_redact"),
     "read_scanned_page": Action("read the text in a scanned page or picture", frozenset({"pdf", "png", "jpg", "jpeg"}), "pdf_ocr"),
     "table_to_excel": Action("copy a table from the PDF into Excel", frozenset({"pdf"}), "pdf_extract_tables"),
     "fill_form": Action("fill in the fields of the PDF form", frozenset({"pdf"}), "pdf_fill_form"),
-    "edit_slide": Action("change the title or text of a slide", frozenset({"pptx"}), "ppt_edit_slide"),
+    "edit_slide": Action("change the title or text of a slide, or delete slides", frozenset({"pptx"}), "ppt_edit_slide"),
     "slide_notes": Action("write speaker notes for a slide", frozenset({"pptx"}), "ppt_speaker_notes"),
     "zip_files": Action("pack the attached files into one ZIP", frozenset({"xlsx", "csv", "tsv", "docx", "pdf", "pptx"}),
                         "office_package_files"),
@@ -253,9 +261,12 @@ def offered(files, tools, request=""):
             menu.pop("drop_rows", None)
     if text and named_order(request) is None and not re.search(r"\b(?:top|first|last|bottom|đầu|cuối)\b", text):
         menu.pop("top_rows", None)      # "over 5 million" is no rank
+    if _ADDS_SLIDE.search(text):
+        menu.pop("edit_slide", None)    # no step adds one, and the 4B changed another slide
     return menu
 
 
+_ADDS_SLIDE = re.compile(r"\b(?:add|insert|create|make|append|thêm|chèn|tạo|bổ sung)\b(?:\s+(?:an?|one|two|another|more|new|một|hai|\d+|cho|mình|tôi))*\s+(?:slides?|trang chiếu)\b")
 _ELSEWHERE = re.compile(r"\b(?:pdf|word|docx|csv|tsv|charts?|biểu đồ|slides?|powerpoint|pptx|zip|e-?mails?|pivot|sort(?:ed)?|sắp xếp|highlight|colou?r|tô|new (?:work)?sheet|(?:sheet|trang tính) mới)\b")
 
 

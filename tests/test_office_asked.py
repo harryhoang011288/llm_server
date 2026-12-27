@@ -71,14 +71,15 @@ def test_a_value_that_is_also_an_ordinary_word(request_, found):
 
 
 @pytest.mark.parametrize("request_, found", [
-    ("Export the unpaid orders of An to Excel", None), ("Lọc các đơn chưa thanh toán của Thành rồi lưu ra Excel", None), ("xuat cac don chua thanh toan cua an ra excel", None),
-    ("Export the orders of An over 5 million to Excel", None), ("Lọc các đơn chưa thanh toán. Lưu ra file Excel", 1), ("Lọc các đơn ở Thành phố Huế rồi lưu thành file Excel", 1),
-    ("Export the unpaid orders. An Excel file, please", 1), ("Export the unpaid orders to An Excel file", 1)])
+    ("Export the orders of An to Excel", [["Trần Văn An", "Nguyễn Văn An"]]), ("Lọc các đơn chưa thanh toán của Thành rồi lưu ra Excel", ["Chưa thanh toán", "Lê Văn Thành"]),
+    ("xuat cac don chua thanh toan cua an ra excel", ["Chưa thanh toán", ["Trần Văn An", "Nguyễn Văn An"]]), ("Export the unpaid orders of Danh to Excel", None), ("Export the orders of An and Thành to Excel", [["Trần Văn An", "Nguyễn Văn An", "Lê Văn Thành"]]),
+    ("Remove the orders of An and save to Excel", [["Trần Văn An", "Nguyễn Văn An"]]), ("Lọc các đơn chưa thanh toán. Lưu ra file Excel", ["Chưa thanh toán"]), ("Lọc các đơn ở Thành phố Huế rồi lưu thành file Excel", ["Huế"]),
+    ("Export the unpaid orders. An Excel file, please", ["Unpaid"]), ("Export the unpaid orders to An Excel file", ["Unpaid"])])
 def test_a_first_name_is_no_small_word(request_, found):
     """The customers are "Trần Văn An" and "Nguyễn Văn An". "Of An" was left out as if it were "an", and the file had everybody's orders."""
     table = "Mã\tTrạng thái\tKhách hàng\tThành phố\tSố tiền\nA\tChưa thanh toán\tTrần Văn An\tHuế\t5000\nB\tUnpaid\tNguyễn Văn An\tHà Nội\t6000\nC\tChưa thanh toán\tLê Văn Thành\tHuế\t7000"
     asked = alone(request_, table)
-    assert (asked and len(asked["filters"])) == found
+    assert (asked and [f["value"] for f in asked["filters"]]) == found
 
 
 @pytest.mark.parametrize("request_, vi, said", [

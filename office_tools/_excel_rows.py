@@ -30,7 +30,7 @@ _AREA = re.compile(_REF.pattern.removesuffix(r"(?![\w(])") + r"(?::(\$?[A-Z]{1,3
 
 def validate(item):
     kind = item["kind"]
-    names = [item[k] for k in ("column", "left", "right", "name") if k in item]
+    names = [item[k] for k in ("column", "left", "right", "name") if k in item and not (k == "right" and type(item[k]) in (int, float))]
     if kind == "hide_columns":
         require(isinstance(item["columns"], list) and 1 <= len(item["columns"]) <= 50, "Name 1 to 50 columns.")
         names += item["columns"]
@@ -46,7 +46,8 @@ def validate(item):
         require(item["operator"] in COMPARE and item["color"] in COLORS, "Choose a comparison and a color.")
         require(isinstance(item["value"], (str, int, float)) and str(item["value"]).strip() != "", "Give the value to compare with.")
     if kind == "add_column":
-        require(item["operator"] in MATH, "Use + - * or / between two columns.")
+        require(item["operator"] in MATH, "Use + - * or / between two columns, or a column and a number.")
+        require(isinstance(item["right"], str) or 0 < abs(item["right"]) < 1e12, "Use a number other than 0.")
     if kind == "rename_sheet":
         require(item["name"].strip() and len(item["name"]) <= 31 and not re.search(r"[\\/*?:\[\]]", item["name"])
                 and not item["name"].startswith("'") and not item["name"].endswith("'"),
@@ -310,7 +311,8 @@ def apply(ws, item, results=None):
         return {"cells": len(cells), "note": f"Marked {len(cells)} cell{'s' * (len(cells) != 1)} "
                                              f"{COMPARE[item['operator']]} {item['value']} in {item['color']}"}
     if kind == "add_column":
-        left, right = table.column(item["left"]), table.column(item["right"])
+        left, fixed = table.column(item["left"]), item["right"] if isinstance(item["right"], (int, float)) else None
+        right = table.column(item["right"]) if fixed is None else left
         require(item["name"].strip().casefold() not in {n.casefold() for n in table.names}, "That column exists already.")
         for at in (left, right):
             require(all(v is None or isinstance(v, _xlsx.Broken) or type(v) in (int, float) for v in table.values(at)),
@@ -319,7 +321,7 @@ def apply(ws, item, results=None):
         require(all(ws.cell(r, new).value is None for r in range(1, ws.max_row + 1)) and new <= 256, "The next column isn't free.")
         ws.cell(table.top, new, item["name"].strip())._style = copy(ws.cell(table.top, left)._style)
         for r in table.data:
-            cell = ws.cell(r, new, f"={letter(left)}{r}{item['operator']}{letter(right)}{r}")
+            cell = ws.cell(r, new, f"={letter(left)}{r}{item['operator']}" + (f"{letter(right)}{r}" if fixed is None else f"{fixed:.10g}" if fixed > 0 else f"({fixed:.10g})"))
             cell._style = copy(ws.cell(r, left)._style)
         return {"column": letter(new), "note": f"Added the column {item['name'].strip()} with a formula in each row"}
     if kind == "hide_columns":

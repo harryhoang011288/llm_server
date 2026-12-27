@@ -10,7 +10,7 @@ import json
 import re
 from time import perf_counter
 
-from . import (office_actions, office_asked, office_cells, office_drafts, office_excel, office_inputs, office_menu, office_plan, office_scope,
+from . import (office_actions, office_asked, office_cells, office_change, office_drafts, office_excel, office_inputs, office_menu, office_plan, office_scope,
                office_values, office_workflows, state as shared)
 from .admission import estimate_tokens
 from .backends import text_only
@@ -120,7 +120,7 @@ class OfficeChat:
         instance = cls()
         instance.menu, instance.rule, instance.files, instance.tools = menu, rule, files, tools
         instance.use(user, messages, attached)
-        instance.tables = attached_tables(messages, files)
+        instance.tables, instance.texts = attached_tables(messages, files), dict(_files_in(messages))
         return instance
 
     def use(self, user, messages, attached):
@@ -252,10 +252,11 @@ class OfficeChat:
         named = [f for f in files if mentions_file(scope, f["name"])]
         # Workflows can refer to one file by name and several others by format.
         one = attached_tables(messages, named or files) if len(named or files) == 1 else []
-        told, rows = "", None if follow or not one else office_asked.rows(office_asked.scaled(request_parts(request_text(messages))[1], one), one)
+        asked = request_parts(request_text(messages))[1]
+        told, rows = "", None if follow or not one else office_asked.rows(office_asked.scaled(asked, one), one) or office_change.step(asked, one)
         if isinstance(rows, tuple):
             told, rows = rows
-        stages = [(follow[0],)] if follow else [("data_filter",)] if rows else route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
+        stages = [(follow[0],)] if follow else [(rows[0] if isinstance(rows, tuple) else "data_filter",)] if rows else route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
         if not stages:
             return None
         # Never substitute a different action for an unavailable requested operation.
@@ -304,7 +305,7 @@ class OfficeChat:
             if len(targets) == 1 and not re.search(pattern, mask_literals(current)):
                 instance.question += " " + targets.pop()
         instance.attached = "</file>" in str(messages[-1].get("content", ""))
-        instance.body = messages[-1].get("content", "")
+        instance.body, instance.texts = messages[-1].get("content", ""), dict(_files_in(messages))
         instance.results = {}
         # Check compound grants before a preceding step can publish a partial
         # workflow. The MCP gateway repeats the checks using the actual IDs.

@@ -4,7 +4,10 @@ import io
 import re
 from contextlib import suppress
 from pathlib import PurePosixPath
+from typing import Annotated
 from xml.etree import ElementTree
+
+from pydantic import Field
 
 from llmserver.office_base import check, equal, require, tool
 from ._fields import Body, FileId
@@ -115,9 +118,14 @@ def body_placeholder(page):
 
 @tool(writes=True)
 def ppt_edit_slide(store, file_id: FileId, slide: int, title: str = "", body: str = "",
-                   filename: str = "Edited.pptx", notes: str = "", move_to: int = 0):
-    """Edit title or body, optionally notes, or move the slide to a 1-based final position."""
+                   filename: str = "Edited.pptx", notes: str = "", move_to: int = 0, delete: Annotated[list[int], Field(max_length=100)] | None = None):
+    """Edit title or body, optionally notes, or move the slide to a 1-based final position. `delete`: slides to take out instead, -1 for the last."""
     deck = load(store, file_id)
+    if delete:
+        require(not (title or body or notes or move_to), "Delete slides without another change.")
+        for n in sorted(deleted(len(deck.slides), delete), reverse=True):
+            _delete_slide(deck, n)
+        return save(store, deck, filename)
     page = slide_at(deck, slide)
     require(title.strip() or body.strip() or move_to, "Supply a title, body or destination. Use notes mode for notes alone.")
     require(all(not s or s.strip() for s in (title, body, notes)), "Use nonblank slide text.")
@@ -137,6 +145,22 @@ def ppt_edit_slide(store, file_id: FileId, slide: int, title: str = "", body: st
         order.remove(item)
         order.insert(move_to-1, item)
     return save(store, deck, filename)
+
+
+def deleted(count, numbers):
+    """The slides to delete, from 1."""
+    found = {n + count + 1 if n < 0 else n for n in numbers}
+    require(all(1 <= n <= count for n in found), f"Choose slides from 1 to {count}.")
+    require(len(found) < count, "This would delete every slide.")
+    return found
+
+
+def _delete_slide(deck, number):
+    item = deck.slides._sldIdLst[number-1]
+    # A section and a custom show list their slides, too. PowerPoint would repair a file that names one that is gone.
+    for entry in deck._element.xpath(f".//*[local-name()='sldId' and @id='{item.id}']|.//*[local-name()='custShow']//*[local-name()='sld' and @*[local-name()='id']='{item.rId}']"):
+        entry.getparent().remove(entry)
+    deck.part.drop_rel(item.rId)
 
 
 def set_notes(page, notes):

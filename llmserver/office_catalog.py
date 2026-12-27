@@ -320,8 +320,11 @@ def edit_sheet(a, see):
         need("name", "calculation")
         parts = re.fullmatch(r"\s*=?\s*(.+?)\s*(?:\s([-+*/])\s|([+*/]))\s*(.+?)\s*", a["calculation"])
         if not parts:
-            fail("Write calculation like Revenue - Cost, with two headers.")
-        change = {"kind": "add_column", "name": a["name"], "left": parts[1], "operator": parts[2] or parts[3], "right": parts[4]}
+            fail("Write calculation like Revenue - Cost, with two headers, or like Revenue * 10%.")
+        right = parts[4]
+        if number := re.fullmatch(r"(\d{1,12}(?:\.\d{1,6})?)\s*(%?)", right):
+            right = round(float(number[1]) / 100, 8) if number[2] else float(number[1])
+        change = {"kind": "add_column", "name": a["name"], "left": parts[1], "operator": parts[2] or parts[3], "right": right}
     elif action in ("hide_columns", "show_columns"):
         need("column")
         change = {"kind": "hide_columns", "columns": columns(column), **({"show": True} if action == "show_columns" else {})}
@@ -406,6 +409,9 @@ def edit_slides(a, see):
     if "slide" not in a:
         fail("Name the slide number.")
     base["slide"] = a["slide"]
+    if a.get("move_to") == 0:
+        _exclude(a, "chart_file_id", "notes", "title", "text")
+        return "ppt_edit_slide", {**base, "delete": [a["slide"]]}
     if a.get("chart_file_id"):
         _exclude(a, "title", "text", "notes", "move_to")
         return "ppt_insert_chart", {**base, "chart_file_id": a["chart_file_id"]}
@@ -420,6 +426,10 @@ def edit_pdf(a, see):
     base = {"file_id": a["file_id"], **({"filename": a["save_as"]} if a.get("save_as") else {})}
     if bool(a.get("keep_pages")) == bool(a.get("black_out")):
         fail("Give either keep_pages or black_out.")
+    if any(n <= 0 for n in a.get("keep_pages") or ()):
+        if not all(n < 0 for n in a["keep_pages"]):
+            fail("Give the pages to save, or only negative numbers for the pages to remove.")
+        return "pdf_split", {**base, "pages": [-n for n in a["keep_pages"]], "single_pdf": True, "save": "others"}
     if a.get("keep_pages"):
         joined = a.get("single_pdf", a.get("save_as", "").lower().endswith(".pdf"))
         return "pdf_split", {**base, "pages": a["keep_pages"], "single_pdf": joined}
@@ -614,7 +624,7 @@ TOOLS = {
          "choices": {**WORDS, "description": "dropdown: allowed values for the selected range"},
          "color": choice("highlight, highlight_rows, format: the color", COLORS), "descending": {"type": "boolean", "description": "sort: true for largest or newest first"},
          "number_format": choice("format: how to show numbers or dates", FORMATS), "bold": {"type": "boolean", "description": "format, freeze_header: also make it bold"},
-         "name": text("add_column, rename_sheet: the new name"), "calculation": text("add_column: such as Revenue - Cost"),
+         "name": text("add_column, rename_sheet: the new name"), "calculation": text("add_column: such as Revenue - Cost, or Revenue * 10%"),
          "find": text("replace_text: the cell text now"), "replace_with": text("replace_text: the new text"),
          "range": text("format, chart: cells such as A1:B5"), "chart_type": choice("chart", CHARTS), "save_as": SAVE_AS},
         ("file_id", "action"), edit_sheet, {"excel_batch": ()}),
@@ -633,20 +643,20 @@ TOOLS = {
         {"file_id": text("file_id of the form or template"), "values": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Field name to value, such as {\"City\": \"Hue\"}"},
          "table_file_id": text("Table with one row per letter"), "save_as": SAVE_AS}, ("file_id",), fill_template,
         {"word_apply_template": (), "pdf_fill_form": (), "word_mail_merge": ("table_file_id",)}),
-    "edit_word": Entry("Change a Word document: replace words everywhere, rewrite one paragraph or add a comment. Saves a copy.",
+    "edit_word": Entry("Change a Word document: replace words everywhere, rewrite one paragraph, add text at the end or a comment. Saves a copy.",
         {"file_id": FILE, "find": text("Words to replace everywhere"), "replace_with": text("The new words"), "paragraph": number("Paragraph number for text or comment"),
-         "target": text("For text in header, footer or table:1,2,3 (table, row, column from 1)"),
+         "target": text("For text in header, footer or table:1,2,3 (table, row, column from 1), or end to add it at the end"),
          "heading": text("Or the heading above the text"), "text": text("New text of that paragraph"), "comment": text("Comment for that paragraph"),
          "save_as": SAVE_AS}, ("file_id",), edit_word,
         {"word_find_replace": ("find", "replace_with"), "word_edit": ("text", "heading", "target"), "word_add_comments": ("comment",)}),
-    "edit_slides": Entry("Change a PowerPoint: a slide's title, text or notes, a chart picture, or the design. Saves a copy.",
+    "edit_slides": Entry("Change a PowerPoint: a slide's title, text or notes, a chart picture, the design, or delete a slide. Saves a copy.",
         {"file_id": FILE, "slide": number("Slide number"), "title": text("New title"), "text": text("New main text"), "notes": text("Speaker notes"),
-         "move_to": number("Move this slide to this final position"),
+         "move_to": {"type": "integer", "minimum": 0, "description": "Move this slide to this final position. 0 deletes it"},
          "chart_file_id": text("PNG image or two-column table for an editable chart"), "template_file_id": text("PowerPoint whose design to use"), "save_as": SAVE_AS},
         ("file_id",), edit_slides,
         {"ppt_edit_slide": ("title", "text", "move_to"), "ppt_speaker_notes": ("notes",), "ppt_insert_chart": ("chart_file_id",), "ppt_apply_template": ("template_file_id",)}),
-    "edit_pdf": Entry("Extract PDF pages in order (ZIP of individual PDFs by default), or hide (black out) names, numbers and other words in it.",
-        {"file_id": FILE, "keep_pages": {"type": "array", "items": {"type": "integer", "minimum": 1}, "description": "Page numbers to save, such as [2, 3]"},
+    "edit_pdf": Entry("Extract PDF pages in order (ZIP of individual PDFs by default), remove pages, or hide (black out) names, numbers and other words in it.",
+        {"file_id": FILE, "keep_pages": {"type": "array", "items": {"type": "integer"}, "description": "Page numbers to save, such as [2, 3]. To remove page 3 and save the others: [-3]"},
          "single_pdf": {"type": "boolean", "description": "true to put the selected pages together in one PDF"},
          "black_out": {**WORDS, "description": "Exact words or numbers to hide"}, "save_as": SAVE_AS}, ("file_id",), edit_pdf,
         {"pdf_split": ("keep_pages", "single_pdf"), "pdf_redact": ("black_out",)}),

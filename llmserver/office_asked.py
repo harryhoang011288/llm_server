@@ -77,6 +77,7 @@ def _words(plainly):
             r"bị|đã|được|và|rồi|sau|đó|vào|sang|thành|tệp|bảng|tính|một|giúp|cho|tôi|mình|nhé|hãy|vui|lòng|bạn|em|anh|chị|ạ|cần|muốn|riêng|phần|số|còn|danh|sách|người|tạo|lập|gồm|đính|kèm|này")
         + ("" if plainly else "|chứa") + r")(?!\w)|[^\w]+", re.I)      # without accents, chứa (contains) is chưa (not yet)
     w.names = say("an|anh|thành|danh|lập|tính|đính|lưu|lại|tạo")      # of people too, with a capital: "the unpaid orders of An" isn't "an"
+    w.people = re.compile(say(r"\b(?:customer|client|name|employee|staff|agent|owner|seller|salesperson|contact|student|member|khách|tên|nhân viên|người|phụ trách|học sinh|thành viên)"), re.I)
     # "More than 3 orders" and "over 30 days" need a count or a date, unless a column has them.
     w.counted = re.compile(say(rf"(?:(?<!\w)(?:with|have|has|having|made|placed|có|mua|đặt)\s+(?P<count>(?:MORE)\s*\d+\s+(?P<rows>{office_comparisons.ROW_WORDS.pattern}))|"
                                r"(?P<time>(?:MORE)\s*\d+\s+(?P<unit>days?|weeks?|months?|hours?|ngày|tuần|tháng|giờ)))(?!\w)").replace("MORE", "|".join(w.more_or_less.values())), re.I)
@@ -89,6 +90,10 @@ def _words(plainly):
 def _folded(text):
     """Lower case, and one way to write hủy and huỷ, or hóa and hoá."""
     return _TONES.sub(lambda m: _TONE[m[0]], text.casefold())
+
+
+def _listed(condition):
+    return condition["value"] if isinstance(condition["value"], list) else [condition["value"]]
 
 
 class Asked:
@@ -227,11 +232,23 @@ class Asked:
                     if not self.w.filler.sub("", key):
                         common.add(key)
 
+        # Vietnamese people go by the last word of their name: An is Trần Văn An, and Nguyễn Văn An too.
+        people = {}
+        for h in filter(self.w.people.search, self.header):
+            for value in dict.fromkeys(cells[h]):
+                if " " in value and len(value) <= LONGEST:
+                    people.setdefault(_folded(self.w.say(value)).split()[-1], {}).setdefault(h, []).append(value)
+
         def take(m):
             home, here = homes.get(key := " ".join(m[0].split()), ()), self.w.filler.match(lower, m.start())
             if not home:
-                if key not in heads and not re.match(_TO_A_FILE, lower[m.end():]) and re.search(
+                if key in heads or re.match(_TO_A_FILE, lower[m.end():]) or not re.search(
                         r"[^\s.!?:;•*-]\s+$" if text[m.start()].isupper() else self.w.say(r"(?<!\w)của\s+$"), text[:m.start()]):
+                    return m[0]
+                if len(people.get(key, ())) == 1:
+                    (h, values), = people[key].items()
+                    return self.mark(dict(column=h, operator="in", value=values) if len(values) > 1 else dict(column=h, operator="eq", value=values[0]))
+                if re.fullmatch(self.w.names, key):
                     self.vague.append(key)
                 return m[0]
             if here and here.end() >= m.end():      # "to an Excel file" where An is a customer, or "to a new file" where New is a status
@@ -244,25 +261,24 @@ class Asked:
                 return m[0]
             h, value = min(home)
             return self.mark(dict(column=h, operator="eq", value=value))
-        return re.sub(rf"(?<!\w)(?:{one_of([*homes, *heads])}|{self.w.names})(?!\w)", take, lower)
+        return re.sub(rf"(?<!\w)(?:{one_of([*homes, *heads])}|{self.w.names}{'|' * bool(people)}{one_of(people)})(?!\w)", take, lower)
 
     def joined(self, text):
         """What stands between the conditions says how they belong together."""
         parts = re.split(f"([{chr(_MARK)}-{chr(_MARK + 99)}])", text)
         found = [self.groups[ord(c) - _MARK] for c in parts[1::2]]
         for i, group in enumerate(found):
-            if group[0]["operator"] == "eq" and (m := self.w.but_not.search(parts[2 * i])):
+            if group[0]["operator"] in ("eq", "in") and (m := self.w.but_not.search(parts[2 * i])):
                 parts[2 * i] = parts[2 * i][:m.start()]
-                found[i] = [dict(group[0], operator="not_in", value=[group[0]["value"]])]
+                found[i] = [dict(group[0], operator="not_in", value=_listed(group[0]))]
         between = parts[2:-1:2]
         self.rest = " ".join(self.w.filler.sub(" ", " ".join([parts[0], *(self.w.either.sub(" ", t) for t in between), parts[-1] if len(parts) > 1 else ""])).split() + self.vague)
         joins = ["any" if self.w.either.search(t) or self.w.others.search(t) else "all" for t in between]
         groups, ways = found[:1], []
         for group, how in zip(found[1:], joins):
             one, other = groups[-1][0], group[0]
-            if one["column"] == other["column"] and one["operator"] in ("eq", "in", "not_in") and other["operator"] == "eq":       # Huế, Hà Nội and Cần Thơ
-                values = [one["value"]] if one["operator"] == "eq" else one["value"]
-                groups[-1] = [dict(one, operator="not_in" if one["operator"] == "not_in" else "in", value=list(dict.fromkeys([*values, other["value"]])))]
+            if one["column"] == other["column"] and one["operator"] in ("eq", "in", "not_in") and other["operator"] in ("eq", "in"):       # Huế, Hà Nội and Cần Thơ
+                groups[-1] = [dict(one, operator="not_in" if one["operator"] == "not_in" else "in", value=list(dict.fromkeys(_listed(one) + _listed(other))))]
             else:
                 groups.append(group)
                 ways.append(how)
@@ -336,7 +352,7 @@ def only_rows(request, tables):
 
 def values(request, tables):
     """[(header, value)] for the values of the table that the request names."""
-    return [(f["column"], v) for f in Asked(request, tables).filters if f["operator"] in ("eq", "in", "not_in") for v in (f["value"] if isinstance(f["value"], list) else [f["value"]])]
+    return [(f["column"], v) for f in Asked(request, tables).filters if f["operator"] in ("eq", "in", "not_in") for v in _listed(f)]
 
 
 def alternatives(request, tables):

@@ -22,10 +22,20 @@
 - Keep both conditions of a request like “Filter the paid orders over 5000”. The file had the unpaid ones over 5000 as well, like the file for “Export the paid orders sorted by amount”. For a chart or a PDF of some rows, the server asks you to save those rows first.
 - Tell “or” from “and” between conditions, as in “the unpaid orders or the ones over 5 million”.
 - Read “5 triệu”, “500k” and “5 million” in filters of Excel and CSV files. The request came back with “Write the amount with all its digits”.
-- Save the right rows for “the unpaid orders of An” when a customer's name is also an ordinary word. The name was taken for “an”, and the file had everybody's unpaid orders.
+- Save the right rows for “the unpaid orders of An” when a customer's name is also an ordinary word. The name was taken for “an”, and the file had everybody's unpaid orders. “An” also finds Trần Văn An and Nguyễn Văn An, and the message with the file names them.
 - Take amounts between two values, dates, “except”, an order and the largest or newest rows in requests such as “Export the unpaid orders from Huế or Hà Nội between 2 and 5 million since June, sorted by Amount”. Many of them ended without a file.
 - Understand these requests in Vietnamese typed without accents, such as “loc cac don chua thanh toan tren 5 trieu ra excel”.
 - Ask which column is meant by “customers with more than 3 orders” or “đơn trên 30 ngày”. The file could have every row with an amount over 3.
+- Remove pages from a PDF. “Xóa trang 3” saved a new file with page 3 alone, and “Remove page 3” ended in “List only the pages to export”. “Delete the last page” and “all pages except page 3” work, too.
+- Rotate pages where they are: “Xoay trang 1 sang phải” keeps the other pages. The new file had the rotated page alone, or there was none.
+- Add a text at the end of a Word document. For “Thêm vào cuối hợp đồng câu: …” a comment was put on the first paragraph.
+- Delete slides from a PowerPoint file. The answer was “Supply a title, body or destination”.
+- Change one cell that a request names by its row, such as “Đổi trạng thái đơn D003 thành Đã hủy” or “Mark 1003 as paid”. The answer was “Please specify one destination cell and its value”.
+- Add a column with a part of another one, such as “Thêm cột VAT bằng 10% của Số tiền”.
+- Hide the phone numbers or email addresses of a PDF without naming each. The server looked for the words “phone number” in the file.
+- Translate a document with dates. “Ngày 5 tháng 3 năm 2026” ended in “Translation missing or changed numbers”, because “March 5, 2026” has no 3.
+- Find the partner of a row in another table, or an invoice in a list of payments, when its name or number has other capitals or spaces there, as Excel does.
+- Take Công việc, Bắt đầu, Kết thúc and Người phụ trách as the columns of a project timeline.
 - Hide all of a text in a redacted PDF. A number or a word that a hyphen divides at the end of a line stayed readable, and so did names whose accents are characters of their own.
 - Read files that hold Vietnamese as letters with separate accents (“Unicode tổ hợp”), and file names from a Mac. They look like any other, but no column, value, word or name was found: “no column 'Trạng thái'; columns are: Mã, Trạng thái”.
 - Add up a name under one spelling. “Hà Nội” and “hà nội” were two cities, so the wrong one could come out on top. Rows without a name are a group of their own, and no longer stop an Office step.

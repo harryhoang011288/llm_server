@@ -22,22 +22,32 @@ Pages = Annotated[list[int], Field(max_length=50)]
 Terms = Annotated[list[Annotated[str, Field(min_length=1, max_length=150)]], Field(min_length=1, max_length=30)]
 
 
+def chosen_pages(count, pages, save="these"):
+    """(the pages of the new file, those to rotate)."""
+    named = [n + count + 1 if n < 0 else n for n in pages] or list(range(1, count+1))
+    require(len(set(named)) == len(named) and all(1 <= n <= count for n in named), f"Choose distinct pages from 1 to {count}.")
+    if save == "these":
+        return named, named
+    left = [n for n in range(1, count+1) if save == "all" or n not in named]
+    require(left, "This would remove every page.")
+    return left, named if save == "all" else left
+
+
 @tool(writes=True)
 def pdf_split(store, file_id: FileId, pages: Pages, filename: str = "Pages.zip", single_pdf: bool = False,
-              rotate: Annotated[int, Field(ge=0, le=270, multiple_of=90)] = 0):
-    """Export up to 50 distinct 1-based pages in order as a ZIP or one PDF, or all pages for []. Rotate clockwise by quarter turns."""
+              rotate: Annotated[int, Field(ge=0, le=270, multiple_of=90)] = 0, save: Literal["these", "others", "all"] = "these"):
+    """Export up to 50 distinct 1-based pages in order as a ZIP or one PDF, or all pages for []. Page -1 is the last. save="others" removes
+    these pages instead. Rotate them clockwise by quarter turns, among all the others with save="all"."""
     from pypdf import PdfWriter
     reader = pdf(store, file_id)
-    require(pages or len(reader.pages) <= 50, f"The PDF has {len(reader.pages)} pages. Choose up to 50 of them, such as pages 1-50.")
-    pages = pages or list(range(1, len(reader.pages)+1))
-    require(len(set(pages)) == len(pages) and all(1 <= n <= len(reader.pages) for n in pages),
-            f"Choose distinct pages from 1 to {len(reader.pages)}.")
+    chosen, turned = chosen_pages(len(reader.pages), pages, save)
+    require(single_pdf or len(chosen) <= 50, f"The PDF has {len(reader.pages)} pages. Choose up to 50 of them, such as pages 1-50.")
 
     def extract(numbers):
         writer = PdfWriter()
         for n in numbers:
             page = writer.add_page(reader.pages[n-1])
-            if rotate:
+            if rotate and n in turned:
                 page.rotate(rotate)
         out = io.BytesIO()
         writer.write(out)
@@ -45,8 +55,8 @@ def pdf_split(store, file_id: FileId, pages: Pages, filename: str = "Pages.zip",
 
     if single_pdf:
         name = "Pages.pdf" if filename == "Pages.zip" else filename
-        return {**store.save(name, "pdf", extract(pages)), "count": len(pages)}
-    return archive(store, filename, ((f"Page-{n:03}.pdf", extract([n])) for n in pages))
+        return {**store.save(name, "pdf", extract(chosen)), "count": len(chosen)}
+    return archive(store, filename, ((f"Page-{n:03}.pdf", extract([n])) for n in chosen))
 
 
 @tool(writes=True)
