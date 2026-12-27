@@ -9,6 +9,7 @@ from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
 from .plan_evidence import conversion_args
 from .plan_requirements import long_form, requirements, routing_text, set_bullets, web_intent
+from .plan_chain import Chain, chain
 from .plan_comparison import Adjustment, adjustment, comparison
 from .plan_output import exact_output
 from .plan_roles import label_target
@@ -117,7 +118,7 @@ def choose_mode(messages, mode, files=False, review=False):
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):
             return simple
-    if adjustment(request_text(messages)) or comparison(request_text(messages), allow_json=True):
+    if chain(request_text(messages)) or adjustment(request_text(messages)) or comparison(request_text(messages), allow_json=True):
         return "standard"
     if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
         return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
@@ -223,6 +224,7 @@ class LocalPlan:
     copy_code: bool = False
     offset: Adjustment | None = None
     masked: bool = False
+    chain: Chain | None = None
 
 
 @dataclass
@@ -264,6 +266,9 @@ class PlanOptions:
             if not (re.search(r"(?<![\d.])[1-9]\d{0,2}\.\d{3}(?![\d.])", expr)
                     or re.fullmatch(r"\d{1,2}[-/]\d{1,2}[-/]\d{4}", expr)):
                 return LocalPlan("calculator", {"expression": expr})
+        if "convert_units" in tools and (pair := chain(text)) and pair.first in tools and pair.second in tools:
+            if pair.first != pair.second or self.local_json and self.infer_json_object:
+                return LocalPlan(pair.first, pair.args, chain=pair)
         if "convert_units" in tools and (args := conversion_args(text)):
             return LocalPlan("convert_units", args)
         if "convert_units" in tools and "calculator" in tools and (offset := adjustment(text)):
@@ -339,6 +344,20 @@ class PlanOptions:
                              key=lambda a: self.scores[a[1:].partition("]")[0]], reverse=True)
             for i, action in zip(positions, ordered):
                 actions[i] = action
+        # A bound dependency takes precedence over feedback on tool popularity.
+        if direct and direct.chain and not gap:
+            pair = direct.chain
+            if pair.first == pair.second:
+                labels = (("Đổi giá trị thứ nhất", "Đổi giá trị thứ hai") if vi else
+                          ("Convert the first measurement", "Convert the second measurement"))
+            elif pair.first == "calculator":
+                labels = (("Tính tích", "Đổi đơn vị của tích") if vi else
+                          ("Compute the product", "Convert the resulting quantity"))
+            else:
+                labels = (("Đổi đơn vị", "Nhân kết quả đổi đơn vị") if vi else
+                          ("Convert the measurement", "Multiply the converted value"))
+            actions = [f"[{pair.first}] {labels[0]}", f"[{pair.second}] {labels[1]}"]
+            answer = "Trả về kết quả theo yêu cầu" if vi else "Return the requested results"
         if not actions and not gap and self.mode == "deep":
             actions.append("[prepare] " + prepare)
         if gap:

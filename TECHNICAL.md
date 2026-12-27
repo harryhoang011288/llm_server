@@ -3550,3 +3550,18 @@ The normal tool and evidence checks receive the effective measurement.
 The redaction path covers specific inline edits with a stated target and
 replacement. It does not detect arbitrary personal information or guarantee
 that unrecognized instructions will be followed by the writer.
+
+Two explicit measurements can share one plan. Independent conversions return
+their verified results in input order. A dependent multiplier or conversion
+runs only after the first tool's operands, units and exact displayed result
+are checked. The dependency is recorded in the graph and survives checkpoint
+restoration. Unsupported rounding or invalid intermediate evidence cannot
+produce a verified total. The normal dispatch path still applies budgets,
+tool permissions, validation and cancellation to each step.
+
+The table schema omits worksheet and Excel range arguments for CSV and TSV
+inputs. Mixed uploads restrict those arguments to workbooks. A requested
+range on a delimited file needs clarification before reading any rows.
+When bounded metadata identifies the columns, the schema constrains column,
+grouping and selection fields. Invalid input reaches the usual single
+correction opportunity and cannot start an identical job twice.

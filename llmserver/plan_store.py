@@ -104,7 +104,7 @@ class Checkpoint:
         self.bullets = 0
 
     def save(self):
-        self.store.save(self.token, self.owner, dict(scope=self.scope, bullets=self.bullets,
+        self.store.save(self.token, self.owner, dict(scope=self.scope, bullets=self.bullets, dependency=self.graph.dependency,
                         steps=[asdict(s) for s in self.graph.steps], locked=sorted(self.locked),
                         cancelled=sorted(self.cancelled), records=self.records))
 
@@ -140,6 +140,7 @@ class Checkpoint:
         self.bullets = data.get("bullets", 0)
         self.records = data["records"]
         self.locked, self.cancelled = set(data["locked"]), set(data["cancelled"])
+        graph.dependency = tuple(data["dependency"]) if data.get("dependency") else None
         graph.steps = [Step(**row) for row in data["steps"]]
         graph.serial = max(int(s.id) for s in graph.steps)
         if any(s.tool not in LOCAL and s.tool not in offered for s in graph.steps):

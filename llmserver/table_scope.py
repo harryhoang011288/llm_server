@@ -10,6 +10,7 @@ _MULTIPLE = re.compile(r"\b(both|each|all|every|cả hai|từng|tất cả|mỗi
 _DISCOVER = re.compile(r"\b(inspect|list sheets|cấu trúc|other than|ngoại trừ)\b")
 _RANGE = re.compile(r"(?<!\w)\$?([a-z]{1,3})\$?([1-9]\d{0,6})\s*:\s*\$?([a-z]{1,3})\$?([1-9]\d{0,6})(?!\w)")
 _IGNORE = re.compile(r"\b(?:ignore|exclude|bỏ qua|không dùng)\s+[^.;\n]*?\.(?:xlsx|xlsm|csv|tsv)\b")
+DELIMITED = (".csv", ".tsv")
 
 
 def mentioned(names, text):
@@ -129,6 +130,16 @@ def resolve(messages, files, metadata):
     scope.choices["file"] = [f.name for f in targets]
     if len(files) > 1 or chosen:
         scope.required.add("file")
+    worksheet = re.search(r"\b(?:(?:on|in|from) (?:the )?(?:sheet|worksheet)|(?:trên|trong|từ) trang tính) "
+                          r"[\"'\x60]?\w", current)
+    if (scope.ranges or worksheet) and all(f.name.casefold().endswith(DELIMITED) for f in targets):
+        # Removing an explicit worksheet or range would silently change the request.
+        scope.question = (
+            "Bạn có thể tải tệp Excel gốc lên để chọn trang tính hoặc vùng ô, hay chỉ rõ các dòng cần dùng không?"
+            if re.search(r"\b(tính|tổng|đếm|trung bình|vùng|trong)\b", text)
+            else "Could you upload the original Excel file for that sheet or range, or specify which rows to use?"
+        )
+        return scope
 
     if len(targets) > 4 or any(not 0 < getattr(f, "size", 0) <= 512_000 for f in targets):
         return scope

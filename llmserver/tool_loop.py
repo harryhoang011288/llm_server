@@ -501,6 +501,12 @@ class Reply:
             name = self.direct.tool
             self.web = False
             names = (name, "calculator") if self.direct.offset else (name,)
+            if self.direct.offset:
+                self.graph.dependency = names
+            if pair := self.direct.chain:
+                names = pair.first, pair.second
+                if pair.first != pair.second:
+                    self.graph.dependency = names
             self.plugins = {n: self.plugins[n] for n in names if n}
         analyzer = self.plugins.get("analyze_table")
         auto_analysis = (analyzer and analyzer.source == "built-in" and self.free_choice and not self.cancel.is_set())
@@ -944,11 +950,7 @@ class Reply:
 
     def compute_table(self, schemas):
         """Dispatch only fully bound, independent reads using the normal validation and checkpoint path."""
-        calls = [{"id": "call_" + uuid.uuid4().hex, "type": "function",
-                  "function": {"name": "analyze_table", "arguments": json.dumps(args, ensure_ascii=False)}}
-                 for args in self.table.calls]
-        self.check_calls(calls, schemas)
-        yield from self.use_tools(0, calls, schemas)
+        yield from self.bound_calls(0, "analyze_table", schemas, *self.table.calls)
         if self.cancel.is_set():
             return STOP
         if self.graph.missing():
@@ -959,15 +961,49 @@ class Reply:
             self.check.missing.add("analyze_table")
         return (yield from self.local_answer(answer))
 
+    def bound_calls(self, rnd, name, schemas, *inputs):
+        """Dispatch a locally bound input with the same permissions, budgets and events as a generated call."""
+        calls = [{"id": "call_" + uuid.uuid4().hex, "type": "function",
+                  "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
+                 for args in inputs]
+        self.check_calls(calls, schemas)
+        yield from self.use_tools(rnd, calls, schemas)
+
+    def compute_pair(self, schemas):
+        """Use only validated first-step evidence. Never publish an intermediate result as the answer."""
+        pair = self.direct.chain
+        results = self.check.results
+        answer = None
+        if (len(results) == 1 and not self.gap and self.graph.ready(pair.second)
+                and (args := pair.next_args(results[0]))):
+            yield from self.bound_calls(1, pair.second, schemas, args)
+            if self.cancel.is_set():
+                return STOP
+        if len(results) == 2 and not self.gap and not self.graph.missing():
+            answer = pair.answer(*results)
+        if not answer:
+            vi = re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold())
+            issue = "Không thể xác minh cả hai kết quả." if vi else "I could not verify both results."
+            if len(issue.encode()) > (self.opts.get("max_tokens") or 4096):
+                self.stats = {"finish_reason": "length"}
+                return DONE
+            return (yield from self.local_answer(issue, "insufficient"))
+        self.recovery.closed.update((pair.first, pair.second))
+        # The requested output is unitless. The bound answer already checked each quantity and unit.
+        self.check.units.clear()
+        self.adjusted = answer
+        return (yield from self.local_answer(answer))
+
     def compute(self, schemas):
         """Run a literal call through the regular validator, budget, cache and checkpoint machinery."""
         name, args = self.direct.tool, self.direct.args
-        call = {"id": "call_" + uuid.uuid4().hex, "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
-        self.check_calls([call], schemas)
-        yield from self.use_tools(0, [call], schemas)
+        pair = self.direct.chain
+        inputs = (args, pair.other) if pair and pair.other and self.parallel_tool_calls is not False else (args,)
+        yield from self.bound_calls(0, name, schemas, *inputs)
         if self.cancel.is_set():
             return STOP
+        if self.direct.chain:
+            return (yield from self.compute_pair(schemas))
         if self.document and not self.check.failed:
             self.recovery.closed.add(name)
             if answer := self.document.answer(self.check.sources):
@@ -981,10 +1017,7 @@ class Reply:
             if not expression or not self.graph.ready("calculator"):
                 return AGAIN
             self.recovery.closed.add(name)
-            fn = {"name": "calculator", "arguments": json.dumps({"expression": expression})}
-            second = {"id": "call_" + uuid.uuid4().hex, "type": "function", "function": fn}
-            self.check_calls([second], schemas)
-            yield from self.use_tools(1, [second], schemas)
+            yield from self.bound_calls(1, "calculator", schemas, {"expression": expression})
             if self.cancel.is_set():
                 return STOP
             if self.graph.missing() or "calculator" not in self.check.completed_tools:
@@ -1072,7 +1105,8 @@ class Reply:
                                      self.ctx.files, check.sources, check.results)
             if self.table and self.table.answer() != visible_answer(text).strip():
                 issue = "The answer could not be verified against the selected rows."
-            if self.direct and self.direct.offset and not local and visible_answer(text).strip() != self.adjusted:
+            if (self.direct and (self.direct.offset or self.direct.chain)
+                    and not local and visible_answer(text).strip() != self.adjusted):
                 issue = "The final measurement could not be verified against the requested adjustment."
             if issue:
                 report["state"] = "insufficient"
