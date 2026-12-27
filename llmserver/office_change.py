@@ -1,5 +1,5 @@
 """Reads one change of an attached workbook from a request: "Change the status of D003 to Cancelled", "Thêm cột VAT bằng 10% của Số tiền",
-"Delete the Date column". The row, the column and the value are looked up in the table itself. A small model names another cell, or none."""
+"Delete the Date column", "Rename the column Amount to Total". The row, the column and the value are looked up in the table itself. A small model names another cell, or none."""
 import re
 import unicodedata
 
@@ -52,7 +52,7 @@ def step(request, tables):
     request = " ".join(unicodedata.normalize("NFC", request).split())
     if not header or len({_folded(h) for h in header}) != len(header):
         return None
-    return _new_column(request, header, rows) or _fewer_columns(request, header) or _one_cell(request, header, rows)
+    return _new_column(request, header, rows) or _fewer_columns(request, header) or _new_title(request, header, rows) or _one_cell(request, header, rows)
 
 
 def _done(told, change):
@@ -100,6 +100,21 @@ def _fewer_columns(request, header):
     found = [titles.get(_folded(name := " ".join(h.strip("\"'“”‘’").split())), name) for h in re.findall(one, next(filter(None, m.groupdict().values())), re.I)]
     gone = found if out else [h for h in header if h not in found] if {*found} <= {*header} else []
     return _done("", dict(kind="remove_columns", columns=gone)) if gone and len(gone) < len(header) else None
+
+
+def _new_title(request, header, rows):
+    """Another name for a column. The 4B gave it to the sheet."""
+    say = unaccented if request.isascii() else str
+    titles = {_folded(say(h)): h for h in header}
+    title = r"(?:(?:column|header|heading|title|name|cột|tiêu\s+đề|tên)\s+(?:(?:of|for|của)\s+)?(?:the\s+)?)"
+    m = re.fullmatch(say(rf"(?:please\s+|hãy\s+|giúp\s+(?:mình|tôi|em)\s+)?(?:(?P<sure>rename|retitle)|change|(?:đổi|sửa|đặt)(?:\s+lại)?(?:\s+tên)?)\s+(?:the\s+)?(?P<said>{title}*)(?:the\s+)?[\"'“‘]?(?P<h>{one_of(map(say, header))})[\"'”’]?"
+                         rf"(?P<said2>(?:\s+(?:column|header|heading|title|name))*)\s+{_TO}\s+(?P<new>[^,;\n]{{1,60}}?){_TAIL}"), request, re.I)
+    if len(titles) != len(header) or not m or not (m["sure"] or re.search(say("column|head|cột|tiêu"), m["said"] + m["said2"], re.I)):      # "the customer name" may be one of them
+        return None
+    old, new = titles[_folded(" ".join(m["h"].split()))], m["new"].strip(" \"'“”‘’")
+    if not new or _folded(new) in map(_folded, header) or any(c == old for row in rows for c in row) or re.search(r"\s(?:and|và|rồi|then)\s", new):
+        return None
+    return _done(f"Renamed the column {old} to {new}.", dict(kind="replace", old=old, new=new))
 
 
 def _one_cell(request, header, rows):

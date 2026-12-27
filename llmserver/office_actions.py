@@ -117,6 +117,18 @@ def turns_pages(text):
     return bool(_TURNS.search(text)) and not _TAKES.search(text)
 
 
+_MOVES = re.compile(r"\b(?:move|put|bring|place|shift|(?:di )?chuyển|đưa|để|đặt|dời|kéo|dua|chuyen) (?:(?:the|các) )*(?=" + _PAGE + r")(?P<what>.+?) (?:"
+                    r"(?P<first>(?:(?:to|at|in) the )?(?:very )?(?:front|start|beginning|top|first)|(?:(?:lên|ra|về|vào|len) )?(?:trên )?(?:đầu(?: tiên)?|dau)|lên trước)|"
+                    r"(?P<last>(?:(?:to|at|in) the )?(?:very )?(?:end|back|bottom|last)|(?:(?:xuống|ra|về|vào|xuong) )(?:dưới |sau )?(?:cuối(?: cùng)?|cuoi)))"
+                    r"(?: (?:of|in) the (?:pdf|file|document)| (?:file|tệp|tài liệu|pdf)| (?:position|place|page))*(?= (?:and|then|rồi|và|giúp|nhé|please)\b|[ .!]*$)")
+
+
+def moves_pages(text):
+    """(the pages to move, whether they become the "first" or the "last" ones) or ()."""
+    found = None if _ANSWERS.search(text) else _MOVES.search(text)
+    return (found["what"], "first" if found["first"] else "last") if found else ()
+
+
 _ANSWERS = re.compile(r"^(?:did|do|does|is|are|was|were|has|have|who|when|where|which|how|what|why)\b|\b(?:summari[sz]e|explain|read|translate|rewrite|answer|quote|tóm tắt|giải thích|đọc|dịch|viết lại|trả lời|liệt kê)\b")
 _LEFT_OUT = re.compile(r"\b(?:skip(?:ping)?|ignor(?:e|ing)|except(?: for)?|excluding|without|other than|apart from|but(?: not)?|not|leave out|trừ(?: ra)?|bỏ qua|ngoại trừ|không (?:đọc|tính|gồm|lấy|cần))"
                        r" (?:(?:the|các|những) )*(?:(?:first|last|\d+(?:st|nd|rd|th)) )?(?:\d+ )?(?:pages?|slides?|trang)\b")
@@ -292,7 +304,7 @@ def actions(text, extensions, *, literal=False):
         page_request = pages and not steps and not has(r"tables?|bảng|fields?|trường")
         output = has(r"(?:new|separate|own|single|one) (?:pdfs?|files?)|(?:as|into|to) a pdf|"
                      r"(?:một )?(?:file|tệp|bản|pdf) (?:pdf )?(?:mới|riêng)|(?:ra|thành) (?:một )?(?:bản )?pdf")
-        if (has(r"split|tách") and (pages or has(r"pdf"))) or page_request and removes_pages(text) or not steps and turns_pages(text) and (pages or has(r"pdf|file|tệp")) or (
+        if (has(r"split|tách") and (pages or has(r"pdf"))) or page_request and (removes_pages(text) or moves_pages(text)) or not steps and turns_pages(text) and (pages or has(r"pdf|file|tệp")) or (
                 page_request and not reading and (
                     has(r"extract (?:just |only )?(?:the )?pages?|(?:pull|take) (?:out )?(?:just |only )?(?:the )?pages?|"
                         r"trích (?:xuất )?(?:các )?trang|separate (?:the )?(?:pages?|pdfs|files)|as a separate pdf")
@@ -631,7 +643,11 @@ def _split_pdf(step):
         if len(found) != 1:
             raise ValueError("Ask for one rotation at a time.")
         step.bound["rotate"], text = _angle(text)
-    if removed := removes_pages(text):
+    if moved := moves_pages(text):
+        text, step.bound["save"] = moved
+    elif re.search(r"\b(?:move|swap|switch|đổi chỗ|hoán đổi|di chuyển)\b", text) and not step.bound["single_pdf"]:
+        raise ValueError("Say whether the page goes to the front or to the end, or list all pages in their new order.")
+    if removed := not moved and removes_pages(text):
         step.bound["save"] = "others"
         text = re.sub(r"\b(?:and |và )?(?:keep|leave|giữ)(?: lại)? (?:the |all |các |tất cả )*(?:rest|others?|remaining|phần|trang)?(?: pages?)?(?: còn lại| khác)?\b", " ", removed)
     elif turns:
@@ -640,7 +656,7 @@ def _split_pdf(step):
     elif apart:
         some = bool(re.search(r"\d", text) or positions(text, "page") or EXCLUSION.search(text))
     step.bound["pages"] = named_pages(text) if some else []
-    if not re.search(r"\bzip\b", text) and (len(step.bound["pages"]) == 1 or (removed or turns or re.search(r"\b(?:only|just|chỉ)\b", text)) and not apart):
+    if not re.search(r"\bzip\b", text) and (len(step.bound["pages"]) == 1 or (moved or removed or turns or re.search(r"\b(?:only|just|chỉ)\b", text)) and not apart):
         step.bound["single_pdf"] = True
 
 

@@ -134,7 +134,8 @@ delete or keep, “Delete the Date column”. The name or number of the row has 
 only.
 
 Pages and slides can also go: `organize_pdf (split)` takes `save`, which is `these` for the listed
-pages, `others` to remove them, or `all` to keep every page and rotate only the listed ones. Page
+pages, `others` to remove them, `first` or `last` to move them there, or `all` to keep every page
+and rotate only the listed ones. Page
 -1 is the last, and an empty list takes all pages. `delete` of `edit_slides (edit)` lists slides
 to take out with their notes. `edit_word (edit)` adds a text at the end with `target=end`. For
 `extract_pdf_tables`, `page_number` 0 looks for the table in the first 50 pages.

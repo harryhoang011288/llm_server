@@ -156,6 +156,14 @@ def test_which_pages_and_how_many_files(request_, chosen, one):
     assert (bound["pages"], bound["single_pdf"]) == (chosen, one)
 
 
+@pytest.mark.parametrize("request_, chosen, save", [
+    ("Put the last page first", [-1], "first"), ("Move pages 2 and 3 to the end of the PDF", [2, 3], "last"), ("Đưa trang cuối lên đầu", [-1], "first"), ("Chuyển trang 1 xuống cuối giúp mình", [1], "last")])
+def test_pages_that_move(request_, chosen, save):
+    """The new file had the last page alone."""
+    _, bound = plan(request_).spec("pdf_split")
+    assert (bound["pages"], bound["save"], bound["single_pdf"]) == (chosen, save, True)
+
+
 def test_only_a_page_to_read_or_translate_is_no_new_file():
     assert not any("pdf_split" in stage for request in ("I just need page 3 summarized", "Give me only page 2 translated into Vietnamese", "I want page 2 explained", "Chỉ cần tóm tắt trang 2")
                    for stage in getattr(plan(request, text="## Page 1\nx"), "stages", ()))
@@ -203,6 +211,7 @@ def test_the_other_pages_stay(store):
         return [(re.search(r"\d+", p.extract_text())[0], p.rotation) for p in PdfReader(io.BytesIO(store.read(saved["file_id"], {"pdf"}))).pages]
     assert split([3], save="others") == split([-2], save="others") == [("1", 0), ("2", 0), ("4", 0)] and split([-1]) == [("4", 0)]
     assert split([2], save="all", rotate=90) == [("1", 0), ("2", 90), ("3", 0), ("4", 0)] and split([1, 4], save="others", rotate=180) == [("2", 180), ("3", 180)]
+    assert [p for p, _ in split([4, 2], save="first")] == ["4", "2", "1", "3"] and [p for p, _ in split([1], save="last")] == ["2", "3", "4", "1"]
     for wrong in ([1, 2, 3, 4], [5], [4, -1]):
         with pytest.raises(OfficeError, match="every page|distinct pages"):
             split(wrong, save="others")

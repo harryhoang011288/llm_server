@@ -29,7 +29,8 @@ def test_a_cell_named_by_its_row(request_, key, column, value):
 
 @pytest.mark.parametrize("request_", [
     "Change the amount of Lê Hà to 5", "Change the status of 1003 from Paid to Unpaid", "Set the status of all unpaid orders to Paid", "Change Huế to Hà Nội", "Change the color of 1003 to red",
-    "Change the date of 1003 to 2026-07-06", "Update the status of 1003 to Paid and the amount to 5", "Change status of 1001 and 1003 to Paid", "Make a chart of 1003 to Excel", "Change the heading Amount to Total",
+    "Change the date of 1003 to 2026-07-06", "Update the status of 1003 to Paid and the amount to 5", "Change status of 1001 and 1003 to Paid", "Make a chart of 1003 to Excel", "Change the customer name to Mai", "Đổi tên khách hàng thành Lê Hòa",
+    "Rename the sheet to Orders", "Rename Amount to Status",
     "Set cell B3 to Paid", "Đổi trạng thái đơn D009 thành Đã hủy", "Sửa D003 thành D005", "Add a column Status with 10% of Amount", "Add a column Notes with 5% of the text",
     "Add a Profit column", "Add a column that shows 10% of Amount", "Add a blank column after City", "Thêm cột trống", "Hide the Date column", "Don't delete the Date column", "Delete the rows with the Date column empty",
     "Delete the Paid column", "Xóa cột Ngày rồi sắp xếp theo Số tiền", "Which columns can I delete?"])
@@ -61,6 +62,14 @@ def test_columns_that_go(request_, columns):
     """The 4B hid the five others for "Xóa cột Ngày"."""
     assert change(request_) == dict(kind="remove_columns", columns=columns)
     assert change("xoa cot ngay va thanh pho", VI) == dict(kind="remove_columns", columns=["Ngày", "Thành phố"])
+
+
+@pytest.mark.parametrize("request_, old, new", [
+    ("Đổi tên cột Mã thành Mã đơn", "Mã", "Mã đơn"), ("Sửa tiêu đề cột Số tiền thành Doanh thu rồi lưu lại", "Số tiền", "Doanh thu"), ("Rename the column Amount to Total", "Amount", "Total"),
+    ("Change the Amount header to Total and save it", "Amount", "Total"), ("Change the name of the column Amount to Total paid", "Amount", "Total paid")])
+def test_a_column_gets_another_name(request_, old, new):
+    """The 4B gave the new name to the sheet."""
+    assert change(request_) == dict(kind="replace", old=old, new=new)
 
 
 def test_only_a_workbook():

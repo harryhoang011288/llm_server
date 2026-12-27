@@ -27,6 +27,7 @@
 - Understand these requests in Vietnamese typed without accents, such as “loc cac don chua thanh toan tren 5 trieu ra excel”.
 - Ask which column is meant by “customers with more than 3 orders” or “đơn trên 30 ngày”. The file could have every row with an amount over 3.
 - Remove pages from a PDF. “Xóa trang 3” saved a new file with page 3 alone, and “Remove page 3” ended in “List only the pages to export”. “Delete the last page” and “all pages except page 3” work, too.
+- Move pages to the front or the end of a PDF: “Put the last page first” saved the last page alone.
 - Leave out what a request leaves out: “Summarize all slides except slide 2” was answered with slide 2 alone, and “Skip page 1 and summarize the rest” with page 1.
 - Rotate pages where they are: “Xoay trang 1 sang phải” keeps the other pages. The new file had the rotated page alone, or there was none.
 - Add a text at the end of a Word document. For “Thêm vào cuối hợp đồng câu: …” a comment was put on the first paragraph.
@@ -34,6 +35,7 @@
 - Change one cell that a request names by its row, such as “Đổi trạng thái đơn D003 thành Đã hủy” or “Mark 1003 as paid”. The answer was “Please specify one destination cell and its value”.
 - Add a column with a part of another one, such as “Thêm cột VAT bằng 10% của Số tiền”, or an empty one, such as “Thêm cột Ghi chú”.
 - Delete columns of a workbook, or all but the named ones: “Xóa cột Ngày”, “Keep only the Code and Amount columns”. The Office steps could only hide columns, and for “Xóa cột Ngày” a small model hid all the others.
+- Rename a column. “Đổi tên cột Mã thành Mã đơn” renamed the sheet.
 - Read amounts in words: “under a million”, “dưới nửa triệu”. “Export orders with an amount under a million that were paid” saved every paid order.
 - Keep both conditions of “Lọc mấy đơn của chị Giang trong tháng 6”, and read “khách còn nợ”, “chưa trả tiền” and “customers who still owe us” as the unpaid ones. The file could have the orders of other months.
 - Hide the phone numbers or email addresses of a PDF without naming each. The server looked for the words “phone number” in the file.
