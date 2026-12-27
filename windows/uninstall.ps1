@@ -105,7 +105,7 @@ function Test-Kept($item) {
 $left = @()
 if ($Data -ne $Dir -and (Test-Path -LiteralPath $Data)) {
     $always = "config.json", "config.json.*", "accounts.db", "accounts.db-*", "before-restore-*", "models"
-    $common = "logs", "tools", "files", "caddy", "backups"
+    $common = "logs", "tools", "files", "search", "caddy", "backups"
     if (Test-Path (Join-Path $kb "files")) { $always += "knowledge" } else { $common += "knowledge" }   # asked about, or not
     $items = @(Get-ChildItem -LiteralPath $Data -Force)
     $isAlways = { param($n) @($always | Where-Object { $n -like $_ }).Count -gt 0 }

@@ -1812,7 +1812,8 @@ The weights were fitted on 640 questions with a known answer (Natural Questions 
 350,000 English and Vietnamese ones) and checked on 500 others.
 
 **When it is enough.** The best page scores at least 3.4, or 2.6 with a clear distance to the second. A website asked for by its name
-is enough. For something new, one of the best three pages must be at most three days old. Otherwise the backup is asked.
+is enough. For something new, one of the best three pages must be at most three days old. Otherwise the backup is asked,
+and also when the best page was only known by a link and can't be opened now.
 
 | Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
 |---|---|---|---|
