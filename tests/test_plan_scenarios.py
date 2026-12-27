@@ -76,8 +76,9 @@ def test_boolean_contract_and_bad_predictions(cases, catalog):
     for answer in ('{"ready":0}', '{"ready":"false"}', '{"ready":false,"ready":false}', 'true'):
         assert not bench.grade(case, answer, [])
     # A syntactically valid answer that misses the target is not a benchmark pass.
-    row, _ = run(cases["en-order-0"], catalog, "A,B,C")
-    assert not row["passed"]
+    assert not bench.grade(cases["en-order-0"], "A,B,C", [])
+    row, _ = run(cases["en-order-0"], catalog)
+    assert row["passed"] and row["answer"] == "B,A,C"
 
 
 def test_array_contract_rejects_wrong_order_or_prose(cases):

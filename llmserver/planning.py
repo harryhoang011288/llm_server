@@ -9,6 +9,7 @@ from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
 from .plan_evidence import conversion_args
 from .plan_requirements import requirements, routing_text, set_bullets, web_intent
+from .plan_comparison import Adjustment, adjustment, comparison
 from .plan_output import exact_output
 from .plan_roles import label_target
 from .verification import arithmetic, arithmetic_expression, percentage_target
@@ -118,6 +119,8 @@ def choose_mode(messages, mode, files=False, review=False):
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):
             return simple
+    if adjustment(request_text(messages)) or comparison(request_text(messages), allow_json=True):
+        return "standard"
     if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
         return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
     if arithmetic(text) is not None or percentage_target(text) is not None:
@@ -220,6 +223,7 @@ class LocalPlan:
     args: dict | None = None
     answer: str = ""
     copy_code: bool = False
+    offset: Adjustment | None = None
 
 
 @dataclass
@@ -263,6 +267,10 @@ class PlanOptions:
                 return LocalPlan("calculator", {"expression": expr})
         if "convert_units" in tools and (args := conversion_args(text)):
             return LocalPlan("convert_units", args)
+        if "convert_units" in tools and "calculator" in tools and (offset := adjustment(text)):
+            return LocalPlan("convert_units", conversion_args(offset.conversion), offset=offset)
+        if not self.specialists and (value := label_target(text) or comparison(text, self.local_json and self.infer_json_object)):
+            return LocalPlan(answer=value)
         if value := exact_output(text, self.local_json and self.infer_json_object):
             return LocalPlan(answer=value)
         if match := _COPY.fullmatch(text):
@@ -318,6 +326,9 @@ class PlanOptions:
         if direct and direct.tool == "convert_units" and not gap and "convert_units" in tools:
             actions = ["[convert_units] " + ("Đổi đơn vị" if vi else "Convert the measurement")]
             answer = "Trả về kết quả" if vi else "Return the converted value"
+            if direct.offset:
+                actions.append("[calculator] " + ("Tính từ kết quả đổi đơn vị" if vi else "Adjust the converted value"))
+                answer = "Trả về kết quả cuối" if vi else "Report the final measurement"
         # Preserve explicitly distinct lookups while removing redundant steps.
         actions = list(dict.fromkeys(actions))
         if web_intent(text) == "excluded":

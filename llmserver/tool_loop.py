@@ -464,7 +464,8 @@ class Reply:
         if self.direct:
             name = self.direct.tool
             self.web = False
-            self.plugins = {name: self.plugins[name]} if name else {}
+            names = (name, "calculator") if self.direct.offset else (name,)
+            self.plugins = {n: self.plugins[n] for n in names if n}
         analyzer = self.plugins.get("analyze_table")
         auto_analysis = (analyzer and analyzer.source == "built-in" and self.free_choice and not self.cancel.is_set())
         if auto_analysis:
@@ -474,7 +475,7 @@ class Reply:
         self.steady = (self.free_choice and not getattr(ctx, "files", ()) and not self.approved
                        and estimate_tokens(messages[:-1], {}) >= LONG_CHAT)
         self.fitting, self.withheld, self.hint = self.plugins, {}, ""
-        if self.free_choice and len(self.plugins) > 1:
+        if self.free_choice and len(self.plugins) > 1 and not self.direct:
             self.fitting = shortlist(self.plugins, self.routing_messages, ctx)
         if self.steady:
             self.withheld = {t.name: t for t in self.withheld_tools or () if t.name not in self.plugins}
@@ -857,6 +858,24 @@ class Reply:
         yield from self.use_tools(0, [call], schemas)
         if self.cancel.is_set():
             return STOP
+        if self.direct.offset:
+            if name not in self.check.completed_tools or not self.check.results:
+                return AGAIN
+            result = self.check.results[-1]
+            expression = self.direct.offset.expression(result)
+            if not expression or not self.graph.ready("calculator"):
+                return AGAIN
+            self.recovery.closed.add(name)
+            fn = {"name": "calculator", "arguments": json.dumps({"expression": expression})}
+            second = {"id": "call_" + uuid.uuid4().hex, "type": "function", "function": fn}
+            self.check_calls([second], schemas)
+            yield from self.use_tools(1, [second], schemas)
+            if self.cancel.is_set():
+                return STOP
+            if self.graph.missing() or "calculator" not in self.check.completed_tools:
+                return AGAIN
+            self.recovery.closed.add("calculator")
+            return (yield from self.local_answer(self.direct.offset.answer(result, self.check.results[-1])))
         if self.graph.missing() or not self.check.results:
             return AGAIN
         self.recovery.closed.add(name)
