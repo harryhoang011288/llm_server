@@ -167,3 +167,19 @@ def test_offline_note_requires_one_time_for_the_named_event():
     assert not note_time(ask + "My train is at 28:30.")
     assert not note_time(ask + "My train is at 08:30. Correction: 09:00.")
     assert note_time("Không tìm trên web. Theo ghi chú này, bữa trưa lúc nào? Bữa trưa lúc 12:30.") == "12:30"
+
+
+def test_verified_projection_preserves_evidence_only_for_the_exact_output():
+    from llmserver.verification import AnswerCheck
+    from llmserver.plan_evidence import evidence_report
+
+    check = AnswerCheck("Return only JSON.", False)
+    check.looked = True
+    check.sources = {2: "Flight XY12 boards at 08:10 at gate 7."}
+    check.projection = '{"boarding": "08:10", "gate": 7}'
+    assert check.report(check.projection) == []
+    evidence, issues = evidence_report(check, check.projection)
+    assert not issues and evidence["claims"][0]["sources"] == [2]
+    assert check.needs_review('{"boarding": "08:10", "gate": 8}')
+    check.sources.clear()
+    assert check.needs_review(check.projection)

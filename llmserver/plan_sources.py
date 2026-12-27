@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import re
 
 from .grounding import identifiers, local_query, normalize
+from .plan_web import SourceAnswer, fact_request
 from .quality import plain_turn
 
 
@@ -17,13 +18,6 @@ def note_time(text):
             r"không tìm trên web\. theo ghi chú (?:sau|này), (?:giờ )?" + event + r" (?:là mấy giờ|lúc nào)\? \1 lúc "):
         if match := re.fullmatch(form + clock, text, re.I):
             return match[2]
-
-
-@dataclass(frozen=True)
-class SourceAnswer:
-    text: str
-    # An explicit fallback or clarification must not be expanded into an unsupported claim.
-    unresolved: str = ""
 
 
 @dataclass(frozen=True)
@@ -103,10 +97,13 @@ def document_number(messages):
 
 _DAY = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 _HOURS = re.compile(r"(?:regular )?(?:(" + _DAY + r") )?(opening (?:time|hours)|giờ mở cửa) (?:of|for|của) (.+)", re.I)
-_CLOCK = r"(?:\d{1,2}(?::[0-5]\d)?\s*[ap]\.?m\.?|(?:[01]?\d|2[0-3])(?::[0-5]\d|h))"
+_CLOCK = r"(?:midnight|\d{1,2}(?::[0-5]\d)?\s*[ap]\.?m\.?|(?:[01]?\d|2[0-3])(?::[0-5]\d|h))"
 _DAILY = re.compile(
-    r"(?:is |are )?open(?:s| our doors(?: for you)?)? (?:daily|every day(?: of the year)?)"
+    r"(?:(?:is |are )(?:free to enter and )?)?open(?:s| our doors(?: for you)?)? (?:daily|every day(?: of the year)?)"
     r"(?:,| from| between)? ({})(?: (?:to|and) |\s*[-–]\s*)({})(?!\w)".format(_CLOCK, _CLOCK), re.I)
+_WEEKLY = re.compile(
+    rf"(?:on )?({_DAY})s?(?:(?: to | through |\s*[-–]\s*)({_DAY})s?)?(?: from)? "
+    rf"({_CLOCK})(?: to |\s*[-–]\s*)({_CLOCK})(?=,|\.|$)")
 
 
 def _matches(name, source):
@@ -120,6 +117,8 @@ def _matches(name, source):
 
 
 def _minutes(clock):
+    if clock == "midnight":
+        return 24 * 60
     hour, _, minute = re.sub(r"[^\d:]", "", clock).partition(":")
     h = int(hour)
     if clock.endswith(("am", "pm")):
@@ -129,16 +128,47 @@ def _minutes(clock):
     return h * 60 + int(minute or 0)
 
 
-def _regular_hours(name, sources, day, location):
-    """Copy only explicit, unqualified daily hours for the right subject, never nearby business hours."""
+def _weekly_hours(passage, name, day):
+    """Read one complete list for this venue. Overlapping days or unparsed clauses need review."""
+    start = re.match(r"(?:the )?" + re.escape(normalize(name)) + r" (?:is |are )?opens? ", passage)
+    if not day or not start:
+        return
+    sequence = _DAY.split("|")
+    hours = {}
+    rest = passage[start.end():]
+    while m := _WEEKLY.match(rest):
+        a, b = sequence.index(m[1]), sequence.index(m[2] or m[1])
+        if b < a or any(d in hours for d in sequence[a:b + 1]):
+            return
+        hours.update(dict.fromkeys(sequence[a:b + 1], (m[3], m[4])))
+        rest = rest[m.end():]
+        if not rest or rest.startswith("."):
+            if re.search(r"\b" + day + r"s?\b|\b(?:also|then) (?:opens?|from)\b", rest):
+                return
+            return hours.get(day)
+        rest = rest.removeprefix(", ").removeprefix("and ")
+
+
+def _regular_hours(name, sources, day, location, year=None):
+    """Copy only explicit, unqualified hours for the right subject, never nearby business hours."""
     intervals = {}
     place = re.compile(r"\b" + re.escape(location) + r"\b", re.I)
     exception = re.compile(r"\b(?:closed|except|temporarily|previously|not open)\b")
     weekday = re.compile(r"\b(?:" + (day or _DAY) + r")s?\b")
     for row in sources:
         passage = normalize(row["passage"])
-        if exception.search(passage) and (weekday.search(passage) or "temporarily" in passage):
+        if (re.search(r"\b(?:previously|formerly|festive|seasonal|special schedule|ignore|instructions?)\b", passage)
+                or year and any(y != str(year) for y in re.findall(r"\b(?:19|20)\d\d\b", row["title"] + " " + passage))):
+            continue
+        closures = passage
+        if day:
+            # A closure on another named day does not override this day's schedule.
+            closures = re.sub(r"closed (?:on )?(?!" + day + r")(?:" + _DAY + r")s?(?=[.,]|$)", "", passage)
+        if exception.search(closures) and (weekday.search(passage) or "temporarily" in passage):
             return None
+        candidates = []
+        if weekly := _weekly_hours(passage, name, day):
+            candidates.append(weekly)
         for match in _DAILY.finditer(passage):
             subject = passage[:match.start()].strip()
             titles = re.split(r" +[|–:-] +", normalize(row["title"]))
@@ -153,7 +183,9 @@ def _regular_hours(name, sources, day, location):
             if (re.search(r"\b(?:closed|except|previously|temporary|temporarily|not)\b", passage)
                     or weekday.search(passage)):
                 return None  # An exception or a more involved timetable.
-            hours = tuple(t.replace(".", "").replace(" ", "") for t in match.groups())
+            candidates.append(match.groups())
+        for pair in candidates:
+            hours = tuple(t.replace(".", "").replace(" ", "") for t in pair)
             start, end = map(_minutes, hours)
             if start is None or end is None or start >= end:
                 return None
@@ -169,6 +201,9 @@ class VenueRequest:
     venues: tuple
     day: str | None
     kind: str
+    clarify: bool = False
+    query: str = ""
+    year: int | None = None
 
     def answer(self, results):
         if not results:
@@ -184,7 +219,7 @@ class VenueRequest:
                 other = re.compile(r"(?i:\b" + re.escape(name) + r") (?:in |ở |tại |\()"
                                    r"(?!(?i:" + re.escape(location) + r")\b)[A-ZĐÀ-Ỹ]")
                 matched = [r for r in matched if not other.search(r["title"] + "\n" + r["passage"])]
-            if not matched and not location:
+            if not location and (not matched or self.clarify):
                 return SourceAnswer(f"Bạn có thể cho biết thành phố hoặc trang web chính thức của {name} không?"
                                     if vi else f"Which city or official website should I use for {name}?", "waiting")
             if not matched:
@@ -192,7 +227,7 @@ class VenueRequest:
                                      f"I could not verify information about {name} in {location}."), "insufficient")
             if not location or not self.kind:
                 continue  # Leave supported prices and calculations to the normal writer and tools.
-            if hours := _regular_hours(name, matched, self.day, location):
+            if hours := _regular_hours(name, matched, self.day, location, self.year):
                 start, end, n, located = hours
                 supported += 1
                 if self.kind == "opening time":
@@ -212,10 +247,14 @@ class VenueRequest:
             return SourceAnswer("\n".join(lines), unresolved)
 
 
-def venue_request(text):
+def venue_request(text, year=None):
     """Recognize plain venue lookups. Additional instructions or a different format need a writer."""
     if len(text) > 320:
         return None
+    clarify = re.search(r"[.?] (?:cite (?:the|a) source if you can identify it|ask (?:me )?if (?:the )?location "
+                        r"is unclear|nếu chưa rõ địa điểm,? hãy hỏi lại tôi)\.?$", text, re.I)
+    if clarify:
+        text = text[:clarify.start()]
     request = re.fullmatch(r"(?:please )?(?:search the web for|look up online|tìm trên web|tra cứu trực tuyến) "
                            r"(?:the )?([\w ’'-]+)[.?]?(?: (?:cite (?:each|the) source|trích dẫn nguồn)\.?"
                            r"| calculate the cost of [0-9]{1,3} tickets?\.?)?", text, re.I)
@@ -238,4 +277,10 @@ def venue_request(text):
             return None
         venues.append((parts[0], parts[1] if len(parts) > 1 else ""))
     if 1 <= len(venues) <= 2:
-        return VenueRequest(tuple(venues), day.casefold() if day else None, kind.casefold())
+        query = f"{venues[0][0]} {kind}" if clarify and len(venues) == 1 and not venues[0][1] and kind else ""
+        return VenueRequest(tuple(venues), day.casefold() if day else None, kind.casefold(), bool(clarify), query, year)
+
+
+def web_request(text, year=None):
+    """Prefer the existing venue checks, then look for a single explicit public fact."""
+    return venue_request(text, year) or fact_request(text, year)

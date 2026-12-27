@@ -394,3 +394,73 @@ def test_durable_continuation_saves_one_complete_answer(make_server):
     assert saved[-1]["finish"] == "stop"
     assert saved[-1]["answer"] == "You said: one two three four five six seven eight... and that is the rest of the echo."
     assert "".join(e["text"] for e in events if e["type"] == "text.delta") == saved[-1]["answer"]
+
+
+def bounded(model, text, **overrides):
+    policy = PlanOptions("standard", auto=True, local_simple=True, **overrides)
+    return list(stream_with_tools(model, messages(text), threading.Event(), task_plan=policy, max_tokens=256))
+
+
+@pytest.mark.parametrize("question,value,cap", [
+    ("Approval needed. Reply only PASS or FAIL.", "FAIL", 32),
+    ("Yêu cầu mới. Chỉ trả lời NHẬN hoặc TỪ CHỐI.", "NHẬN", 32),
+    ("How many are present? Return only the count.", "8", 48),
+    ("Lớp vừa trả hai vé. Chỉ ghi số vé lớp còn giữ.", "3", 48),
+])
+def test_small_answer_retries_once_without_extending_a_partial_prefix(question, value, cap):
+    model = Segments(("length", "Repeated garbage " * 40), ("stop", value))
+    events = bounded(model, question)
+    assert text(events) == value and NEXT not in events
+    assert [kw["max_tokens"] for _, kw in model.calls] == [cap, cap]
+    assert all("tools" not in kw for _, kw in model.calls)
+    assert question in model.calls[-1][0][-1]["content"]
+    assert "Repeated garbage" not in str(model.calls[-1][0])
+    assert next(f["assessment"] for f in events if isinstance(f, dict) and "assessment" in f)["corrected"]
+    assert events[-1]["usage"]["completion_tokens"] == cap + 4
+
+
+@pytest.mark.parametrize("reason", ["length", "stop"])
+def test_a_second_bad_attempt_cannot_extend_or_mask_the_first_failure(reason):
+    model = Segments((reason, "The decision is not clear"), ("stop", "I cannot decide"))
+    events = bounded(model, "Is this valid? Reply only YES or NO.")
+    assert text(events) == "The decision is not clear" and len(model.calls) == 2
+    assert events[-1]["finish_reason"] == reason
+    assert not any(f.get("assessment", {}).get("state") == "done" for f in events if isinstance(f, dict))
+
+
+def test_label_budget_does_not_override_caller_continuations():
+    model = Segments(("length", "YE"), ("stop", "S"))
+    events = bounded(model, "Is this valid? Reply only YES or NO.", continuations=2)
+    assert text(events) == "YES" and NEXT in events
+    assert [kw["max_tokens"] for _, kw in model.calls] == [256, 256]
+
+
+def test_duplicate_top_level_json_stops_without_reporting_completion():
+    model = Segments(PLAN, ("length", '{"status":"pending"}\n{"status":"pending"}'))
+    events = list(generate(model, "Give only JSON with key status."))
+    assert NEXT not in events and events[-1]["finish_reason"] == "length"
+
+
+@pytest.mark.parametrize("question,body", [
+    ("Give only JSON, an array.", '[{"x":1},{"x":1},'),
+    ("Write JSON only, one object per line.", '{"x":1}{"x":1}'),
+    ("Write a 900 word article. Give only JSON.", '{"x":1}{"x":1}'),
+    ("Give an example of repeated values.", '[1,2][1,2]'),
+])
+def test_boundaries_inside_arrays_or_long_tasks_do_not_end_continuation(question, body):
+    from llmserver.plan_continuation import _restarted_json
+    assert not _restarted_json(question, body)
+
+
+def test_word_target_already_exceeded_and_only_list_indices_advance():
+    from llmserver.plan_continuation import _numbered_loop
+    block = "Monitor the pressure before leaving the station. " * 6
+    numbered = "".join(f"{i}. {block}\n" for i in range(8)) + "8. Monitor"
+    assert _numbered_loop("Write a 200-word report.", numbered)
+    assert not _numbered_loop("Write a 900-word report.", numbered)
+    assert not _numbered_loop("Repeat the text to make a 200-word report.", numbered)
+    assert not _numbered_loop("Write a 200-word report.", numbered + " the signals")
+    assert not _numbered_loop("Write a 200-word report.", numbered.replace("6. Monitor", "6. Track"))
+    model = Segments(PLAN, ("length", numbered))
+    frames = list(generate(model, "Write a 200-word report."))
+    assert frames[-1]["finish_reason"] == "length" and NEXT not in frames and text(frames) == numbered

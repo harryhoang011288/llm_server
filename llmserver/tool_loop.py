@@ -18,8 +18,16 @@ from .backends import Backend, text_only
 from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
+from .plan_calendar import clock_date
+from .plan_clarify import clarify
+from .plan_choices import compact_value, label_options, retry_prompt, short_limit
+from .plan_redaction import redact
+from .plan_restrictions import copy_target, exclude_tools
+from .plan_units import request as unit_request
+from .plan_updates import updated_value
 from .plan_requirements import requirements, set_bullets
-from .plan_sources import document_number, note_time, venue_request
+from .plan_documents import document_request
+from .plan_sources import note_time, web_request
 from .plan_checks import completion_issue, limitation
 from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer
@@ -305,6 +313,12 @@ class Reply:
         self.said, self.handed_back = [], False
 
     def run(self):
+        # Remove a forbidden offer at the source, including withheld tools from long histories.
+        if (isinstance(self.task_plan, PlanOptions) and self.task_plan.auto
+                and self.tool_choice in (None, "auto") and self.messages[-1]["role"] == "user"
+                and exclude_tools(request_text(self.messages))):
+            self.office, self.web, self.kb_collections = None, False, None
+            self.server_tools, self.client_tools, self.withheld_tools = [], [], []
         if self.office:
             spent = yield from self.office.stream(self.backend, self.messages, self.cancel, self.task_plan, self.opts, _add_usage)
             if spent is None:
@@ -431,9 +445,16 @@ class Reply:
         self.names = {t["function"]["name"] for t in client}
         self.plugins = {t.name: t for t in (self.server_tools or []) if t.name not in self.names}
         self.free_choice = not client and self.tool_choice in (None, "auto")
+        self.units = None
+        if self.local_input() and "convert_units" in self.plugins:
+            self.units = unit_request(self.messages)
+            if self.units and self.units.args:
+                self.question_text = self.units.measurement
 
     def unclear(self):
         """A question to ask first: a unit that can mean two things, or something the plan needs and lacks."""
+        if self.units and self.units.clarify and not self.cancel.is_set():
+            return self.units.clarify
         messages, plugins = self.messages, self.plugins
         if (self.free_choice and messages and messages[-1]["role"] == "user"
                 and "convert_units" in plugins and plugins["convert_units"].source == "built-in"
@@ -445,15 +466,43 @@ class Reply:
             return missing_input(self.question_text, self.ctx, messages)
         return None
 
+    def local_input(self):
+        """Protect app-defined tools, non-default plans and requests with external context."""
+        return (self.policy and self.policy.automatic() and self.free_choice and not self.thinking
+                and not self.opts.get("response_format") and not self.opts.get("stop")
+                and not self.office and not self.kb_collections and not self.ctx.files
+                and not getattr(self.ctx, "database_only", False)
+                and all(t.source == "built-in" and name in TOOLS and t.requires != "database"
+                        for name, t in self.plugins.items()))
+
     def standalone(self):
-        """Only a fresh, complete user turn with optional bundled tools can bypass model selection."""
-        if (not self.policy or not self.policy.automatic() or not self.free_choice or self.thinking
-                or self.opts.get("response_format") or self.opts.get("stop") or self.office or self.kb_collections
-                or self.ctx.files or getattr(self.ctx, "database_only", False) or not plain_turn(self.messages)
-                or self.messages[-1]["content"].strip() != self.question_text
-                or any(t.source != "built-in" or name not in TOOLS or t.requires == "database"
-                       for name, t in self.plugins.items())):
+        """Only self-contained tasks and explicitly resolved clarifications can bypass model selection."""
+        if not self.local_input():
             return None
+        if self.units:
+            if self.units.answer:
+                return LocalPlan(answer=self.units.answer)
+            if self.units.args:
+                return LocalPlan("convert_units", self.units.args)
+        start = 1 if self.messages and self.messages[0]["role"] == "system" else 0
+        prior = self.messages[start:-1]
+        if (not plain_turn(self.messages[:start] + self.messages[-1:])
+                or self.messages[-1]["content"].strip() != self.question_text):
+            return None
+        if not self.policy.specialists:
+            allow_json = self.policy.local_json and self.policy.infer_json_object
+            if value := updated_value(self.question_text, prior, allow_json):
+                return LocalPlan(answer=value)
+        if prior:
+            return None
+        if value := copy_target(self.question_text):
+            return LocalPlan(answer=value, copy_code=True)
+        if masked := redact(self.question_text):
+            return LocalPlan(answer=masked, masked=True)
+        if (not self.plugins and not self.web and not self.withheld_tools and not self.policy.specialists
+                and (response := clarify(self.question_text))
+                and len(response.encode()) <= (self.opts.get("max_tokens") or 4096)):
+            return LocalPlan(answer=response, waiting=response.endswith("?"))
         if reason := limitation(self.question_text, self.plugins, self.web):
             return LocalPlan(answer=reason)
         if time := note_time(self.question_text):
@@ -467,9 +516,17 @@ class Reply:
         self.direct = self.standalone()
         self.adjusted = ""
         if self.direct:
+            if self.direct.waiting and not self.cancel.is_set():
+                return self.direct.answer
             name = self.direct.tool
             self.web = False
             names = (name, "calculator") if self.direct.offset else (name,)
+            if self.direct.offset:
+                self.graph.dependency = names
+            if pair := self.direct.chain:
+                names = pair.first, pair.second
+                if pair.first != pair.second:
+                    self.graph.dependency = names
             self.plugins = {n: self.plugins[n] for n in names if n}
         analyzer = self.plugins.get("analyze_table")
         auto_analysis = (analyzer and analyzer.source == "built-in" and self.free_choice and not self.cancel.is_set())
@@ -518,7 +575,7 @@ class Reply:
 
     def choose_source_request(self):
         """Only a plain, automatic plan may answer directly from retrieved sources."""
-        self.document = self.venue = None
+        self.document = self.web_request = None
         self.web_results = []
         if (not self.lookups or self.direct or not self.policy or not self.policy.automatic()
                 or self.policy.specialists or not self.free_choice or self.thinking or self.office
@@ -528,14 +585,18 @@ class Reply:
                        for t in self.server_tools or ())):
             return
         if "search_documents" in self.lookups and shared.KB:
-            self.document = document_number(self.messages)
+            self.document = document_request(self.messages, self.policy.local_json and self.policy.infer_json_object)
         if self.document:
             self.direct = LocalPlan("search_documents", {"query": self.document.query})
             self.lookups = {"search_documents": self.lookups["search_documents"]}
             self.plugins, self.withheld = {}, {}
         elif ("web_search" in self.lookups and plain_turn(self.messages)
               and self.messages[-1]["content"].strip() == self.question_text):
-            self.venue = venue_request(self.question_text)
+            self.web_request = web_request(self.question_text, year=self.ctx.now().year)
+            if self.web_request and self.web_request.query and not self.kb_collections:
+                self.direct = LocalPlan("web_search", {"queries": [self.web_request.query]})
+                self.lookups = {"web_search": self.lookups["web_search"]}
+                self.plugins, self.withheld = {}, {}
 
     def open_library(self):
         """Whole documents and exact figures from the knowledge base, beside the search."""
@@ -583,6 +644,16 @@ class Reply:
                               if policy and policy.verify and not self.preview else None)
         if check and policy.automatic_output(self.own or self.client_tools) and not self.opts.get("response_format"):
             check.normalize_bullets = plain_turn(self.messages) and not self.thinking
+            if check.normalize_bullets and not self.direct and not self.policy.specialists and self.local_input():
+                check.choices = label_options(self.question_text)
+        self.short = None
+        self.retried = False
+        if (check and policy.continuations is None and not self.direct and not policy.specialists
+                and self.local_input() and plain_turn(self.messages) and not self.own and not self.client_tools
+                and self.messages[-1]["content"].strip() == self.question_text):
+            self.short = short_limit(self.question_text, check.choices)
+            if self.short and (self.opts.get("max_tokens") or 4096) < self.short:
+                self.short = None
         self.roles = None
         if (policy and policy.specialists and not self.preview and not self.client_tools
                 and self.tool_choice in (None, "auto", "none")):
@@ -698,12 +769,17 @@ class Reply:
         if not rnd and self.direct:
             if self.direct.tool:
                 return (yield from self.compute(schemas))
+            if self.direct.masked and (len(self.direct.answer.encode()) > (self.opts.get("max_tokens") or 4096)
+                                       or self.check.needs_review(self.direct.answer)):
+                # Never ask the writer to regenerate a masked value from private input.
+                self.stats = {"finish_reason": "length"}
+                return DONE
             if self.direct.answer:
                 return (yield from self.local_answer(self.direct.answer))
-        if self.venue and self.web_results and not self.gap and not self.check.failed:
+        if self.web_request and self.web_results and not self.gap and not self.check.failed:
             pending = self.graph.missing()
             if not any(s.tool == "web_search" for s in pending):
-                answer = self.venue.answer(self.web_results)
+                answer = self.web_request.answer(self.web_results)
                 if answer and (answer.unresolved or not pending):
                     result = yield from self.local_answer(answer.text, answer.unresolved)
                     if result != AGAIN:
@@ -722,7 +798,7 @@ class Reply:
         # Hold only drafts that may need replacement. Ordinary Standard replies keep streaming.
         # {"draft": ...} shows a held draft as it's written. The checked answer follows as normal text.
         check = self.check
-        hold = bool(check and (self.deep or self.graph.missing() or check.looked or check.expected is not None
+        hold = bool(check and (self.short or self.deep or self.graph.missing() or check.looked or check.expected is not None
                                or check.format_requested()))
         if self.resuming:
             self.steps = [f"[{s.tool}] {s.label}" for s in self.graph.steps if s.state == "pending"]
@@ -845,7 +921,8 @@ class Reply:
     def generate(self, prompt, kw, hold, answering, forced):
         """Streams the model's text. Returns its tool calls and, with a plan, the text."""
         calls, draft, thinking, drafting = None, [], False, False
-        pieces = self.backend.stream(prompt, self.cancel, **kw, **self.opts)
+        options = self.opts if not self.short else {**self.opts, "max_tokens": self.short}
+        pieces = self.backend.stream(prompt, self.cancel, **kw, **options)
         for piece in _without_tool_text(pieces, self.cancel) if answering else pieces:
             if isinstance(piece, dict):
                 if piece.get("tool_calls"):
@@ -872,7 +949,20 @@ class Reply:
     def finish(self, rnd, prompt, draft, hold, schemas):
         """The model wrote its answer: continues one that was cut, and checks one that needs it."""
         policy = self.policy
-        if (policy and self.stats.get("finish_reason") == "length" and not self.client_tools
+        if self.short and self.stats.get("finish_reason") in ("stop", "length"):
+            choices = self.check.choices
+            if self.stats["finish_reason"] == "length" or not compact_value(choices, visible_answer("".join(draft))):
+                # One constrained replacement, never an extension or a second planner.
+                self.retried = True
+                if getattr(self.backend, "remaining", None) != 0:
+                    yield {"stage": "correcting"}
+                    candidate = _generate(self.backend, self.cancel, retry_prompt(prompt, choices), self.short, self.charge)
+                    if value := compact_value(choices, candidate):
+                        draft = [value]
+                        self.stats = {"finish_reason": "stop"}
+                    if self.cancel.is_set():
+                        return STOP
+        elif (policy and self.stats.get("finish_reason") == "length" and not self.client_tools
                 and not self.opts.get("response_format") and policy.continuations != 0):
             self.stats = yield from extend_answer(self.backend, self.cancel, prompt, self.opts, draft, self.stats, hold,
                                                   self.charge, self.continuations, self.question_text)
@@ -908,11 +998,7 @@ class Reply:
 
     def compute_table(self, schemas):
         """Dispatch only fully bound, independent reads using the normal validation and checkpoint path."""
-        calls = [{"id": "call_" + uuid.uuid4().hex, "type": "function",
-                  "function": {"name": "analyze_table", "arguments": json.dumps(args, ensure_ascii=False)}}
-                 for args in self.table.calls]
-        self.check_calls(calls, schemas)
-        yield from self.use_tools(0, calls, schemas)
+        yield from self.bound_calls(0, "analyze_table", schemas, *self.table.calls)
         if self.cancel.is_set():
             return STOP
         if self.graph.missing():
@@ -923,18 +1009,60 @@ class Reply:
             self.check.missing.add("analyze_table")
         return (yield from self.local_answer(answer))
 
+    def bound_calls(self, rnd, name, schemas, *inputs):
+        """Dispatch a locally bound input with the same permissions, budgets and events as a generated call."""
+        calls = [{"id": "call_" + uuid.uuid4().hex, "type": "function",
+                  "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
+                 for args in inputs]
+        self.check_calls(calls, schemas)
+        yield from self.use_tools(rnd, calls, schemas)
+
+    def compute_pair(self, schemas):
+        """Use only validated first-step evidence. Never publish an intermediate result as the answer."""
+        pair = self.direct.chain
+        results = self.check.results
+        answer = None
+        if (len(results) == 1 and not self.gap and self.graph.ready(pair.second)
+                and (args := pair.next_args(results[0]))):
+            yield from self.bound_calls(1, pair.second, schemas, args)
+            if self.cancel.is_set():
+                return STOP
+        if len(results) == 2 and not self.gap and not self.graph.missing():
+            answer = pair.answer(*results)
+        if not answer:
+            vi = re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold())
+            issue = "Không thể xác minh cả hai kết quả." if vi else "I could not verify both results."
+            if len(issue.encode()) > (self.opts.get("max_tokens") or 4096):
+                self.stats = {"finish_reason": "length"}
+                return DONE
+            return (yield from self.local_answer(issue, "insufficient"))
+        self.recovery.closed.update((pair.first, pair.second))
+        # The requested output is unitless. The bound answer already checked each quantity and unit.
+        self.check.units.clear()
+        self.adjusted = answer
+        return (yield from self.local_answer(answer))
+
     def compute(self, schemas):
         """Run a literal call through the regular validator, budget, cache and checkpoint machinery."""
         name, args = self.direct.tool, self.direct.args
-        call = {"id": "call_" + uuid.uuid4().hex, "type": "function",
-                "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
-        self.check_calls([call], schemas)
-        yield from self.use_tools(0, [call], schemas)
+        pair = self.direct.chain
+        inputs = (args, pair.other) if pair and pair.other and self.parallel_tool_calls is not False else (args,)
+        yield from self.bound_calls(0, name, schemas, *inputs)
         if self.cancel.is_set():
             return STOP
+        if self.direct.chain:
+            return (yield from self.compute_pair(schemas))
+        if name == "web_search":
+            # Use the same source validation as a model-initiated search on the next round.
+            self.recovery.closed.add(name)
+            return AGAIN
         if self.document and not self.check.failed:
             self.recovery.closed.add(name)
             if answer := self.document.answer(self.check.sources):
+                if (not answer.unresolved and self.check.sources
+                        and not self.document.inline_citations):
+                    # Only the exact local projection has a number-only or JSON-only contract.
+                    self.check.projection = answer.text
                 return (yield from self.local_answer(answer.text, answer.unresolved))
             return AGAIN
         if self.direct.offset:
@@ -945,10 +1073,7 @@ class Reply:
             if not expression or not self.graph.ready("calculator"):
                 return AGAIN
             self.recovery.closed.add(name)
-            fn = {"name": "calculator", "arguments": json.dumps({"expression": expression})}
-            second = {"id": "call_" + uuid.uuid4().hex, "type": "function", "function": fn}
-            self.check_calls([second], schemas)
-            yield from self.use_tools(1, [second], schemas)
+            yield from self.bound_calls(1, "calculator", schemas, {"expression": expression})
             if self.cancel.is_set():
                 return STOP
             if self.graph.missing() or "calculator" not in self.check.completed_tools:
@@ -968,8 +1093,14 @@ class Reply:
             return AGAIN
         self.recovery.closed.add(name)
         result = self.check.results[-1]
-        if name == "calculator":
-            answer = self.check.expected if result == f"{args['expression']} = {self.check.expected}" else None
+        if name == "get_datetime":
+            if name not in self.check.completed_tools:
+                return AGAIN
+            answer = clock_date(args["timezone"], result)
+            self.adjusted = answer or ""
+        elif name == "calculator":
+            expected = self.direct.answer or self.check.expected
+            answer = expected if result == f"{args['expression']} = {expected}" else None
         else:
             answer = converted_answer(self.question_text, result)
         return (yield from self.local_answer(answer))
@@ -1003,7 +1134,7 @@ class Reply:
     def review(self, text, prompt, hold, missing, local=False, unresolved=""):
         """Checks the draft against the results, and yields the answer and what the check found."""
         check, deep = self.check, self.deep and not local
-        escalate = bool(not unresolved and self.policy.auto and hold and not deep and
+        escalate = bool(not self.retried and not unresolved and self.policy.auto and hold and not deep and
                         (missing or check.conflicts() or check.needs_review(text)))
         if escalate:
             yield {"stage": "escalating", "planning_mode": "deep"}
@@ -1013,11 +1144,17 @@ class Reply:
                 return STOP
         text, report = yield from check_answer(
             check, self.backend, self.cancel, text, deep or escalate, prompt, self.opts.get("max_tokens") or 4096,
-            self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved)
+            self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved and not self.retried)
+        if self.retried:
+            report["attempted"] = True
+            report["corrected"] = bool(compact_value(check.choices, visible_answer(text)))
+            if not report["corrected"] and report["state"] == "done":
+                report["state"] = "insufficient"
+                report["notes"].append("The response did not match the requested label or numeric format.")
         if unresolved:
             report["state"] = unresolved
             if unresolved == "waiting":
-                report["notes"] = ["The search did not identify the requested venue."]
+                report["notes"] = ["The search did not establish the requested information."]
         if not visible_answer(text) or text == NO_ANSWER_TEXT:
             report["state"] = "insufficient"
             report["notes"].append("No usable answer was returned.")
@@ -1034,9 +1171,15 @@ class Reply:
         if report["state"] == "done" and self.policy.auto:
             issue = completion_issue(self.question_text, visible_answer(text), check.completed_tools,
                                      self.ctx.files, check.sources, check.results)
+            if self.direct and self.direct.answer and not local and visible_answer(text).strip() != self.direct.answer:
+                issue = "The final response differs from the verified result."
+            if (self.direct and self.direct.tool == "get_datetime"
+                    and (not self.adjusted or visible_answer(text).strip() != self.adjusted)):
+                issue = "The date could not be verified against the requested clock."
             if self.table and self.table.answer() != visible_answer(text).strip():
                 issue = "The answer could not be verified against the selected rows."
-            if self.direct and self.direct.offset and not local and visible_answer(text).strip() != self.adjusted:
+            if (self.direct and (self.direct.offset or self.direct.chain)
+                    and not local and visible_answer(text).strip() != self.adjusted):
                 issue = "The final measurement could not be verified against the requested adjustment."
             if issue:
                 report["state"] = "insufficient"
@@ -1135,14 +1278,15 @@ class Reply:
                 event["outcome"] = "done" if succeeded else "insufficient"
                 if event.get("coverage", {}).get("next_part"):
                     event["outcome"] = "partial"
-                if about(name).summary and succeeded:
+                if succeeded and (about(name).summary or
+                                  name == "get_datetime" and self.direct and self.direct.tool == name):
                     event["summary"] = str(content)[:350]
         except Exception as e:
             content = lookup.failed(e) if lookup else self.recovery.failure(name, self.plugins[name], e, rnd, args, self.messages, self.ctx)
             event = {**ev, "status": "error", "error": str(e)[:300]}
         if step:
             self.settle(step, event, args, content, alone=together == 1)
-        if self.venue and kind == "web" and succeeded:
+        if self.web_request and kind == "web" and succeeded:
             self.web_results.extend(results)
         if self.check:   # against all that the model has read of a document, not only its start
             evidence = event

@@ -64,9 +64,9 @@ def test_csv_and_fallbacks(catalog):
     assert fields("Group by Team")["by"]["enum"] == ["Amount", "Team"]
     assert fields("Filter orders.csv and show rows")["operation"]["enum"] == ["rows"]
     assert fields("Inspect orders.csv, then sum Amount")["operation"]["enum"] == ["total"]
-    assert "range" in fields("Sum Amount then count by Team")
+    assert "range" not in fields("Sum Amount then count by Team")
     assert "function" not in fields("Top 5 Amount")
-    assert "range" in fields("Sum Amount in range A1:B3")
+    assert "range" not in fields("Sum Amount in range A1:B3")
     assert "column" in fields("Tính tổng Amount")
     ctx.files.append(upload("other.csv", b"X,Y\n1,2\n"))
     assert "enum" not in fields("Sum Amount")["column"]

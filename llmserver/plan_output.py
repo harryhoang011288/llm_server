@@ -1,6 +1,7 @@
 """Render only values determined by an entire short instruction, never fragments of an open-ended task."""
 import json
 import re
+import unicodedata
 
 from .plan_checks import corrected_id
 from .plan_roles import named_values
@@ -61,11 +62,37 @@ def literal_json(text):
         return json.dumps(re.split(r",? and |, ", m[1], flags=re.I), ensure_ascii=False)
 
 
+def _transform(text):
+    """One exact orthographic edit of quoted data. Never run instructions inside the value."""
+    if m := re.fullmatch(
+            r'(?:create|make|give) initials (?:for|from) “([^\W\d_]+(?: [^\W\d_]+){1,12})” '
+            r'(?:from|using) the first letter of each word\. (?:only uppercase letters|uppercase only),? '
+            r'(?:without|no) (?:dots|periods) or spaces[.!]?', text, re.I):
+        letters = [word[0].upper() for word in m[1].split()]
+        if all(len(letter) == 1 and letter.isupper() for letter in letters):
+            return "".join(letters)
+    if m := re.fullmatch(
+            r'(?:bỏ|loại bỏ) dấu tiếng việt (?:trong|cho) “([^“”]{1,260})”, đổi đ thành d và '
+            r'giữ (?:nguyên )?cách viết hoa(?: ban đầu)?\. chỉ (?:ghi|trả về) kết quả[.!]?', text, re.I):
+        raw = unicodedata.normalize("NFD", m[1].translate(str.maketrans("đĐ", "dD")))
+        value = "".join(c for c in raw if not unicodedata.combining(c))
+        if value.isascii() and value.isprintable() and value.strip():
+            return value
+    if m := re.fullmatch(
+            r'replace (both|all) (?:vertical bars|pipes) in “([^“”]{1,240})” with line breaks\. '
+            r'(?:give|return) only the (?:([1-9][0-9]?|three) )?lines(?:, preserving spelling)?[.!]?', text, re.I):
+        parts = m[2].split("|")
+        count = 3 if (m[3] or "").casefold() == "three" else int(m[3] or len(parts))
+        if (1 < len(parts) == count and (m[1].lower() != "both" or count == 3)
+                and all(v.strip() == v and v and v.isprintable() for v in parts)):
+            return "\n".join(parts)
+
+
 def exact_output(text, allow_json):
     """Abstain if the input has an additional operation, qualifier or conflicting value."""
     if len(text) > 512 or "\n" in text:
         return None
-    if code := corrected_id(text):
+    if code := corrected_id(text) or _transform(text):
         return code
     if m := re.fullmatch(
             r"(?:record|order|item) [\w-]{1,64} has no (?:recorded )?(?:[a-z]{1,32} ){0,2}([a-z]{1,32})\. "

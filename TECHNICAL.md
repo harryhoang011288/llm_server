@@ -1349,6 +1349,12 @@ five-word sequences before asking the writer to continue. It preserves the
 partial text, usage and length finish reason. The existing segment-cycle,
 context, cancellation and budget checks still apply to long answers.
 
+The [1,000-case challenge](ANSWER_PLANS.md#1000-additional-answer-plan-on-scenarios)
+in `tools/plan_challenge` uses the same first-turn On policy and dispatch counter
+as `tools/benchmark_plan_on.py`. It defers grading until after the timed request.
+The challenge compares input fingerprints and matches tool evidence, operand
+order for dependent calculations, typed output and numbered passages.
+
 To review a plan, first send the same request with `stream: false` and `plan_preview: true`.
 This bounded generation runs no tools and counts against the extra request and token limits.
 It returns `plan`, `plan_tools`, `available`, `mode` and usage. Send a new streaming request
@@ -3525,3 +3531,82 @@ The user has seen these. Offer one when it fits, and build nothing without a yes
   restoring a backup from the page (`llm_server.py restore` does it now), a count of tool calls in Usage.
 - **For apps:** webhooks; `reasoning_content` as a field of its own (`<think>` is part of `content` today).
 - **For the PC:** giving the graphics card free while a game runs, keeping the PC awake.
+
+### Answer Plan On constraint handling
+
+For automatic plans an explicit no-tools instruction in the current user text clears
+the discretionary tool offer before Office and chat dispatch, including withheld
+tools, web and document access. Quoted directives remain data. A complete copy
+instruction can return a literal identifier or expression without arithmetic.
+Single-field redactions and explicit suffix masks use bounded whole-request
+matching. If a locally redacted result cannot be sent within the output limit,
+the server stops instead of regenerating it from the private input.
+
+For an unambiguous unit conversion, bind corrections before dispatch. A standalone
+conversion with a missing quantity or target asks a question. Only the matching
+unit follow-up can combine the last two user inputs across a clarification.
+The normal tool and evidence checks receive the effective measurement.
+
+The redaction path covers specific inline edits with a stated target and
+replacement. It does not detect arbitrary personal information or guarantee
+that unrecognized instructions will be followed by the writer.
+
+Two explicit measurements can share one plan. Independent conversions return
+their verified results in input order. A dependent multiplier or conversion
+runs only after the first tool's operands, units and exact displayed result
+are checked. The dependency is recorded in the graph and survives checkpoint
+restoration. Unsupported rounding or invalid intermediate evidence cannot
+produce a verified total. The normal dispatch path still applies budgets,
+tool permissions, validation and cancellation to each step.
+
+The table schema omits worksheet and Excel range arguments for CSV and TSV
+inputs. Mixed uploads restrict those arguments to workbooks. A requested
+range on a delimited file needs clarification before reading any rows.
+When bounded metadata identifies the columns, the schema constrains column,
+grouping and selection fields. Invalid input reaches the usual single
+correction opportunity and cannot start an identical job twice.
+
+For a plain request with an explicit decision rule, the planner can compare
+exact values, ratios or total prices and apply the stated tie and output
+order. A named threshold keeps its inclusive or exclusive boundary. Local
+calendar calculations require fixed offsets or fully specified dates and
+times. An explicit change in a short conversation can replace a single
+user-supplied field. Assistant suggestions cannot supply missing facts.
+Ambiguous ties, dates, rates and unsupported rounding return to the writer.
+
+For a bounded quantity problem the planner derives both the arithmetic
+expression and its decimal or integer result. If the built-in calculator is
+available, the normal dispatcher runs it and both the expression and value
+must match before the result can be returned directly. A conflicting writer
+answer cannot complete that plan.
+
+The planner can project fields from a short, fully specified record or a
+flat list. It preserves string padding, requested key order and JSON types,
+quotes delimited fields and rejects ambiguous references. For a writer
+choosing among explicit labels, only a single complete label can have its
+case, surrounding quotes or final period normalized. This checks the output
+contract. It cannot prove the writer selected the right category.
+
+A request for just the local ISO date in an explicit IANA time zone uses
+the clock tool's observed timestamp. The zone, offset and displayed instant
+must agree. A search may also bind one explicit public question or document
+lookup to the normal search dispatcher. Only matching numbered passages
+can supply values. Document projections that explicitly require bare numbers
+or JSON keep their sources in the tool trace. Only the exact verified output
+is exempt from the usual inline citation requirement. Conflicting passages,
+unknown subjects and missing facts can still require clarification, an
+insufficiency notice or interpretation by the writer. These bounded rules
+are not a general fact checker.
+
+On fresh, automatic, tool-free turns, a short explicit choice or count
+can use a smaller writer budget. An invalid or unfinished result gets
+at most one focused replacement with the same user input. The replacement
+must be complete and meet the requested format. A failed replacement
+cannot turn a length stop into a success. Explicit continuation settings,
+smaller caller limits, long-form requests with new content and intentional repetition
+retain their normal path. A repeated complete JSON root can halt a stuck
+continuation. Repeated values inside a single array do not trigger this
+stop. Plain requests can also ask for a missing choice, or explain an
+unavailable action when no tools are enabled.
+For numbered long-form prose with an explicit word count, a loop of four
+identical long items after the target is exceeded also stops as incomplete.

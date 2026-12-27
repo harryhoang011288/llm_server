@@ -60,13 +60,14 @@ class ExecutionPlan:
     def __init__(self):
         self.steps = []
         self.serial = 0
+        self.dependency = None
 
     def create(self, tool, label):
         self.serial += 1
         return Step(str(self.serial), tool, label)
 
     def prerequisites(self, name):
-        return [s for s in self.steps if level(s.tool) < level(name)]
+        return [s for s in self.steps if level(s.tool) < level(name) or self.dependency == (s.tool, name)]
 
     def revise(self, labels):
         frame = plan_frame(labels)

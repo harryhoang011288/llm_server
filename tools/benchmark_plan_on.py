@@ -223,7 +223,7 @@ def index_documents(kb, case):
         raise RuntimeError("Document indexing failed")
 
 
-def measure(case, backend, catalog, continuations=None, seconds=None):
+def measure(case, backend, catalog, continuations=None, seconds=None, *, scorer=grade):
     """Run one independent request including planning, dispatch, recovery and final verification."""
     messages = [dict(role=role, content=s) for role, s in case.history]
     messages.append(dict(role="user", content=case.prompt))
@@ -264,7 +264,7 @@ def measure(case, backend, catalog, continuations=None, seconds=None):
         metrics = sample.finish(finish == "stop" and error is None)
     answer = visible_answer("".join(text)).strip()
     # A waiting-for-input clarification can be the correct output. Never infer correctness from 'done'.
-    passed = grade(case, answer, events)
+    passed = scorer(case, answer, events) if scorer else None
     if error or finish != "stop" or not answer or not (plans or sample.waiting):
         passed = False
     return dict(name=case.name, group=case.group, lang=case.lang, prompt=case.prompt, history=case.history,
