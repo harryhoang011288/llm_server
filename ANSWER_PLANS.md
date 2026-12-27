@@ -45,6 +45,26 @@ python tools/benchmark_plans.py --output plans.json
 
 For comparison with earlier releases, the benchmark uses the four legacy API strategies. It sends 112 English and Vietnamese prompts per strategy (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, initial and final modes, escalation, review status, generated tokens, median and p95 timings. Use `--web-chat` to measure draft latency, `--json-cases` for the 18 JSON cases, or `--role-cases` for the 14 paired role cases. Duplicate JSON keys fail scoring. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
 
+### Answer plan On scenarios
+
+Run `python -m pytest -q tests/test_plan_scenarios.py` for deterministic checks. These use scripted model replies and search results, real local tool handlers, a temporary document index and a streaming HTTP test.
+
+For a live run, set `ENGINE` to a llama.cpp server executable and `MODEL` to a local instruction GGUF. Run from the repository root with the test dependencies installed.
+
+```sh
+for suite in reference everyday tables documents web
+do
+  python -m tools.benchmark_plan_on --engine "$ENGINE" --model "$MODEL" \
+    --suite "$suite" --output "$suite.json"
+done
+```
+
+The 200 cases cover the 126 paired reference and role prompts, 42 everyday requests, 13 CSV and workbook tasks, 10 document lookups and 9 web scenarios. Only the web suite enables live internet search. It includes ambiguous venues and explicit requests to avoid search. All files and document collections are synthetic. To rerun a subset, add `--only filtered group` to the tables command. To bound extra answer segments, add `--continuations 1` and record that change when comparing results.
+
+The runner warms the local CPU engine, then calls the server's tool loop with the On policy, verification enabled and no prior feedback. It measures the whole turn including retries and continuations, excluding model startup, indexing, HTTP and UI overhead. Each row records an answer, plan events, the model call count, dispatched tool calls and tool attempts including rejected requests. One web call may contain several searches.
+
+Score `passed: null` rows against their rubric and the recorded evidence. Check current facts against independent sources. A clarification may be correct without a completed plan. A server assessment of `done` does not guarantee accuracy. The command exits unsuccessfully on execution errors. Review quality results separately.
+
 ### Tool-free JSON requests
 
 With Answer plan On, the server builds plan labels locally for an explicit JSON request when it selects a standard review with verification enabled and no tools. The legacy Auto API strategy also uses this optimization. Previews, approvals and resumes keep their existing paths. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.
