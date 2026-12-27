@@ -18,6 +18,9 @@ from .backends import Backend, text_only
 from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
+from .plan_redaction import redact
+from .plan_restrictions import copy_target, exclude_tools
+from .plan_units import request as unit_request
 from .plan_requirements import requirements, set_bullets
 from .plan_sources import document_number, note_time, venue_request
 from .plan_checks import completion_issue, limitation
@@ -305,6 +308,12 @@ class Reply:
         self.said, self.handed_back = [], False
 
     def run(self):
+        # Remove a forbidden offer at the source, including withheld tools from long histories.
+        if (isinstance(self.task_plan, PlanOptions) and self.task_plan.auto
+                and self.tool_choice in (None, "auto") and self.messages[-1]["role"] == "user"
+                and exclude_tools(request_text(self.messages))):
+            self.office, self.web, self.kb_collections = None, False, None
+            self.server_tools, self.client_tools, self.withheld_tools = [], [], []
         if self.office:
             spent = yield from self.office.stream(self.backend, self.messages, self.cancel, self.task_plan, self.opts, _add_usage)
             if spent is None:
@@ -431,9 +440,16 @@ class Reply:
         self.names = {t["function"]["name"] for t in client}
         self.plugins = {t.name: t for t in (self.server_tools or []) if t.name not in self.names}
         self.free_choice = not client and self.tool_choice in (None, "auto")
+        self.units = None
+        if self.local_input() and "convert_units" in self.plugins:
+            self.units = unit_request(self.messages)
+            if self.units and self.units.args:
+                self.question_text = self.units.measurement
 
     def unclear(self):
         """A question to ask first: a unit that can mean two things, or something the plan needs and lacks."""
+        if self.units and self.units.clarify and not self.cancel.is_set():
+            return self.units.clarify
         messages, plugins = self.messages, self.plugins
         if (self.free_choice and messages and messages[-1]["role"] == "user"
                 and "convert_units" in plugins and plugins["convert_units"].source == "built-in"
@@ -445,15 +461,30 @@ class Reply:
             return missing_input(self.question_text, self.ctx, messages)
         return None
 
+    def local_input(self):
+        """Protect app-defined tools, non-default plans and requests with external context."""
+        return (self.policy and self.policy.automatic() and self.free_choice and not self.thinking
+                and not self.opts.get("response_format") and not self.opts.get("stop")
+                and not self.office and not self.kb_collections and not self.ctx.files
+                and not getattr(self.ctx, "database_only", False)
+                and all(t.source == "built-in" and name in TOOLS and t.requires != "database"
+                        for name, t in self.plugins.items()))
+
     def standalone(self):
-        """Only a fresh, complete user turn with optional bundled tools can bypass model selection."""
-        if (not self.policy or not self.policy.automatic() or not self.free_choice or self.thinking
-                or self.opts.get("response_format") or self.opts.get("stop") or self.office or self.kb_collections
-                or self.ctx.files or getattr(self.ctx, "database_only", False) or not plain_turn(self.messages)
-                or self.messages[-1]["content"].strip() != self.question_text
-                or any(t.source != "built-in" or name not in TOOLS or t.requires == "database"
-                       for name, t in self.plugins.items())):
+        """Only self-contained tasks and explicitly resolved clarifications can bypass model selection."""
+        if not self.local_input():
             return None
+        if self.units:
+            if self.units.answer:
+                return LocalPlan(answer=self.units.answer)
+            if self.units.args:
+                return LocalPlan("convert_units", self.units.args)
+        if not plain_turn(self.messages) or self.messages[-1]["content"].strip() != self.question_text:
+            return None
+        if value := copy_target(self.question_text):
+            return LocalPlan(answer=value, copy_code=True)
+        if masked := redact(self.question_text):
+            return LocalPlan(answer=masked, masked=True)
         if reason := limitation(self.question_text, self.plugins, self.web):
             return LocalPlan(answer=reason)
         if time := note_time(self.question_text):
@@ -698,6 +729,11 @@ class Reply:
         if not rnd and self.direct:
             if self.direct.tool:
                 return (yield from self.compute(schemas))
+            if self.direct.masked and (len(self.direct.answer.encode()) > (self.opts.get("max_tokens") or 4096)
+                                       or self.check.needs_review(self.direct.answer)):
+                # Never ask the writer to regenerate a masked value from private input.
+                self.stats = {"finish_reason": "length"}
+                return DONE
             if self.direct.answer:
                 return (yield from self.local_answer(self.direct.answer))
         if self.venue and self.web_results and not self.gap and not self.check.failed:

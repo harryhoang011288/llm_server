@@ -3531,3 +3531,22 @@ The user has seen these. Offer one when it fits, and build nothing without a yes
   restoring a backup from the page (`llm_server.py restore` does it now), a count of tool calls in Usage.
 - **For apps:** webhooks; `reasoning_content` as a field of its own (`<think>` is part of `content` today).
 - **For the PC:** giving the graphics card free while a game runs, keeping the PC awake.
+
+### Answer Plan On constraint handling
+
+For automatic plans an explicit no-tools instruction in the current user text clears
+the discretionary tool offer before Office and chat dispatch, including withheld
+tools, web and document access. Quoted directives remain data. A complete copy
+instruction can return a literal identifier or expression without arithmetic.
+Single-field redactions and explicit suffix masks use bounded whole-request
+matching. If a locally redacted result cannot be sent within the output limit,
+the server stops instead of regenerating it from the private input.
+
+For an unambiguous unit conversion, bind corrections before dispatch. A standalone
+conversion with a missing quantity or target asks a question. Only the matching
+unit follow-up can combine the last two user inputs across a clarification.
+The normal tool and evidence checks receive the effective measurement.
+
+The redaction path covers specific inline edits with a stated target and
+replacement. It does not detect arbitrary personal information or guarantee
+that unrecognized instructions will be followed by the writer.

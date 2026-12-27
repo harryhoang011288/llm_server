@@ -222,6 +222,7 @@ class LocalPlan:
     answer: str = ""
     copy_code: bool = False
     offset: Adjustment | None = None
+    masked: bool = False
 
 
 @dataclass
