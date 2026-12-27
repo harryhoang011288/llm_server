@@ -6,6 +6,7 @@ from typing import Annotated
 from pydantic import Field
 
 from llmserver.office_base import require, tool
+from llmserver.accents import composed
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, decode_text
 from . import _numbers
 from ._fields import FileId
@@ -38,7 +39,7 @@ def sections(store, fid):
                 for n, row in enumerate(sheet.iter_rows(values_only=True), 1):
                     yield f"{sheet.title}!{n}", " | ".join(str(v) for v in row if v is not None)
     else:
-        for n, line in enumerate(decode_text(store.read(fid, TEXT_EXTS)).splitlines(), 1):
+        for n, line in enumerate(composed(decode_text(store.read(fid, TEXT_EXTS))).splitlines(), 1):
             yield f"line {n}", line
 
 

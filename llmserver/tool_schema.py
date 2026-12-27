@@ -7,6 +7,7 @@ from copy import deepcopy
 from . import office_sorting
 from .office_intent import allow_writers
 from .tool_routing import _EXPORT, _FILTER, _VIEW, _latest
+from .accents import composed
 from .raw_files import check_zip, decode_text
 from .table_scope import sheet_mentions, resolve
 
@@ -36,7 +37,7 @@ def _metadata(file, current="", prior=""):
             book.close()
     else:
         sheets = []
-        rows, _ = table._rows_from_csv(decode_text(data))
+        rows, _ = table._rows_from_csv(composed(decode_text(data)))
     if not rows or table._header(rows) != 0:
         return sheets, [], []
     header = list(rows[0])

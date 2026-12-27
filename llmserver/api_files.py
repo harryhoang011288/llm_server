@@ -6,10 +6,11 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import state as shared
+from .accents import composed
 from .api_generation import prepare_input
 from .workers import document
 from .extract import FileError, NoImageText, NoPdfText, MAX_FILE_CHARS, table_preview
-from .raw_files import MAX_FILE_BYTES, composed
+from .raw_files import MAX_FILE_BYTES
 from .tool_files import FileStore
 
 
@@ -39,7 +40,7 @@ def register(app, deps):
                 raise HTTPException(status_code=400, detail=str(e))
         truncated = len(text) > MAX_FILE_CHARS
         text = text[:MAX_FILE_CHARS].strip()
-        out = {"name": file.filename and composed(file.filename), "text": text, "chars": len(text),
+        out = {"name": file.filename, "text": text, "chars": len(text),
                "tokens_estimate": len(text) // 4 + 1, "truncated": truncated}
         if keep and shared.FILES:
             try:
@@ -52,7 +53,7 @@ def register(app, deps):
                     out.update(preview=preview, preview_tokens=len(preview) // 4 + 1)
             except (ValueError, OSError) as e:
                 out["keep_error"] = str(e)
-        return out
+        return {**out, "name": file.filename and composed(file.filename)}     # a Mac sends ễ as three characters
 
     def files_on():
         if not shared.FILES:

@@ -6,8 +6,9 @@ import re
 from collections import Counter
 from itertools import groupby
 
+from .accents import composed
 from .extract import FileError, MAX_ROWS, PICTURE_EXTS, extract_text, open_word, pdf_pages, sheet_rows
-from .raw_files import TEXT_EXTS, composed, decode_text
+from .raw_files import TEXT_EXTS, decode_text
 
 LAYOUT = 1       # raise it when passages change: documents split by an older version are indexed again at start
 SIZE = 900       # characters in a passage
