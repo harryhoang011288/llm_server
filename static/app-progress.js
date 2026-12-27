@@ -30,7 +30,6 @@ const taskProgress = (() => {
   function review(preview, signal) {
     const dialog = $("planEditor"), rows = $("planRows"), add = $("addAction");
     const tools = preview.available.filter(t => !local(t));
-    $("planTitle").textContent = preview.mode === "deep" ? "Review deep plan" : "Review plan";
     rows.replaceChildren();
     function showCount() {
       const notice = $("planCount"), approve = $("approvePlan");
@@ -228,6 +227,8 @@ const taskProgress = (() => {
 
   function stage(m, name, report) {
     m.stage = name || "";
+    // An unplanned tool can also ask for clarification.
+    if (!m.progress && !["standard", "deep"].includes(m.runMode)) return;
     if (name === "budget") {
       if (!m.progress) revise(m, ["Prepare the plan"], ["answer"]);
       return;
@@ -332,7 +333,7 @@ const taskProgress = (() => {
       }
       if (!lines.length) lines.push("Tool finished.");
     } else if (row.tool === "verify" && m.assessment) {
-      if (m.assessment.escalated) lines.push("Auto switched to Deep to check this answer.");
+      if (m.assessment.escalated) lines.push("An extra review checked this answer.");
       if (m.assessment.kind) lines.push("Review using " + m.assessment.kind + ".");
       if (m.assessment.corrected) lines.push("Corrected and checked again.");
       const assessment = m.assessment;
@@ -355,7 +356,7 @@ const taskProgress = (() => {
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
     const controls = [];
-    if (m.planId && row.id && !messageEdit && m === current?.messages.at(-1) && (m._pause || !controller)
+    if (planningOn() && m.planId && row.id && !messageEdit && m === current?.messages.at(-1) && (m._pause || !controller)
         && m.progress.findLast(r => r.id === row.id) === row) {
       const add = (text, action) => controls.push(btn(text, () => changePlan(m, action, row)));
       if (running(row) && m._pause) add("Pause here", "pause");
@@ -447,7 +448,7 @@ const taskProgress = (() => {
     const active = rows.findIndex(running);
     if (streaming && active >= 0) {
       const status = {specialist:m.specialist, continuing:"Continuing the answer…",
-        recovering:"Checking missing results", escalating:"Switching to Deep review",
+        recovering:"Checking missing results", escalating:"Reviewing the draft",
         correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
       const text = (status[m.stage] || rows[active].label);
       if ($("replyStatus").textContent !== text) replyStatus(text);
@@ -483,7 +484,7 @@ const taskProgress = (() => {
     const title = document.createElement("summary");
     const count = m.progress ? done + " of " + rows.length + " complete" :
       rows.length + (rows.length === 1 ? " step" : " steps");
-    const prefix = version ? "Updated plan" : m.approved ? "Approved plan" : m.planningMode === "deep" ? "Deep plan" : "Plan";
+    const prefix = version ? "Updated plan" : m.approved ? "Approved plan" : "Plan";
     const notice = m.limit ? " · " + (m.limit === "time" ? "Time limit" : "Token limit") :
       m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
     title.textContent = prefix + " · " + count + notice;
@@ -521,7 +522,7 @@ const taskProgress = (() => {
       item.setAttribute("aria-label", row.label + ", " + description);
       list.appendChild(item);
     }
-    if (m.planId && m._pause && m === current?.messages.at(-1)) {
+    if (planningOn() && m.planId && m._pause && m === current?.messages.at(-1)) {
       const bar = document.createElement("li");
       bar.className = "planBar";
       bar.append(btn("Pause plan", () => changePlan(m, "pause")));

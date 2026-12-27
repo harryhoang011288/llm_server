@@ -7,7 +7,7 @@ function repeatedEnding(text) {
 }
 // cont: an assistant message to continue (it was cut off at max tokens).
 async function changePlan(m, action, row = null) {
-  if (m !== current?.messages.at(-1) || !m.planId || (controller && !m._pause)) return;
+  if (!planningOn() || m !== current?.messages.at(-1) || !m.planId || (controller && !m._pause)) return;
   const command = {id:m.planId, action};
   if (row) command.step = row.id;
   // Abort frees the slot. The server commits evidence before announcing it.
@@ -19,8 +19,9 @@ async function changePlan(m, action, row = null) {
 async function generate(cont = null, maxOverride = null, recovery = null, reconnect = null) {
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
-  const planning = recovery?.previous.runMode || $("planningMode").value;
-  const review = !reconnect && !recovery && !cont && planning !== "fast" && $("reviewPlan").checked;
+  const planning = !cont && planningOn();
+  if (recovery && !planning) return;
+  const review = planning && !reconnect && !recovery && $("reviewPlan").checked;
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   // Retry and plan recovery replace a turn. Keep the answer if the new request never gets going.
@@ -111,8 +112,8 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     const request = {
         conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system,
         use_previews: tableToolOn(),
-        stream: true, queue_updates: true, task_plan: !cont,
-        planning_mode: cont ? undefined : planning,
+        stream: true, queue_updates: true, task_plan: planning,
+        planning_mode: cont ? undefined : recovery?.previous.runMode || (planning ? "on" : "off"),
         verify_answers: !cont,
         ...options,
         ...(sql && { database_only: true }),
@@ -125,7 +126,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
     };
-    if (!cont && !reconnect && planning !== "fast") {
+    if (planning && !reconnect) {
       request.plan_checkpoint = !!recovery || planCheckpoints;
       request.plan_specialists = m.useSpecialists = recovery?.previous.useSpecialists ?? specialistRoles;
       if (recovery) request.resume_plan = recovery.command;

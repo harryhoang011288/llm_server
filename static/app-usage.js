@@ -17,8 +17,7 @@ function planningStats(box, modes, info) {
   const table = document.createElement("table");
   table.className = "stats";
   table.setAttribute("aria-label", "Answer plans by requested mode");
-  table.innerHTML = '<tr><th>Answer plans</th><th class="n">Fast</th><th class="n">Auto</th>' +
-    '<th class="n">Standard</th><th class="n">Deep</th></tr>';
+  table.innerHTML = '<tr><th>Answer plans</th><th class="n">On</th><th class="n">Off</th></tr>';
   const ratio = (a, b) => b ? a + "/" + b : "—";
   const ms = n => n == null ? "—" : n < 1000 ? Math.round(n) + " ms" : (n / 1000).toFixed(2) + " s";
   for (const [label, value] of [
@@ -26,7 +25,7 @@ function planningStats(box, modes, info) {
     ["Tools succeeded", m => ratio(m.successes, m.tools)],
     ["Corrections accepted", m => ratio(m.repairs, m.attempts)],
     ["Evidence flags", m => ratio(m.flagged, m.checked)],
-    ["Escalated to Deep", m => m.escalated || "—"],
+    ["Extra reviews", m => m.escalated || "—"],
     ["Planning", m => ms(m.planning_ms)],
     ["First token", m => ms(m.first_ms)],
     ["First draft", m => ms(m.draft_ms)],
@@ -38,7 +37,7 @@ function planningStats(box, modes, info) {
   ]) {
     const row = table.insertRow();
     row.insertCell().textContent = label;
-    for (const mode of ["fast", "auto", "standard", "deep"]) {
+    for (const mode of ["on", "off"]) {
       const cell = row.insertCell();
       cell.className = "n";
       cell.textContent = value(modes[mode]);

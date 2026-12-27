@@ -1,10 +1,15 @@
 # Answer plans
 
-Select Auto, Fast, Standard or Deep in chat. Auto routes short requests directly, uses Standard for tasks such as strict JSON and arithmetic, and chooses Deep for more complex work. With verification enabled, an Auto request routed to Standard can move to Deep when a held draft has unresolved evidence or format issues. Explicit Fast skips planning. Deep checks a draft before displaying it.
+In **Settings → Answers → Answer plan**, choose **On** or **Off**. The choice applies to new answers and retries, including background replies.
+
+- **On** is the default. Every answer gets a plan. For simple requests, the server builds the steps locally so it can start writing without an extra model call. More involved requests may need a draft review or one correction. Turn on **Edit and approve before running** to review the steps first.
+- **Off** skips planning, approval, specialist roles and checkpoints. You can still use permitted tools, local checks and background replies. Earlier plans stay in chat history. Turn planning back on to resume one.
+
+Your browser remembers this setting. On upgrade, a saved Fast preference becomes Off. Auto, Standard and Deep become On. Continuing an existing answer or reconnecting to an active run does not start a new plan.
 
 ## Checking the requested output
 
-The last step shows what the server will check. For example, a request for three bullet points gets a count check. Auto normally uses Standard for an exact bullet count or two listed questions and Deep for three or more listed questions. Automatic preparation and verification labels stay out of the writing prompt. Approved instructions and tool guidance still reach the writer.
+The last step shows what the server will check. For example, a request for three bullet points gets a count check. The server chooses the depth of review automatically. Three or more listed questions normally receive a more detailed review. Automatic preparation and verification labels stay out of the writing prompt. Approved instructions and tool guidance still reach the writer.
 
 If you change an exact bullet count in the Answer or Check step, the approval button shows the new total. Approving applies it to writing, checking and recovery. API clients confirm the change by submitting the edited `approved_plan`. Use the same new total in both steps if you edit both. Descriptions never grant permission to use a tool.
 
@@ -23,11 +28,11 @@ Expand the last step for details. **Needs review** on a completed plan means the
 - Search retries keep the step ID when the query terms match after removing common search instructions. A changed subject leaves the original lookup unresolved. Whole-document reads report covered part ranges and the next unread part. Partial reads and table previews keep dependent exports blocked. Choose **Resume plan** to continue a partial read using fresh coverage. A search whose results have expired keeps its subject when it runs again.
 - A missing lookup or export can receive one focused follow-up within the existing three-round tool budget. A failed or ambiguous file write cannot be automatically replayed. Missing results stay visible even if a revised plan omits the failed step.
 - Local checks cover simple arithmetic, JSON, requested headings, files, citation IDs, numeric evidence and conflicts in matching key/value lines. These are heuristics. A text correction gets one attempt without tool access. A revised draft must clear at least one finding without introducing new findings. Some drafts are held for these checks. Web chat shows them as drafts meanwhile; apps get the checked answer.
-- Stream requests use `task_plan: true`, `planning_mode` and `verify_answers: true`. Existing `plan` and `plan_tools` fields remain available. Structured `steps` include IDs and dependencies. Tool events include step IDs, elapsed milliseconds and result counts. Expand a step in chat for evidence.
+- Web chat sends `task_plan: true`, `planning_mode: "on"` and `verify_answers: true` for planned replies. With Off, it sends `task_plan: false` and `planning_mode: "off"`. Existing `plan` and `plan_tools` fields remain available. Structured `steps` include IDs and dependencies. Tool events include step IDs, elapsed milliseconds and result counts. Expand a step in chat for evidence.
 
 ## Measure quality
 
-Open **Settings → Usage** as an admin for the live table. The admin monitor holds up to 128 samples per requested mode in memory and resets on restart. It retains only numeric measurements and outcomes in these samples. An Auto escalation counts under Auto. Completion counts finished replies without outstanding checks. Corrections count accepted text repairs per attempt. Evidence flags are warnings per checked reply. First token measures the first visible draft or answer. First draft measures web drafts only. First final text measures the delivered answer on either interface. All three include queueing and exclude thinking text. The table shows medians and the 95th percentile (p95) for final text and total time. Planning time includes planner passes in the streamed request and excludes a separate interactive preview.
+Open **Settings → Usage** as an admin for the live table. The table groups planned replies under On and direct replies under Off. Each column uses the latest 128 samples and resets on restart. Samples contain only numeric measurements and outcomes. An extra review still counts under On. Completion counts finished replies without outstanding checks. Corrections count accepted text repairs per attempt. Evidence flags are warnings per checked reply. First token measures the first visible draft or answer. First draft measures web drafts only. First final text measures the delivered answer on either interface. All three include queueing and exclude thinking text. The table shows medians and the 95th percentile (p95) for final text and total time. Planning time includes planner passes in the streamed request and excludes a separate interactive preview.
 
 For a matched accuracy comparison, run this against an idle local server.
 
@@ -35,15 +40,15 @@ For a matched accuracy comparison, run this against an idle local server.
 python tools/benchmark_plans.py --output plans.json
 ```
 
-The benchmark sends 112 English and Vietnamese prompts in each mode (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, initial and final modes, escalation, review status, generated tokens, median and p95 timings. Use `--web-chat` to measure draft latency, `--json-cases` for the 18 JSON cases, or `--role-cases` for the 14 paired role cases. Duplicate JSON keys fail scoring. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
+For comparison with earlier releases, the benchmark uses the four legacy API strategies. It sends 112 English and Vietnamese prompts per strategy (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, initial and final modes, escalation, review status, generated tokens, median and p95 timings. Use `--web-chat` to measure draft latency, `--json-cases` for the 18 JSON cases, or `--role-cases` for the 14 paired role cases. Duplicate JSON keys fail scoring. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
 
-### Tool-free JSON requests in Auto
+### Tool-free JSON requests
 
-When Auto selects Standard with verification enabled and no tools, the server builds the labels locally for an explicit JSON request. Preview, approval, resume and explicit modes keep their existing paths. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.
+With Answer plan On, the server builds plan labels locally for an explicit JSON request when it selects a standard review with verification enabled and no tools. The legacy Auto API strategy also uses this optimization. Previews, approvals and resumes keep their existing paths. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.
 
 For a direct final instruction that names the fields of one object, the local engine can constrain the answer as it writes. Give each field a simple scalar type to constrain both keys and types. With untyped or nested fields the engine uses JSON object mode. The reviewer still checks the result. It can escalate and attempt a correction if a check fails.
 
-This applies to the same verified Auto requests with thinking off. The writer skips inference for ambiguous instructions, such as a request for a list of records. Any explicit API `response_format` takes precedence, including `{"type":"text"}`. The planner switch above only changes how labels are produced.
+This applies to the same verified requests with thinking off. The writer skips inference for ambiguous instructions, such as a request for a list of records. Any explicit API `response_format` takes precedence, including `{"type":"text"}`. The planner switch above only changes how labels are produced.
 
 Run the paired CPU comparison from the repository root. By default it compares planner labels using the same writer. Add `--writer` to compare generation with and without native constraints while keeping local labels enabled. The first run isolates every prompt from feedback. The second gives each variant its own rolling history. Both alternate the order of the variants, fix the seed on every model call and disable prompt caching.
 
@@ -82,17 +87,17 @@ The web draft started a little later at the median. Avoiding a second model call
 
 ## Long answers
 
-When a Standard or Deep answer reaches the per-call output limit, the server automatically continues in the same reply until the model signals that it has finished. There is no default limit on the number of continuations. Auto uses planning for requests such as “Write a 1,000-word story” or “Viết bài 1200 từ.”
+With Answer plan On, the server automatically continues a reply that reaches the per-call output limit until the model signals that it has finished. There is no default limit on the number of continuations.
 
 During a continuation the chat shows **Continuing the answer…**. The server sends the visible draft back to the writer, with tools and thinking disabled. If thinking used the whole first segment, the writer can start again with thinking off. When verification is enabled, it runs on the joined answer after the model finishes.
 
-For streaming API requests, use `task_plan: true` with `planning_mode` set to `auto`, `standard` or `deep`. Omit `plan_continuations` or send `null` for automatic completion. A positive integer caps extra calls across the plan. Zero disables them. Each call respects `max_tokens` or `max_completion_tokens`. Use `plan_tokens` for a single limit across the entire plan. All calls count toward usage, time and quota limits.
+For streaming API requests, use `task_plan: true` with `planning_mode: "on"`. Omit `plan_continuations` or send `null` for automatic completion. A positive integer caps extra calls across the plan. Zero disables them. Each call respects `max_tokens` or `max_completion_tokens`. Use `plan_tokens` for a single limit across the entire plan. All calls count toward usage, time and quota limits.
 
-Fast replies, client tool calls and engine-enforced JSON formats skip automatic continuation. The server stops if the draft no longer fits the context, the model stalls or repeats a cycle, or a budget prevents further writing. An unfinished answer keeps its `length` finish reason. You can stop generation at any time.
+Direct replies, client tool calls and engine-enforced JSON formats skip automatic continuation. The server stops if the draft no longer fits the context, the model stalls or repeats a cycle, or a budget prevents further writing. An unfinished answer keeps its `length` finish reason. You can stop generation at any time.
 
 ## Recovery and limits
 
-You can pause Standard, Deep and planned Auto replies in the chat. Expand a step to see its completion criterion and actions. Pause stops generation and releases the inference slot. Use **Resume plan** on the latest reply after stopping or reopening a chat. A restart never triggers an unattended tool call.
+With Answer plan On, you can pause a planned reply in the chat. Expand a step to see its completion criterion and actions. Pause stops generation and releases the inference slot. Use **Resume plan** on the latest reply after stopping or reopening a chat. A restart never triggers an unattended tool call.
 
 - **Cancel step** skips a tool step that is running or waiting. It stays cancelled when the plan resumes, and steps that depend on it stay blocked. Resuming runs failed lookups and calculations again and regenerates the answer and its verification. To start over, use **Retry** on the reply.
 - A tool already running may finish after a stop. File writes and unknown plugins are marked before dispatch. If interrupted they cannot be replayed by recovery. Check downloads before starting another request.
@@ -103,21 +108,21 @@ You can pause Standard, Deep and planned Auto replies in the chat. Expand a step
 
 ## Feedback and evidence
 
-Auto uses the last 32 outcomes for the same account, model and task category. After at least five Standard observations, fewer than 70% clean completions can trigger a trial of Deep. Once three Deep results exist, Deep must outperform Standard for that escalation to continue. Explicit modes stay fixed. Comparable lookup histories prioritize the more reliable tool, breaking ties by time. An estimate appears after three successful runs in a category and mode. These local, bounded statistics reset when the process restarts.
+With planning enabled, the server uses the last 32 outcomes for the same account, model and task category. After at least five standard reviews, fewer than 70% clean completions can trigger a trial of deeper review. After three such trials, the deeper review must perform better for that escalation to continue. Comparable lookup histories prioritize the more reliable tool, breaking ties by time. An estimate appears after three successful runs in a category and mode. These local, bounded statistics reset when the process restarts.
 
 Expand the check step to review individual citation matches, possible contradictions, conflicting values, missing requested parts and confidence in the available evidence. Matching words, numbers and units cannot establish truth. These checks can miss paraphrases, indirect claims and complex calculations. File checks confirm ownership, presence and size and look for expected Office package entries.
 
 ## Specialist roles
 
-Web chat uses specialist roles automatically for complex requests unless you previously turned them off in this browser. Expand a plan to see which roles ran. A label marked “local” indicates a server check. Fast mode stays direct. For streaming API calls, opt in with `task_plan: true`, `planning_mode: "auto"`, `plan_specialists: true` and `verify_answers: true`. Existing API clients default to roles off.
+With Answer plan On, web chat uses specialist roles automatically for complex requests unless you previously turned them off in this browser. Expand a plan to see which roles ran. A label marked “local” indicates a server check. For streaming API calls, opt in with `task_plan: true`, `planning_mode: "on"`, `plan_specialists: true` and `verify_answers: true`. Existing API clients default to roles off.
 
-The roles share one model, the existing tool permissions and a single time and token allowance. Each model round acquires an inference slot. While a tool runs, another chat can use that slot. See [request scheduling](README.md#replies-at-once). The Planner separates evidence gathering from calculations. The Researcher guides existing lookup rounds when a complex research request has search tools available. The Writer follows the requested format and retains references. The Reviewer uses the existing local checks and Deep audit. Previewing a plan never runs these additional actions.
+The roles share one model, the existing tool permissions and a single time and token allowance. Each model round acquires an inference slot. While a tool runs, another chat can use that slot. See [request scheduling](README.md#replies-at-once). The Planner separates evidence gathering from calculations. The Researcher guides existing lookup rounds when a complex research request has search tools available. The Writer follows the requested format and retains references. The Reviewer uses the existing local checks and a deeper audit when needed. Previewing a plan never runs these additional actions.
 
 One search may cover two planned lookups. Automatic plans credit both only when the two queries distinguish the subjects and two distinct result URLs match their terms. The steps share one evidence record. When it expires, both lookups run again. Cancelling one runs the other again. This matching is heuristic. The reviewer may flag uncited derived quantities even when the inputs are cited.
 
 For multi-part comparisons the Analyst can add one tool-free model pass of up to 144 generated tokens. It can suggest source IDs and arithmetic operations. The server filters IDs, checks that numeric operands occur in the supplied data and recomputes results with decimal arithmetic. The Writer still has to check relevance, direction and units. The server discards free-form suggestions and never streams the intermediate model text. The extra pass is skipped for approved or resumed work, missing evidence, or when fewer than 512 tokens or 12 seconds remain. These thresholds reserve room for writing and review.
 
-For a short list of named numeric values followed by an explicit sort or minimum/maximum request, Auto can select Standard for a local comparison. The check can correct a labels-only answer without another model call. Tied values, repeated labels, units, additional instructions and edited plans are excluded.
+For a short list of named numeric values followed by an explicit sort or minimum/maximum request, the server can use a local comparison. The check can correct a labels-only answer without another model call. Tied values, repeated labels, units, additional instructions and edited plans are excluded.
 
 Run a paired comparison on an idle local server with the following command. It alternates the order of roles on and off, uses 14 English and Vietnamese requests and records separate scores, role events and timings.
 
