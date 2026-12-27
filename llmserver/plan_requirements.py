@@ -20,6 +20,13 @@ def routing_text(text):
     return _NO_WEB.sub(" ", text).casefold()
 
 
+def long_form(text):
+    """Long writing requests get the normal continuation allowance even for repetitive prose."""
+    return re.search(r"\b(?:long[- ]form|long (?:answer|article|story|essay|report)|detailed (?:guide|tutorial|report)|"
+                     r"bài viết dài|hướng dẫn chi tiết|(?:\d{3,}|\d{1,3}(?:[,.]\d{3})+)[ -]?(?:words?|từ)|"
+                     r"(?:[2-9]|\d{2,})[ -]?(?:paragraphs?|chapters?|đoạn văn|chương))\b", text, re.I)
+
+
 _JSON = re.compile(
     r"\b(?:json only|only (?:valid )?json|(?:return|give|output|produce|write|reply|respond) "
     r"(?:(?:in|with|as) )?(?:valid )?json(?=\s*(?:[.!?,:]|$|with\b|only\b))|"

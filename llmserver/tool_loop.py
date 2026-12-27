@@ -19,10 +19,13 @@ from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
 from .plan_requirements import requirements, set_bullets
-from .planning import PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
+from .plan_sources import document_number, note_time, venue_request
+from .plan_checks import completion_issue, limitation
+from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer
 from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
+from .plan_tables import table_plan
 from .plan_roles import guide, paired_lookup, select_roles
 from .plan_evidence import converted_answer, missing_input, valid_output, valid_measurement
 from .quality import compact_model, plain_turn
@@ -451,6 +454,10 @@ class Reply:
                 or any(t.source != "built-in" or name not in TOOLS or t.requires == "database"
                        for name, t in self.plugins.items())):
             return None
+        if reason := limitation(self.question_text, self.plugins, self.web):
+            return LocalPlan(answer=reason)
+        if time := note_time(self.question_text):
+            return LocalPlan(answer=time)
         return self.policy.standalone(self.question_text, self.plugins)
 
     def choose_tools(self):
@@ -458,10 +465,12 @@ class Reply:
         messages, ctx = self.messages, self.ctx
         self.routing_messages = messages
         self.direct = self.standalone()
+        self.adjusted = ""
         if self.direct:
             name = self.direct.tool
             self.web = False
-            self.plugins = {name: self.plugins[name]} if name else {}
+            names = (name, "calculator") if self.direct.offset else (name,)
+            self.plugins = {n: self.plugins[n] for n in names if n}
         analyzer = self.plugins.get("analyze_table")
         auto_analysis = (analyzer and analyzer.source == "built-in" and self.free_choice and not self.cancel.is_set())
         if auto_analysis:
@@ -471,7 +480,7 @@ class Reply:
         self.steady = (self.free_choice and not getattr(ctx, "files", ()) and not self.approved
                        and estimate_tokens(messages[:-1], {}) >= LONG_CHAT)
         self.fitting, self.withheld, self.hint = self.plugins, {}, ""
-        if self.free_choice and len(self.plugins) > 1:
+        if self.free_choice and len(self.plugins) > 1 and not self.direct:
             self.fitting = shortlist(self.plugins, self.routing_messages, ctx)
         if self.steady:
             self.withheld = {t.name: t for t in self.withheld_tools or () if t.name not in self.plugins}
@@ -484,12 +493,49 @@ class Reply:
             self.kb_collections = None
         self.open_library()
         self.lookups = {tool.name: tool(self) for tool in LOOKUP_CLASSES if tool.offered(self)}
-        self.scope = None
+        self.choose_source_request()
+        self.scope = self.table = None
         if auto_analysis and "analyze_table" in self.plugins:
             self.scope = analysis_scope(self.routing_messages, ctx)
             if self.scope and self.scope.question and not self.preview:
                 return self.scope.question
+            if (self.policy and self.policy.auto and self.policy.verify and not self.preview and not self.resuming
+                    and self.policy.mode in ("standard", "deep") and getattr(ctx, "files", ())
+                    and not self.approved and not self.policy.specialists and not self.thinking
+                    and not self.office and not self.kb_collections
+                    and not self.opts.get("response_format") and not self.opts.get("stop")
+                    and not getattr(ctx, "database_only", False) and self.plugins["analyze_table"] is analyzer
+                    and all(t.source == "built-in" and t.name in TOOLS and t.requires != "database"
+                            for t in self.server_tools)):
+                table = table_plan(messages, ctx.files, self.scope)
+                if isinstance(table, str):
+                    return table
+                if table and (len(table.calls) == 1 or self.parallel_tool_calls is not False):
+                    self.table = table
+                    self.plugins = self.fitting = {"analyze_table": analyzer}
+                    self.lookups = {}
         return None
+
+    def choose_source_request(self):
+        """Only a plain, automatic plan may answer directly from retrieved sources."""
+        self.document = self.venue = None
+        self.web_results = []
+        if (not self.lookups or self.direct or not self.policy or not self.policy.automatic()
+                or self.policy.specialists or not self.free_choice or self.thinking or self.office
+                or self.opts.get("response_format") or self.opts.get("stop") or self.ctx.files
+                or getattr(self.ctx, "database_only", False)
+                or any(t.source != "built-in" or t.name not in TOOLS or t.requires == "database"
+                       for t in self.server_tools or ())):
+            return
+        if "search_documents" in self.lookups and shared.KB:
+            self.document = document_number(self.messages)
+        if self.document:
+            self.direct = LocalPlan("search_documents", {"query": self.document.query})
+            self.lookups = {"search_documents": self.lookups["search_documents"]}
+            self.plugins, self.withheld = {}, {}
+        elif ("web_search" in self.lookups and plain_turn(self.messages)
+              and self.messages[-1]["content"].strip() == self.question_text):
+            self.venue = venue_request(self.question_text)
 
     def open_library(self):
         """Whole documents and exact figures from the knowledge base, beside the search."""
@@ -535,6 +581,8 @@ class Reply:
         check = self.check = (AnswerCheck(set_bullets(self.question_text, self.bullets),
                                           self.calculator, self.opts.get("response_format"))
                               if policy and policy.verify and not self.preview else None)
+        if check and policy.automatic_output(self.own or self.client_tools) and not self.opts.get("response_format"):
+            check.normalize_bullets = plain_turn(self.messages) and not self.thinking
         self.roles = None
         if (policy and policy.specialists and not self.preview and not self.client_tools
                 and self.tool_choice in (None, "auto", "none")):
@@ -645,11 +693,21 @@ class Reply:
                 return STOP
         if self.cancel.is_set():
             return STOP
+        if not rnd and self.table:
+            return (yield from self.compute_table(schemas))
         if not rnd and self.direct:
             if self.direct.tool:
                 return (yield from self.compute(schemas))
-            if self.direct.code:
-                return (yield from self.local_answer(self.direct.code))
+            if self.direct.answer:
+                return (yield from self.local_answer(self.direct.answer))
+        if self.venue and self.web_results and not self.gap and not self.check.failed:
+            pending = self.graph.missing()
+            if not any(s.tool == "web_search" for s in pending):
+                answer = self.venue.answer(self.web_results)
+                if answer and (answer.unresolved or not pending):
+                    result = yield from self.local_answer(answer.text, answer.unresolved)
+                    if result != AGAIN:
+                        return result
         if self.graph and offer and not self.steady:  # a long chat keeps its list: _dispatch turns down a step that must wait
             if ready := self.ready(offer):
                 kw["tools"] = ready
@@ -719,6 +777,11 @@ class Reply:
                      if n not in self.withheld and (n not in self.plugins or n in self.fitting)]
         if self.approved:
             proposed, cost = list(self.approved), {}
+        elif not rnd and self.table:
+            vi = re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold())
+            labels = (("Đọc bảng đã chọn", "Đọc bảng thứ hai") if vi else
+                      ("Read the selected table", "Read the second table"))
+            proposed, cost = ["[analyze_table] " + label for label in labels[:len(self.table.calls)]], {}
         elif policy and not rnd and (self.direct or policy.local_simple or policy.local_json_plan(self.question_text, offer)):
             # Local steps do not need model-generated labels or instructions for the writer.
             if self.direct and self.roles:
@@ -812,7 +875,7 @@ class Reply:
         if (policy and self.stats.get("finish_reason") == "length" and not self.client_tools
                 and not self.opts.get("response_format") and policy.continuations != 0):
             self.stats = yield from extend_answer(self.backend, self.cancel, prompt, self.opts, draft, self.stats, hold,
-                                                  self.charge, self.continuations)
+                                                  self.charge, self.continuations, self.question_text)
             if self.cancel.is_set():
                 return STOP
         fallback = (self.stats.get("finish_reason", "stop") == "stop" and self.silent()
@@ -843,6 +906,23 @@ class Reply:
             yield text
         return DONE
 
+    def compute_table(self, schemas):
+        """Dispatch only fully bound, independent reads using the normal validation and checkpoint path."""
+        calls = [{"id": "call_" + uuid.uuid4().hex, "type": "function",
+                  "function": {"name": "analyze_table", "arguments": json.dumps(args, ensure_ascii=False)}}
+                 for args in self.table.calls]
+        self.check_calls(calls, schemas)
+        yield from self.use_tools(0, calls, schemas)
+        if self.cancel.is_set():
+            return STOP
+        if self.graph.missing():
+            return AGAIN
+        self.recovery.closed.add("analyze_table")
+        answer = self.table.answer()
+        if answer is None:
+            self.check.missing.add("analyze_table")
+        return (yield from self.local_answer(answer))
+
     def compute(self, schemas):
         """Run a literal call through the regular validator, budget, cache and checkpoint machinery."""
         name, args = self.direct.tool, self.direct.args
@@ -852,6 +932,38 @@ class Reply:
         yield from self.use_tools(0, [call], schemas)
         if self.cancel.is_set():
             return STOP
+        if self.document and not self.check.failed:
+            self.recovery.closed.add(name)
+            if answer := self.document.answer(self.check.sources):
+                return (yield from self.local_answer(answer.text, answer.unresolved))
+            return AGAIN
+        if self.direct.offset:
+            if name not in self.check.completed_tools or not self.check.results:
+                return AGAIN
+            result = self.check.results[-1]
+            expression = self.direct.offset.expression(result)
+            if not expression or not self.graph.ready("calculator"):
+                return AGAIN
+            self.recovery.closed.add(name)
+            fn = {"name": "calculator", "arguments": json.dumps({"expression": expression})}
+            second = {"id": "call_" + uuid.uuid4().hex, "type": "function", "function": fn}
+            self.check_calls([second], schemas)
+            yield from self.use_tools(1, [second], schemas)
+            if self.cancel.is_set():
+                return STOP
+            if self.graph.missing() or "calculator" not in self.check.completed_tools:
+                return AGAIN
+            self.recovery.closed.add("calculator")
+            answer = self.direct.offset.answer(result, self.check.results[-1])
+            if not answer:
+                return AGAIN
+            self.adjusted = answer.rsplit(" = ", 1)[-1]
+            if len(answer.encode()) > (self.opts.get("max_tokens") or 4096):
+                # The intermediate quantity is already verified. Prefer the final measurement
+                # over sending the writer a conversion that omits the requested adjustment.
+                self.check.units = [self.adjusted]
+                answer = self.adjusted
+            return (yield from self.local_answer(answer))
         if self.graph.missing() or not self.check.results:
             return AGAIN
         self.recovery.closed.add(name)
@@ -862,13 +974,13 @@ class Reply:
             answer = converted_answer(self.question_text, result)
         return (yield from self.local_answer(answer))
 
-    def local_answer(self, answer):
+    def local_answer(self, answer, unresolved=""):
         """Publish a complete result that fits the limit, otherwise leave it for the writer."""
         if (not answer or len(answer.encode()) > (self.opts.get("max_tokens") or 4096)
-                or self.check.needs_review(answer)):
+                or not unresolved and self.check.needs_review(answer)):
             return AGAIN
         self.stats = {"finish_reason": "stop", "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
-        return (yield from self.review(answer, self.msgs, True, []))
+        return (yield from self.review(answer, self.msgs, True, self.graph.missing(), local=True, unresolved=unresolved))
 
     def calculate(self):
         """A literal expression can be checked locally without another model round."""
@@ -888,10 +1000,10 @@ class Reply:
             self.checkpoint.result(step, ev, value)
         yield {"search": ev}
 
-    def review(self, text, prompt, hold, missing):
+    def review(self, text, prompt, hold, missing, local=False, unresolved=""):
         """Checks the draft against the results, and yields the answer and what the check found."""
-        check, deep = self.check, self.deep
-        escalate = bool(self.policy.auto and hold and not deep and
+        check, deep = self.check, self.deep and not local
+        escalate = bool(not unresolved and self.policy.auto and hold and not deep and
                         (missing or check.conflicts() or check.needs_review(text)))
         if escalate:
             yield {"stage": "escalating", "planning_mode": "deep"}
@@ -901,7 +1013,11 @@ class Reply:
                 return STOP
         text, report = yield from check_answer(
             check, self.backend, self.cancel, text, deep or escalate, prompt, self.opts.get("max_tokens") or 4096,
-            self.charge, plan_frame(self.steps)["plan"], repair=hold)
+            self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved)
+        if unresolved:
+            report["state"] = unresolved
+            if unresolved == "waiting":
+                report["notes"] = ["The search did not identify the requested venue."]
         if not visible_answer(text) or text == NO_ANSWER_TEXT:
             report["state"] = "insufficient"
             report["notes"].append("No usable answer was returned.")
@@ -915,6 +1031,16 @@ class Reply:
                 if step.coverage and step.coverage.get("next_part"):
                     report["notes"].append(f"Document read incomplete. Next unread part {step.coverage['next_part']} "
                                            f"of {step.coverage['total']}.")
+        if report["state"] == "done" and self.policy.auto:
+            issue = completion_issue(self.question_text, visible_answer(text), check.completed_tools,
+                                     self.ctx.files, check.sources, check.results)
+            if self.table and self.table.answer() != visible_answer(text).strip():
+                issue = "The answer could not be verified against the selected rows."
+            if self.direct and self.direct.offset and not local and visible_answer(text).strip() != self.adjusted:
+                issue = "The final measurement could not be verified against the requested adjustment."
+            if issue:
+                report["state"] = "insufficient"
+                report["notes"].append(issue)
         report["escalated"] = escalate
         for action in self.graph.steps:
             if action.tool in ("answer", "verify"):
@@ -995,6 +1121,8 @@ class Reply:
             if error:
                 raise error
             content, results = (yield from lookup.read(value, ev, together)) if lookup else (value, [])
+            if self.table and name == "analyze_table":
+                self.table.results.append(content)
             if not lookup and self.plugins[name].source == "documents":
                 results = [self.source(self.library.of_call(args))]
                 content = f"[{self.sources}] {content}"
@@ -1014,6 +1142,8 @@ class Reply:
             event = {**ev, "status": "error", "error": str(e)[:300]}
         if step:
             self.settle(step, event, args, content, alone=together == 1)
+        if self.venue and kind == "web" and succeeded:
+            self.web_results.extend(results)
         if self.check:   # against all that the model has read of a document, not only its start
             evidence = event
             if lookup and lookup.whole and event.get("results"):

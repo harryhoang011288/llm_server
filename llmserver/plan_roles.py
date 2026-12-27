@@ -22,14 +22,16 @@ _EXTREME = re.compile(
     r"(largest|smallest|lowest|highest|maximum|minimum|lớn nhất|nhỏ nhất)(?: value)?")
 
 
-def label_target(prompt):
-    """Verify a single fully specified ranking of named scalar values. Never guess ties or units."""
-    if not 6 <= len(prompt) <= 1500:
+_FILTER = re.compile(
+    r"(?:which labels (?:exceed|are greater than)|nhãn nào lớn hơn) ([+-]?\d{1,15}(?:\.\d{1,8})?)\? "
+    r"(?:return only the (?:letters|labels) in alphabetic(?:al)? order separated by commas|"
+    r"chỉ ghi các chữ cái theo thứ tự bảng chữ cái, cách nhau bằng dấu phẩy)")
+
+
+def named_values(data):
+    """Parse a bounded, complete series of unique scalar assignments, retaining original literals."""
+    if len(data) > 1500:
         return None
-    parts = re.split(r"(?:\.\s+|\n+)", prompt.strip(), maxsplit=1)
-    if len(parts) != 2:
-        return None
-    data, instruction = parts
     pairs = re.split(r"[,;]\s*", data)
     if not 2 <= len(pairs) <= 24:
         return None
@@ -38,10 +40,30 @@ def label_target(prompt):
         m = _PAIR.fullmatch(pair.strip())
         if not m or m[1].casefold() in {k.casefold() for k in values}:
             return None
-        values[m[1]] = Decimal(m[2])
+        values[m[1]] = m[2]
+    return values
+
+
+def label_target(prompt):
+    """Verify a single fully specified ranking of named scalar values. Never guess ties or units."""
+    if not 6 <= len(prompt) <= 1500:
+        return None
+    parts = re.split(r"(?:\.\s+|\n+)", prompt.strip(), maxsplit=1)
+    if len(parts) != 2:
+        return None
+    data, instruction = parts
+    literals = named_values(data)
+    if not literals:
+        return None
+    values = {name: Decimal(value) for name, value in literals.items()}
     if len(set(values.values())) != len(values):
         return None
     instruction = " ".join(instruction.casefold().rstrip(".?!").split())
+    if threshold := _FILTER.fullmatch(instruction):
+        if not all(re.fullmatch("[A-Za-z]", key) for key in values):
+            return None
+        selected = (key for key, value in values.items() if value > Decimal(threshold[1]))
+        return ",".join(sorted(selected, key=str.casefold)) or None
     order = _ORDER.fullmatch(instruction)
     if order:
         reverse = order[1] in {"highest first", "descending", "largest to smallest", "giảm dần"}
