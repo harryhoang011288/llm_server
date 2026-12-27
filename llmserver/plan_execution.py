@@ -1,4 +1,4 @@
-"""Per-request action dependencies. The backend still chooses all tool arguments."""
+"""Per-request action dependencies shared by literal and model-selected calls."""
 
 from dataclasses import dataclass
 import re

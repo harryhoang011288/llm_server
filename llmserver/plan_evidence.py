@@ -51,9 +51,53 @@ def valid_output(ctx, meta):
         return False
 
 
+_CONVERSION = re.compile(
+    r"(?:(?:please|hãy)\s+)?(?:convert|đổi|chuyển|quy đổi)\s+(-?\d+(?:[.,]\d+)?)\s*([\w°]+)"
+    r"\s+(?:to|into|sang|thành)\s+([\w°]+)"
+    r"(?:[.,?!]\s+((?:reply|respond) only with (?:the )?(?:digits|number)|"
+    r"(?:return|give|output) only (?:the )?(?:digits|number)|"
+    r"chỉ (?:trả lời|trả về|ghi)(?: kết quả)? bằng (?:chữ )?số))?[?.!]?", re.I)
+
+# Only bind common, unambiguous pairs. Preserve the spelling the tool will echo.
+_UNIT_GROUPS = (
+    "km m cm mm metres metre meters meter miles mile mi ft feet foot inches inch yards yard yd mét".split(),
+    "kg g mg lb lbs oz kilograms kilogram grams gram pounds pound".split(),
+    "l L ml mL liter liters litre litres lít".split(),
+    "h min s hours hour minutes minute seconds second giờ phút giây".split(),
+    "°C °F K celsius fahrenheit kelvin".split(),
+)
+_QUANTITY = re.compile(r"(-?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?) ([\w°]+)")
+
+
+def _measurement(question):
+    if len(question) <= 180:
+        return _CONVERSION.fullmatch(question.strip())
+
+
+def conversion_args(question):
+    """Copy a single fully specified quantity without interpreting thousands separators."""
+    direct = _measurement(question)
+    if not direct or not any(direct[2] in units and direct[3] in units for units in _UNIT_GROUPS):
+        return None
+    if not re.fullmatch(r"-?[0-9]{1,9}(?:\.[0-9]{1,6})?", direct[1]) or re.fullmatch(
+            r"-?[1-9][0-9]{0,2}\.[0-9]{3}", direct[1]):
+        return None
+    return dict(value=float(direct[1]), from_unit=direct[2], to_unit=direct[3])
+
+
+def converted_answer(question, result):
+    """The built-in reports 'quantity unit = quantity unit'. Strip grouping only for number-only answers."""
+    direct = _measurement(question)
+    left, _, right = result.partition(" = ")
+    source, value = _QUANTITY.fullmatch(left), _QUANTITY.fullmatch(right)
+    if (not direct or not source or not value or source[2] != direct[2] or value[2] != direct[3]
+            or Decimal(source[1].replace(",", "")) != Decimal(direct[1].replace(",", "."))):
+        return None
+    return value[1].replace(",", "") if direct[4] else right
+
+
 def valid_measurement(question, args, result):
-    direct = re.fullmatch(r"(?:convert|đổi|chuyển|quy đổi)\s+(-?\d+(?:[.,]\d+)?)\s*([\w°]+)"
-                          r"\s+(?:to|into|sang|thành)\s+([\w°]+)[?.]?", question.strip(), re.I)
+    direct = _measurement(question)
     if not direct:
         return True
     try:

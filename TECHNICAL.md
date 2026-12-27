@@ -1257,6 +1257,25 @@ or `planning_mode: "off"` takes precedence. The legacy strategies `auto`, `fast`
 both fields keep direct generation. Summaries, client tool requests and
 continuations bypass the web planner.
 
+For verified, adaptive Standard plans, a single plain user message can supply all
+the inputs. The server recognizes its own default guidance and Balanced and Precise
+profiles. History, custom instructions, files, knowledge collections, plugins,
+SQL mode, mandatory calls, previews, approvals, resumes, explicit thinking,
+stop strings and response formats keep their normal paths.
+
+- For a literal arithmetic expression or a supported pair of measurement units,
+  the plan uses the permitted built-in calculator or unit converter. The call
+  goes through the same schema checks, limits, events, cache and checkpoints as
+  a model-selected call. If the result passes the local check and fits the output
+  limit, the server returns it with zero model tokens. A failed tool still enters
+  normal recovery. The converter can return just the number when requested.
+- A single explicitly supplied code can be copied verbatim without a model
+  generation. The code stays out of public step labels.
+- The writer receives no tool definitions for a standalone literal JSON assignment,
+  an exactly checkable percentage change or a supported ranking with specialist
+  roles. The normal writer and verification rules apply.
+  A separate lookup or export instruction prevents this optimization.
+
 Extra stream frames have empty choices and report the selected mode, plan labels and
 tool bindings, search outcomes, draft review stages and a final assessment. Search
 events share an event ID per call. Standard streams ordinary answers and buffers drafts
