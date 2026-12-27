@@ -115,12 +115,30 @@ and sheets from the file's real ones. The reply says which action it chose. Ques
 refusals such as “don't change the file” and requests for a text to read skip the menu.
 It costs one short extra answer from the model, and every change goes into a new copy.
 
-A request that names its rows by values of the attached table and by amounts, such as
-“Export the unpaid orders from Huế over 5 million”, needs no model (`office_values.rows()`).
-An amount without a column goes to the only column that holds amounts, and “5 triệu” and
-“5 million” become 5000000 unless a header has its own unit, such as “(million)”. The reply
-lists the conditions. A mix such as “the paid orders from Huế or Hà Nội” takes two requests. With any other word the model fills in up to four conditions. Each value
-that the request takes from the table and each amount has to be among them.
+A request that names its rows by values of the attached table, by amounts, by dates or as
+“the 5 largest” needs no model (`office_asked.rows()`): “Export the unpaid orders from Huế or
+Hà Nội between 2 and 5 million since June, sorted by Amount”. Vietnamese without accents works
+too. An amount without a column goes to the only column that holds amounts, and a date to the
+only column with dates. “5 triệu” and “5 million” become 5000000 unless a header has its own
+unit, such as “(million)”. A month without a year is of the year in that column, if there is
+only one. The reply lists the conditions. A mix that one filter can't do, such as “paid over 5
+million and unpaid over 1 million”, takes two requests. With any other word the model fills in
+up to four conditions. Each value that the request takes from the table and each amount has to
+be among them. The last word of a name finds everybody with it in a column of people: “the
+orders of An” are those of Trần Văn An and Nguyễn Văn An.
+
+One cell that a workbook request names by its row, “Mark 1003 as paid” or “Đổi số tiền của D003
+thành 2,5 triệu”, needs no model either (`office_change.py`), nor does a new column with a part
+of another one, “Add a VAT column that is 10% of Amount”, an empty “Notes” column, or columns to
+delete or keep, “Delete the Date column”. The name or number of the row has to stand in one row
+only.
+
+Pages and slides can also go: `organize_pdf (split)` takes `save`, which is `these` for the listed
+pages, `others` to remove them, `first` or `last` to move them there, or `all` to keep every page
+and rotate only the listed ones. Page
+-1 is the last, and an empty list takes all pages. `delete` of `edit_slides (edit)` lists slides
+to take out with their notes. `edit_word (edit)` adds a text at the end with `target=end`. For
+`extract_pdf_tables`, `page_number` 0 looks for the table in the first 50 pages.
 
 ### Selecting spreadsheet actions
 
@@ -659,7 +677,7 @@ Pass an `analysis` object to `profile_data` with `mode` set to `analyze` for a r
 - Use `kind` of `sum`, `mean`, `median`, `min`, `max`, `count`, `distinct`, `growth` or `percentage` with one exact `column`. Group any of these with `group_by`, an array of up to four headers. Counts and statistics exclude blanks. Growth uses the first and last nonblank values in source order. Percentage divides the sum of the chosen column by the sum of `total_column`. Both report percent units and reject a zero denominator.
 - `duplicates` returns repeated nonblank values and frequencies for one `column`. `lookup` returns the selected column for matching rows and requires filters. `profile` summarizes all columns or one selected `column`. Large previews are truncated.
 - Both `analysis` and `query` support a 1-based `header_row` or an A1 `cell_range` including its header. Use `locale` of `vi` for 1.234,50 and DD/MM/YYYY, or `en` for 1,234.50 and MM/DD/YYYY. Without a locale write dates in a filter as `2026-01-31`. Each text column then shows whether `25.000` means 25 thousand and whether `5/1/2026` is in January or in May, and a `note` in the result says how an unclear one was read. Numeric JSON values and numeric Excel cells are already numbers. Numeric magnitudes use decimal exponents from −100 to 100. Input and output table text is limited to 10 million characters.
-- Use up to eight `filters` with `match` set to `all` (AND, default) or `any` (OR). Set `exclude` to `true` to leave out the matching rows and keep all others, blank ones included. Each has `column`, `operator` and `value`. By default `eq`, `ne` and `contains` compare text, and `lt`, `lte`, `gt`, `gte` compare numbers. Choose `type` of `number` or `date` for typed comparisons. Use `blank` or `nonblank` without a value for missing data.
+- Use up to eight `filters` with `match` set to `all` (AND, default) or `any` (OR). Set `exclude` to `true` to leave out the matching rows and keep all others, blank ones included. Each has `column`, `operator` and `value`. By default `eq`, `ne` and `contains` compare text, and `lt`, `lte`, `gt`, `gte` compare numbers. `in` and `not_in` take a list of up to 50 texts as `value`. Choose `type` of `number` or `date` for typed comparisons. Use `blank` or `nonblank` without a value for missing data.
 
 For a raw XLSX range without a header, select one A1 rectangle up to 100 rows by 30 columns. This example treats every cell of B2:C8 as data.
 
@@ -773,7 +791,8 @@ with `match` set to `all` or `any`. For example, pass these changes to `write_ex
 | `remove_rows` | `rows` of `empty` or `duplicate`. The first of the repeated rows stays. |
 | `sort_rows` | Sort all rows below the header by the exact header `column`. `descending` of `true` puts the largest or newest first. Dates and amounts typed as text, such as `03/02/2026` or `1,200`, sort as dates and numbers. |
 | `add_row` | One row of `values` below the last row of data and above a total, whose sums then include it. Values are read like their column: `25.000` becomes 25000 beside Vietnamese amounts, and `05/03/2026` a real date beside real dates. A formula column continues by itself, with or without a value for it. |
-| `add_column` | Add a column `name` at the right that combines the headers `left` and `right` with an `operator` of `+`, `-`, `*` or `/`, as a formula in each row. |
+| `add_column` | Add a column `name` at the right that combines the headers `left` and `right` with an `operator` of `+`, `-`, `*` or `/`, as a formula in each row. Without the three the column is empty. |
+| `remove_columns` | `columns` by letter or exact header. The others close the gap, with their widths, formulas, titles, filter and print area. A column that a formula uses can't go. |
 | `mark_cells` | Fill the cells that match `operator` (`gt`, `gte`, `lt`, `lte`, `eq`, `ne` or `contains`) and `value` with a `color` name. Give an exact header as `column`, or `""` for the whole table. |
 | `hide_columns` | `columns` by letter or exact header. `show` of `true` shows them again. |
 | `rename_sheet` | The new `name`, up to 31 characters. |
@@ -817,8 +836,8 @@ For read-only formula diagnostics use `profile_data` with `"mode":"analyze"` and
 | `fill_word_template (mail_merge)` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
 | `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 distinct pages in order as a ZIP or with `single_pdf=true` as one PDF. Optional clockwise `rotate` takes 90, 180 or 270. For ruled, selectable-text tables set `page_number` and inclusive `end_page` for up to 20 consecutive pages with identical headers. Page and table numbers start at 1. |
 | `read_file (ocr)`, `fill_pdf_form` | Recognize a PDF page, PNG or JPEG locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
-| `redact_pdf` | Remove literal, searchable phrases by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
-| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables and notes, edit a title, a single body placeholder and notes together, or set `move_to` to the final slide number. Notes require notes permission. Slide numbers start at 1. |
+| `redact_pdf` | Remove literal, searchable phrases, also where one goes on in the next line, by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
+| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables, the numbers of charts, SmartArt and notes, edit a title, a single body placeholder and notes together, or set `move_to` to the final slide number. `delete` takes the numbers of slides to take out, with their notes. Notes require notes permission. Slide numbers start at 1. |
 | `apply_slide_template`, `edit_slides (chart)` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. A two-column CSV, TSV or XLSX with 1–20 data rows creates a native editable chart and requires chart permission. Explicit styling on individual shapes can override the theme. |
 | `search_content`, `extract_fields` | Search selected documents for a literal phrase with source locations, or extract labelled lines such as `City: Dublin` or `City = Dublin` and named PDF form values. Missing fields are null. |
 | `review_document (numbers)` | Compare up to 50 labelled report rows against a spreadsheet with unique labels in column one. Put each label and its numbers on one line or Word table row in spreadsheet order. Only matched rows are verified. Figures can be written as `1,234.50` or `1.234,50`. |

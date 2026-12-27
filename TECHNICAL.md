@@ -182,6 +182,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `chat_tools.py` | `TOOLS`, `about()`, `LOOKUPS` | What plans, checks, retries, saved plans and the registry know about each chat tool, one row a tool. |
 | `lookups.py` | `WebSearch`, `SearchDocuments`, `ReadDocument` | The server's tools that find sources: definition, call, what the model reads, numbered sources, errors. |
 | `sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `api_database.py` | `SqlServer`, `Session`, `QueryDatabase`, `Lookup` | Read-only questions to the tables of a SQL Server: connection, login and its rights; what the model is offered; the `SELECT` and the answer; the settings (§9.5). |
+| `accents.py` | `composed()` | Vietnamese letters whose accents are characters of their own, in texts and file names, as single letters. `office_tools/_accents.py` does it for Office files. |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `extract.py`, `raw_files.py` | `extract_text()`, `table_preview()`, `check_zip()`, `FileError` | PDF (pypdf), DOCX (python-docx), XLSX (openpyxl), text/code; first rows of big sheets; zip-bomb guard. Never trust the size a sheet gives (`<dimension>`): it is optional, and some programs always write `A1`. |
@@ -353,7 +354,8 @@ cues and retain original identifiers and values. A formula assignment needs an e
 destination. Grouped calculations and exports share the typed predicate parser in
 `office_excel_filters.py`, with the words for a comparison and for rows to leave out from
 `office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. Values and
-headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000. A plain
+headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000.
+`office_change.py` reads a change to one cell (“Mark 1003 as paid”) or a new column with a part of another one, and `office_asked.py` the rows that a request names by values, amounts and dates of the attached table, and `office_periods.py` the days, months and quarters in it. A plain
 group total or mean on a fully shown upload can still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
@@ -2962,6 +2964,10 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_real_excel.py` | Edits of workbooks as Excel and LibreOffice save them, and the saved results of their formulas |
 | `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
 | `test_office_comparisons.py`, `test_office_sorting.py`, `test_office_values.py` | Every way to say a comparison, an order or rows to leave out, in both languages; values of several words |
+| `test_office_pdf.py`, `test_office_slides.py`, `test_office_odd_files.py` | PDF forms with Vietnamese values, what a redacted copy really hides, tables and pages without a number; charts and SmartArt; charts with billions, merged cells, scans |
+| `test_loose_accents.py` | Files in which a Vietnamese letter and its accent are two characters |
+| `test_office_change.py` | Which cell or new column of a workbook a request names |
+| `test_office_asked.py` | Rows named by values, amounts, dates and order, read without the model: ranges, “or”, “except”, Vietnamese without accents, and what is left to the model |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
 | `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |

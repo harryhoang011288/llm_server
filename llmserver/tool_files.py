@@ -8,6 +8,7 @@ import time
 from typing import List, Optional
 
 from .accounts import read_json, write_json
+from .accents import composed
 from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB
 
 
@@ -37,7 +38,7 @@ class FileStore:
 
     @staticmethod
     def clean_name(name: str) -> str:
-        name = os.path.basename(str(name or "").replace("\\", "/")).strip()
+        name = composed(os.path.basename(str(name or "").replace("\\", "/")).strip())     # a Mac writes ễ as e with two marks
         name = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", name).strip(" .")
         if len(name) > FileStore.MAX_NAME:
             stem, dot, ext = name.rpartition(".")

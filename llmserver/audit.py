@@ -70,5 +70,5 @@ def write(db, username, ip, action, about="", once_in=0):
 
 def read(db, before=None, limit=100):
     rows = db.execute("SELECT n,t,username,ip,action,about FROM admin_log WHERE n<? ORDER BY n DESC LIMIT ?",
-                      (before or 2**62, limit)).fetchall()
+                      (min(before or 2**62, 2**62), limit)).fetchall()
     return [dict(zip(("n", "t", "username", "ip", "action", "about"), r)) for r in rows]
