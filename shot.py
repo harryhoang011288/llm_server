@@ -22,3 +22,8 @@ with sync_playwright() as p:
         pg.screenshot(path=f"shots/{name}.png")
         pg.evaluate("document.querySelector('#webSites').scrollIntoView()"); time.sleep(.3); pg.screenshot(path=f"shots/{name}2.png")
 s.stop()
+import base64
+for f in sorted(os.listdir("shots")):
+    if f.endswith(".png"):
+        t=base64.b64encode(open("shots/"+f,"rb").read()).decode()
+        for i in range(0,len(t),4000): print("IMG",f,t[i:i+4000])

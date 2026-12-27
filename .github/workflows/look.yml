@@ -17,9 +17,3 @@ jobs:
       - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
       - run: python -m playwright install --with-deps chromium
       - run: mkdir -p shots && python shot.py
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: shots
-          path: shots/
-          retention-days: 1
