@@ -1271,6 +1271,17 @@ resumed plans bypass it. Admin planning statistics include initial mode and
 outcome counts, generated tokens and separate draft and final text timings
 with nearest-rank p95. See [benchmark instructions](ANSWER_PLANS.md#measure-quality).
 
+The local writer can infer a native format for the same verified, tool-free Auto
+requests, independently of the label switch. An explicit `response_format`
+(including `text`), thinking or an Office handoff disables inference. A direct
+final JSON instruction with up to 12 simple fields selects `json_schema` when
+each type is scalar and `json_object` for untyped or composite fields. Only
+explicit exclusivity disallows additional properties. The schema carries no
+example values. The local reviewer checks a directly assigned boolean, null
+or bounded integer separately, with strict type checks. Only the writer and
+its possible correction receive this format. As with caller formats, a length
+limit stops generation without appending a second JSON fragment.
+
 Both an early request for missing information and a reviewer verdict of
 `waiting` produce `waiting_input`. Neither trains Auto. Durable chat turns
 retain up to eight plan versions, 32 final steps, the review and specialist
