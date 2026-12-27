@@ -430,7 +430,7 @@ def edit_pdf(a, see):
 def convert_file(a, see):
     base = {"file_id": a["file_id"], **({"filename": a["save_as"]} if a.get("save_as") else {})}
     if a["to"] == "excel":
-        return "pdf_extract_tables", {**base, "page_number": a.get("page", 1), **only(a, "table_number")}
+        return "pdf_extract_tables", {**base, "page_number": a.get("page", 0), **only(a, "table_number")}
     _exclude(a, "page", "table_number")
     return "file_convert", {**base, "target": a["to"]}
 

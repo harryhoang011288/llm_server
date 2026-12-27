@@ -15,8 +15,9 @@ from office_tools._excel_arithmetic import read_rows
 from office_tools._excel_edits import audit, edit, preview
 from office_tools._excel_navigation import inspect_sheets
 from office_tools._fields import FileId
-from office_tools._mcp_reports import font_path
+from office_tools._mcp_reports import font_path, office_font
 from office_tools._numbers import number
+from office_tools._order import groups as same_names
 from office_tools._tables import Day, create, data_rows, fits, in_order, index, noted, put, reader, save_book, workbook, worksheet
 from office_tools._xlsx import values
 
@@ -146,15 +147,14 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
         notes.append(note)
     key, metric = index(headers, group_by), index(headers, column)
     groups, labels = defaultdict(list), {}
-    for row in rows:
-        require(row[key] not in ("", None), "Missing group label. Filter blank labels first.")
+    for row, name in zip(rows, same_names([row[key] for row in rows])):
         value = row[metric]
         if value in ("", None):
             continue
         n = 1 if operation == "count" else read(value)
         require(n is not None, f"Column {column} contains non-numeric values.")
-        groups[str(row[key])].append(n)
-        labels[str(row[key])] = row[key]
+        groups[str(name)].append(n)
+        labels[str(name)] = name
     require(groups, "No nonblank values to aggregate.")
     reduce = {"sum": sum, "min": min, "max": max, "mean": lambda a: sum(a)/len(a), "count": len}[operation]
     results = sorted(((label, reduce(v)) for label, v in groups.items()), key=lambda r: r[1], reverse=order == "desc")
@@ -169,14 +169,38 @@ def data_aggregate(store, file_id: FileId, group_by: str, column: str,
             "groups": len(groups), "saved_rows": len(top), "preview_truncated": len(top) > 10, **noted(*notes)}
 
 
+def _write(draw, place, text, room, sizes, anchor="lm", two_lines=False):
+    """Writes a line of a chart as large as there is room for it, or as two small ones, since many names begin alike. Shortens what still doesn't fit."""
+    from PIL import ImageFont
+    fits = lambda words: draw.textlength(words, font=font) <= room
+    for size in sizes:
+        font = ImageFont.truetype(font_path(), size)
+        if fits(text):
+            break
+    words, lines = text.split(), [text]
+    if two_lines and len(words) > 1 and not fits(text):
+        cut = max((i for i in range(1, len(words)) if fits(" ".join(words[:i]))), default=1)
+        lines = [" ".join(words[:cut]), " ".join(words[cut:])]
+    for i, line in enumerate(lines):
+        while not fits(line):
+            line = line[:-2].rstrip() + "…"
+        draw.text((place[0], place[1] + (i - (len(lines)-1)/2) * size * 1.24), line, anchor=anchor, font=font, fill="#143858")
+
+
+def _amount(n):
+    """1,250,000,000 or 3.5, with two decimals at most unless all of it is behind them."""
+    return f"{n:,.0f}" if n == int(n) else f"{n:.3g}" if abs(n) < .01 else f"{n:,.2f}".rstrip("0").rstrip(".")
+
+
 @tool(writes=True)
 def chart_create(store, file_id: FileId, title: str, label_column: str = "", value_column: str = "",
                  sheet: str = "", filename: str = "Chart.png"):
     """Make a PNG bar chart from an XLSX/CSV/TSV (1–20 rows). For data_aggregate output, pass only file_id and title."""
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
 
     headers, rows, left_out = data_rows(store, file_id, sheet)
-    require(len(headers) >= 2 and 1 <= len(rows) <= 20, "Use query_data for 1–20 rows.")
+    require(len(headers) >= 2 and rows, "A chart needs a column with names and one with numbers.")
+    require(len(rows) <= 20, f"A chart has room for 20 rows, and this table has {len(rows)}. Ask for totals by one column, such as revenue by city, or save the 20 largest rows first.")
     x, y = index(headers, label_column or headers[0]), index(headers, value_column or headers[1])
     read, note = reader(headers, rows, headers[y])
     nums = [read(row[y]) for row in rows]
@@ -185,25 +209,18 @@ def chart_create(store, file_id: FileId, title: str, label_column: str = "", val
     scale = (hi-lo) or 1
     image = Image.new("RGB", (1280, 140+70*len(rows)), "white")
     draw = ImageDraw.Draw(image)
-    font = ImageFont.truetype(font_path(), 28)
-    heading = ImageFont.truetype(font_path(), 38)
-    require(len(title) < 150 and draw.textlength(title, font=heading) < 1200, "Use a shorter chart title.")
-    draw.text((35, 25), title, font=heading, fill="#143858")
+    title, labels = " ".join(title.split()), [" ".join(str(row[x]).split()) for row in rows]        # a line break in a cell
+    office_font(title + "".join(labels))
+    _write(draw, (35, 48), title, 1200, (38, 32, 26))
     zero = int(400 + 620*(-lo)/scale)
     draw.line((zero, 94, zero, image.height-30), fill="#657a8b", width=2)
-    for i, (row, n) in enumerate(zip(rows, nums)):
+    for i, (label, n) in enumerate(zip(labels, nums)):
         cy = 130 + 70*i
-        label = str(row[x])
-        require(len(label) < 100 and draw.textlength(label, font=font) < 355, "Use shorter chart labels.")
-        draw.text((35, cy), label, anchor="lm", font=font, fill="#143858")
+        _write(draw, (35, cy), label, 355, (28, 24, 20), two_lines=True)
         end = int(400 + 620*(n-lo)/scale)
         if end != zero:
             draw.rectangle((min(zero, end), cy-18, max(zero, end), cy+18), "#007d79" if n > 0 else "#ae4529")
-        amount = f"{n:,}"
-        if len(amount) > 12:
-            amount = f"{n:,.2f}"
-        require(draw.textlength(amount, font=font) < 210, "Use smaller units or fewer decimal places.")
-        draw.text((1245, cy), amount, anchor="rm", font=font, fill="#143858")
+        _write(draw, (1245, cy), _amount(n), 210, (28, 24, 20, 16, 12), "rm")
     buf = io.BytesIO()
     image.save(buf, "PNG")
     return {**store.save(filename, "png", buf.getvalue()), **noted(note, left_out)}

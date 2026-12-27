@@ -351,7 +351,7 @@ function suggestedTitle(message) {
 function sendMessage() {
   // requestSubmit() from Enter can bypass a disabled submit button.
   if ($("send").disabled) return;
-  const text = $("input").value.trim();
+  const text = $("input").value.trim().normalize("NFC");  // the server compares names and values with those in files
   if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!current) newChat();
   const message = { role: "user", createdAt: Date.now(), text, images: pendingImages, files: pendingFiles };
@@ -471,7 +471,7 @@ async function addFiles(files) {
       continue;
     }
     if (image) slots--;
-    const chip = { name: file.name, text: null, tokens: 0, loading: true };
+    const chip = { name: file.name.normalize("NFC"), text: null, tokens: 0, loading: true };
     pendingFiles.push(chip);
     batch.push({file, image, chip});
   }

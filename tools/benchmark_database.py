@@ -264,28 +264,39 @@ def holds(answer, needed):
 # ---------------------------------------------------------------- asking
 def serve(log, args):
     """Runs the server and writes down each call of the tool."""
-    from llmserver import cli, sql_lookup, sql_server
-    answer, rows = sql_lookup.answer, sql_server.Session.rows
+    from llmserver import cli, sql_lookup, sql_server, tool_recovery
+    answer, rows, start = sql_lookup.answer, sql_server.Session.rows, tool_recovery.Recovery.start
 
     def note(**what):
         with open(log, "a", encoding="utf-8") as f:
             f.write(json.dumps(what, ensure_ascii=False, default=str) + "\n")
 
     def noted(given, ctx):
-        start = time.monotonic()
+        began = time.monotonic()
         try:
             text = answer(given, ctx)
         except Exception as exc:
             note(args=given, error=str(exc))
             raise
-        note(args=given, result=text, seconds=round(time.monotonic() - start, 2))
+        note(args=given, result=text, seconds=round(time.monotonic() - began, 2))
         return text
+
+    def tried(self, name, raw, args, invalid, rnd):
+        """A call that never reaches the tool."""
+        try:
+            start(self, name, raw, args, invalid, rnd)
+        except (RuntimeError, ValueError) as exc:
+            invalid = invalid or str(exc)
+            raise
+        finally:
+            if invalid:
+                note(args={"tool": name, "written": str(raw)[:1500]}, error=invalid)
 
     def sent(self, sql, params=()):
         if " AS t0" in sql:
             note(sql=sql, params=list(params))
         return rows(self, sql, params)
-    sql_lookup.answer, sql_server.Session.rows = noted, sent
+    sql_lookup.answer, sql_server.Session.rows, tool_recovery.Recovery.start = noted, sent, tried
     sys.argv = ["llm_server.py", *args]
     cli.main()
 
@@ -359,8 +370,10 @@ def main():
         for number, (tables, chat, needed, *rows) in enumerate(questions(a.sql_mode), 1):
             if number not in only if only else number % parts != part % parts:
                 continue
-            client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
-                                                  encrypt=False, tables=ENGLISH if tables == "English" else VIETNAMESE)).raise_for_status()
+            saved = client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
+                                                  encrypt=False, tables=ENGLISH if tables == "English" else VIETNAMESE))
+            if saved.is_error:
+                raise SystemExit(f"{number}: the tables were not saved. {saved.text}")
             messages = []
             for question, need in zip(chat, needed):
                 log.write_text("", encoding="utf-8")

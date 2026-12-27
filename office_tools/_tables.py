@@ -317,6 +317,10 @@ def put(ws, rows, start="A1"):
     for i, row in enumerate(rows, r):
         for j, value in enumerate(row, c):
             cell = ws.cell(i, j)
+            if type(cell).__name__ == "MergedCell":
+                block = next(m for m in ws.merged_cells.ranges if cell.coordinate in m)
+                require(value in (None, ""), f"{cell.coordinate} is a part of the merged cells {block}, which hold one value. Write it to {block.start_cell.coordinate}.")
+                continue
             if isinstance(value, Day):
                 cell.value, cell.number_format = value.moment, value.format
                 continue

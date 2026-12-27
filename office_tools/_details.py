@@ -84,7 +84,7 @@ def split(rows, read):
                 continue
             unproven.append((i, len(data)))
         for c in columns:
-            if row[c] not in _BLANK and (n := read(c, row[c])) is not None:
+            if c < len(row) and row[c] not in _BLANK and (n := read(c, row[c])) is not None:
                 sums[c] += float(n)
         count += 1
         data.append(row)

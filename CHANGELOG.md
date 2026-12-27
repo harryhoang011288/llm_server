@@ -11,17 +11,38 @@
 - Leave paid and cancelled bills out of what is overdue or owed, and count an order once when a question goes through its lines. Revenue of a month could come out several times too large.
 - Keep two customers with the same name apart in a ranking of SQL Server tables. They were added together.
 - Read the conditions of a pasted SQL query: `N'Đã thanh toán'`, `[Total]`, `NOT`, `BETWEEN`, `LIKE`, `OR` between two values, `YEAR(…)`, `GETDATE()` and short names such as `c.Name`. `N'…'` found no row at all, and `NOT Status = 'Paid'` found the paid ones.
-- Compare quarters without a wrong period: a filter with the months of another quarter is sent back to the model.
+- Compare quarters without a wrong period: a filter with the months of another quarter is put right, and the answer says so.
+- Wait up to seven seconds for a SQL Server Express whose database is asleep. A question gave up after one second with “The company database can't be asked right now”, and **Connect** and **Save** in Settings at once.
 - Say that a column such as 2026 or “Order ID” is missing. The answer came from the closest name, 2025 or “Order date”.
 - Tell “chưa” (not yet) from “chứa” (contains) in filters of Excel files. “Lọc các đơn chưa thanh toán” could keep the paid ones as well.
 - Do what “Drop the rows where …”, “Remove the cancelled orders” and “Export the 5 largest orders” ask, with the rows of the attached file. The first was read as “never mind”, and for the others the model typed the table again. A request with two parts, such as “filter … and remove …”, asks which rows to keep when only one of them is clear.
 - Filter Excel and CSV files by a value of several words, such as “Thành phố là Hà Nội” or “Status is On hold”. These requests were refused with “Please quote the complete filter value”.
 - Work on requests about cancelled, unpaid or undelivered rows, such as “Lọc các đơn đã hủy”, “các đơn chưa được giao” and “the customers who did not pay”. These words were taken for “never mind”, and the file was left alone.
 - Save the right rows at once for requests like “Export the unpaid orders from Huế”, without the model. It could take minutes to type the table again, keep just the rows that should go, or use one of two conditions.
-- Keep both conditions of a request like “Filter the paid orders over 5000”. The file had the unpaid ones over 5000 as well.
+- Keep both conditions of a request like “Filter the paid orders over 5000”. The file had the unpaid ones over 5000 as well, like the file for “Export the paid orders sorted by amount”. For a chart or a PDF of some rows, the server asks you to save those rows first.
+- Tell “or” from “and” between conditions, as in “the unpaid orders or the ones over 5 million”.
 - Read “5 triệu”, “500k” and “5 million” in filters of Excel and CSV files. The request came back with “Write the amount with all its digits”.
+- Save the right rows for “the unpaid orders of An” when a customer's name is also an ordinary word. The name was taken for “an”, and the file had everybody's unpaid orders.
+- Take amounts between two values, dates, “except”, an order and the largest or newest rows in requests such as “Export the unpaid orders from Huế or Hà Nội between 2 and 5 million since June, sorted by Amount”. Many of them ended without a file.
+- Understand these requests in Vietnamese typed without accents, such as “loc cac don chua thanh toan tren 5 trieu ra excel”.
+- Ask which column is meant by “customers with more than 3 orders” or “đơn trên 30 ngày”. The file could have every row with an amount over 3.
+- Hide all of a text in a redacted PDF. A number or a word that a hyphen divides at the end of a line stayed readable, and so did names whose accents are characters of their own.
+- Read files that hold Vietnamese as letters with separate accents (“Unicode tổ hợp”), and file names from a Mac. They look like any other, but no column, value, word or name was found: “no column 'Trạng thái'; columns are: Mã, Trạng thái”.
+- Add up a name under one spelling. “Hà Nội” and “hà nội” were two cities, so the wrong one could come out on top. Rows without a name are a group of their own, and no longer stop an Office step.
+- Read lists of names with a comma in them, such as `Customer in ('Lê, An', 'Hà, Bình')`. The table tool added up the orders of An, and looked for dates and amounts such as `'1,000'` in vain.
+- Show Vietnamese in filled PDF forms. “Nguyễn Văn Ấn” was printed as “Nguy?n V?n ?n”.
+- Read the charts and SmartArt of a PowerPoint file. “What was the revenue in Q2?” found nothing on a slide with a chart.
+- Draw charts with amounts of a billion or more and with long names of companies. The answer was “Use smaller units or fewer decimal places” or “Use shorter chart labels”.
+- Find the table in a PDF when the request doesn't name its page. Only the first page was read.
+- Split a PDF into all its pages with “Tách từng trang thành file riêng”, and save a single page as a PDF instead of a ZIP.
+- Say which page of a scan was read, and how to get the next one. Asked for the text of a scan, the answer had the first page and said nothing about the others.
+- Sign in with a name or a password that has Vietnamese letters from every keyboard. The one of Windows types an accent as a character of its own, so a password from a phone was wrong there, and a new account with such a name was refused. “đạt” is now also “Đạt”.
+- Change nothing about an account when its new password is too short. The other changes were saved, though the page showed an error.
+- Say what is wrong when a step can't write into merged cells, save a scan as text, or show Vietnamese letters because the Linux server has no font with them.
 - Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
+- Answer “So sánh doanh thu quý 2 và quý 3” when the model writes the quarter in the wrong field, or makes the same mistake for both. The reply was “I wanted to use another tool, but this reply can't make more calls”.
 - Finish a comparison after one failed question to the tables. One try was left after an error, so the figure of the second quarter was missing.
+- Answer everybody who connects in the moment before an update takes over. A request that was still on its way got cut off.
 - Keep the **SQL** button on while the server starts again after an update.
 
 ## [1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0) — 2026-12-26

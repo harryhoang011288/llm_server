@@ -19,9 +19,9 @@ import math
 import re
 import statistics
 
-from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, composed_office, decode_text
 from office_tools import _area, _dates, _details, _numbers, _question, _xlsx
-from office_tools._order import letters
+from office_tools._order import groups as same_names, letters
 
 MAX_ROWS = 500_000
 MAX_CELLS = 5_000_000
@@ -55,7 +55,7 @@ def _attached(ctx):
             name = getattr(f, "name", "") or ""
             data = f.read() if callable(getattr(f, "read", None)) else getattr(f, "data", None)
         if data is not None:
-            out.append((name, data, None))
+            out.append((name, composed_office(data) if _ext(name) in ("xlsx", "xlsm") else data, None))
     if out:
         return out
     text = getattr(ctx, "user_text", "") or ""
@@ -533,9 +533,16 @@ def parse_where(t: Table, where):
             name, op = name[negated.end():], _NOT[op]
         col = find_col(t, name.strip("'\"`[]"), "the column in where")
         val = p[k + len(text):].strip()
-        val = val[1:-1].replace("''", "'") if op != "in" and op != "nin" and re.fullmatch(r"'(?:[^']|'')*'", val) else val.strip("'\"`")
+        val = val if op in ("in", "nin") else val[1:-1].replace("''", "'") if re.fullmatch(r"'(?:[^']|'')*'", val) else val.strip("'\"`")
         conds.append((col, op, val))
     return conds
+
+
+def listed(val):
+    """The values of in ('Smith, John', 'An'), in A, B and in [5, 7]. A comma between quotation marks belongs to the name."""
+    val = val[1:-1] if val[:1] + val[-1:] in ("()", "[]") else val
+    found = [m[1].strip() for m in re.finditer(rf"\s*({_QUOTED}|[^,]+)", val) if m[1].strip()]
+    return [v[1:-1].replace("''", "'") if re.fullmatch(_QUOTED, v) else v.strip("'\"") for v in found]
 
 
 _ORDER = (">", "<", ">=", "<=")
@@ -582,10 +589,6 @@ def _match(cell, op, val, ctype, number):
         return s == ""
     if op == "notempty":
         return s != ""
-    if op in ("in", "nin"):
-        listed = val[1:-1] if val[:1] + val[-1:] in ("()", "[]") else val  # 'in (A, B)' and 'in A, B'
-        opts = {x.strip().strip("'\"").lower() for x in listed.split(",")}
-        return (s.lower() in opts) == (op == "in")
     if op == "contains":
         return any(val.lower() in x.lower() for x in seen)
     if op == "ncontains":
@@ -606,16 +609,17 @@ def _match(cell, op, val, ctype, number):
             return {"=": a == b, "!=": a != b, ">": a > b, "<": a < b, ">=": a >= b, "<=": a <= b}[op]
     if ctype in ("number", "date") and op in _ORDER:
         return False                        # "n/a" in a number or date column
-    sl, vl = s.lower(), val.lower()
+    sl, vl = (" ".join(x.lower().split()) for x in (s, val))
     return {"=": sl == vl, "!=": sl != vl, ">": sl > vl, "<": sl < vl, ">=": sl >= vl, "<=": sl <= vl}[op]
 
 
-def apply_where(t: Table, conds):
-    if not conds:
-        return t.rows
-    types = {c: _col_type([r[c] for r in t.rows]) for c, _, _ in conds}
+def _tests(t: Table, conds, types):
+    """What to compare each cell with: [(column, operator, value, the value as a number)]. For a list, the value is a test for each of its values."""
     tests = []
     for c, op, v in conds:
+        if op in ("in", "nin"):
+            tests.append((c, op, _tests(t, [(c, "=", one) for one in listed(v)], types), None))
+            continue
         if c in t.days and op not in ("contains", "ncontains", "starts"):
             v = _dates.iso(v, t.days[c][0])  # a date in the request is written like the file's
         _check_value(t.header[c], op, v, types[c])
@@ -624,7 +628,19 @@ def apply_where(t: Table, conds):
             if style[1] is not None:
                 t.dots[c] = style
         tests.append((c, op, v, _number(v, t.dots.get(c, (False,))[0])))
-    return [r for r in t.rows if all(_match(r[c], op, v, types[c], n) for c, op, v, n in tests)]
+    return tests
+
+
+def apply_where(t: Table, conds):
+    if not conds:
+        return t.rows
+    types = {c: _col_type([r[c] for r in t.rows]) for c, _, _ in conds}
+
+    def hit(row, test):
+        c, op, v, n = test
+        return any(hit(row, one) for one in v) == (op == "in") if op in ("in", "nin") else _match(row[c], op, v, types[c], n)
+    tests = _tests(t, conds, types)
+    return [r for r in t.rows if all(hit(r, test) for test in tests)]
 
 
 def _period(v, period):
@@ -647,7 +663,7 @@ def aggregate(values, func):
     if func == "count":
         return sum(1 for v in values if _text(v) != "")
     if func == "count_distinct":
-        return len({_text(v).lower() for v in values if _text(v) != ""})
+        return len(set(same_names([_text(v) for v in values if _text(v) != ""])))
     nums = [x for x in (_num(v) for v in values) if x is not None]
     if not nums:
         return None
@@ -690,7 +706,7 @@ def _best_of(question, t, rows, args):
     if found is None:
         return None
     period = period if kinds[found] == "date" else None
-    groups = {_period(r[found], period) if period else _text(r[found]) for r in rows}
+    groups = {_period(r[found], period) for r in rows} if period else set(same_names([_text(r[found]) for r in rows]))
     if len(groups) < len(rows):       # Otherwise every row is a product of its own
         return dict(by=t.header[found], period=period, function=_question.added(args.get("function")))
 
@@ -771,10 +787,8 @@ def analyze(args, ctx):
             skipped = sum(1 for r in rows if _num(r[col]) is None)
             if skipped:
                 notes.append(f"{skipped:,} rows had no number in {t.header[col]} and were skipped")
-        key = (lambda r: _period(r[by], period)) if period else (lambda r: _text(r[by]) or "(empty)")
         groups = {}
-        for r in rows:
-            k = key(r)
+        for r, k in zip(rows, [_period(r[by], period) for r in rows] if period else same_names([_text(r[by]) for r in rows])):
             groups.setdefault(k, []).append(r)
         if across is None:
             res = [(k, aggregate([r[col] for r in g] if col is not None else [1] * len(g), func), len(g))
@@ -790,14 +804,15 @@ def analyze(args, ctx):
                 total = aggregate([r[col] for r in rows] if col is not None else [1] * len(rows), func)
                 text += f"\n\nAll groups together: {_fmt(total)}"
         else:
-            cols = sorted({_text(r[across]) or "(empty)" for r in rows}, key=letters)
+            side = dict(zip(map(id, rows), same_names([_text(r[across]) for r in rows])))
+            cols = sorted(set(side.values()), key=letters)
             if len(cols) > 12:
                 raise ValueError(f"{t.header[across]} has {len(cols)} different values; pivot needs 12 or fewer")
             body = []
             for k, g in groups.items():
                 cells = []
                 for c in cols:
-                    sub = [r for r in g if (_text(r[across]) or "(empty)") == c]
+                    sub = [r for r in g if side[id(r)] == c]
                     v = aggregate([r[col] for r in sub] if col is not None else [1] * len(sub), func) if sub else None
                     cells.append(v)
                 tot = aggregate([r[col] for r in g] if col is not None else [1] * len(g), func)

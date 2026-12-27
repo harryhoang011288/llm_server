@@ -2,6 +2,7 @@
 import asyncio
 import os
 import threading
+import time
 
 import uvicorn
 
@@ -131,12 +132,19 @@ class Server(uvicorn.Server):
     def port_changed(self, given):
         """The update's helper holds the port now: visitors who are still connected come back through it."""
         # Door.pause has already handed every accepted connection to the loop.
-        # Close idle keep-alives there and let active requests finish their bodies.
+        # Close idle keep-alives there and let active requests finish their bodies. The request of somebody
+        # who has only just connected is still on its way: wait a second for it.
         if given:
             async def retire():
-                for connection in list(self.server_state.connections):
+                here, end = self.server_state.connections, time.monotonic() + 1
+                new = {c for c in here if getattr(c, "cycle", c) is None}
+                for connection in here - new:
                     connection.shutdown()
-                await asyncio.sleep(0)
+                while new and time.monotonic() < end:
+                    await asyncio.sleep(0.02)
+                    new = {c for c in new & here if c.cycle is None}
+                for connection in list(here):
+                    connection.shutdown()
             asyncio.run_coroutine_threadsafe(retire(), self.door.loop).result(timeout=5)
         elif not self.should_exit and not self.door.closed:
             self.door.loop.call_soon_threadsafe(self.pace_restart)

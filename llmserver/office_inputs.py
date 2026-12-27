@@ -399,7 +399,7 @@ def _data_filter(step):
     fields.pop("query", None)
     fields.pop("other_file_id", None)
     headers = preview_headers(step.files[0], step.chat.body)
-    clause = row_comparison(step.question, headers)
+    clause = step.chat.condition or row_comparison(step.question, headers)
     sorting = step.says(r"\b(sort|sorted by|alphabetically by|sắp xếp)\b")
     if headers:
         for key in ("sort_by", "column"):
@@ -410,7 +410,7 @@ def _data_filter(step):
         step.required.extend(("column", "operation", "value"))
         if clause:
             bound.update(operation=clause["operator"], value=clause["value"])
-            if headers:
+            if headers or step.chat.condition:
                 bound["column"] = clause["column"]
     else:
         for key in ("column", "operation", "value"):

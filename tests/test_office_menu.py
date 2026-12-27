@@ -177,14 +177,47 @@ def test_several_conditions_are_never_half_done(ask, worker):
     where = lambda column, comparison, value: dict(column=column, comparison=comparison, value=value)
     done = ask(text + "Export the unpaid orders over 5 million from Huế to Excel", Model("none"), ("Orders.xlsx", made.getvalue()))
     assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]]
-    assert done.text.endswith("Kept the rows where Status is Unpaid and City is Huế and Amount is over 5000000.")
+    assert done.text.endswith("Kept the rows where Status is Unpaid and Amount is over 5000000 and City is Huế.")
     prompt = text + "Export the unpaid orders over 5 million from Huế to Excel for Mai"        # nobody in the table: the model has a look
     good = Model("none", conditions=[where("Status", "equal", "Unpaid"), where("City", "equal", "Huế"), where("Amount", "greater", "5 million")])
     done = ask(prompt, good, ("Orders.xlsx", made.getvalue()))
     assert [list(row) for row in book(worker[0], done.files[0]).active.values] == [table[0], table[2]] and "City is Huế" in done.text
+    either = Model("none", conditions=[where("Status", "equal", "Unpaid"), where("Amount", "greater", "5 million")])
+    assert not ask(prompt.replace("over 5 million from Huế", "or those over 5 million"), either, ("Orders.xlsx", made.getvalue())).files and "one or the other" in str(either.asked[-1])
     for part in (where("Amount", "greater", "5000000"), where("Status", "equal", "Unpaid")):
         half = Model("none", conditions=[part])
         assert not ask(prompt, half, ("Orders.xlsx", made.getvalue())).files and "Give one condition for each part" in str(half.asked[-1])
+
+
+@pytest.mark.parametrize("prompt,expected,said", [
+    ("Export the paid orders to Excel sorted by Amount", [2, 7], "Kept the rows where Status is Paid, sorted by Amount, lowest first."),
+    ("Sort the unpaid orders by Amount and save to Excel", [5, 9], "Kept the rows where Status is Unpaid, sorted by Amount, lowest first."),
+    ("Lọc đơn ở Huế sắp xếp theo Amount giảm dần rồi lưu ra Excel", [9, 7, 5], "Kept the rows where City is Huế, sorted by Amount, highest first."),
+    ("Remove the paid orders and sort by Amount, save to Excel", [5, 9], "Left out the rows where Status is Paid, sorted by Amount, lowest first."), ("Sort by Amount and save to Excel", [2, 5, 7, 9], "Created Filtered.xlsx."),
+    ("Export the paid orders from Huế sorted by Amount to Excel", [7], "Kept the rows where Status is Paid and City is Huế, sorted by Amount, lowest first."),
+    ("Export the orders from Huế or Vinh over 4 except the unpaid ones to Excel", [7], "Kept the rows where City is Huế or Vinh and Amount is over 4 and Status isn't Unpaid."),
+    ("Export the paid orders sorted by Amount for Mai to Excel", [2, 7], "Kept the rows where Status is Paid."),
+    ("Export the paid orders from Huế sorted by Amount for Mai to Excel", None, "Ask for this in two steps: first the rows to keep, then their order."),
+    ("Filter the rows where Amount is over 5 and calculate the total, save to Excel", None, "Ask for this in two steps: first the rows to keep, then their total."),
+    ("Export the paid orders to PDF", None, "Ask for this in two steps: first save the rows you want"), ("Draw a chart of the paid orders in Excel", None, "Ask for this in two steps: first save the rows you want")])
+def test_the_rows_of_a_sorted_file_a_chart_or_a_pdf(ask, worker, prompt, expected, said):
+    """"Export the paid orders sorted by Amount" saved the unpaid ones as well, and a chart showed them too."""
+    from openpyxl import Workbook
+    book_, made = Workbook(), io.BytesIO()
+    table = [["City", "Status", "Amount"], ["Huế", "Unpaid", 9], ["Huế", "Paid", 7], ["Vinh", "Paid", 2], ["Huế", "Unpaid", 5]]
+    for row in table:
+        book_.active.append(row)
+    book_.save(made)
+    text = '<file name="Orders.xlsx">\n## Sheet: Sheet\n' + "\n".join("\t".join(map(str, row)) for row in table) + "\n</file>\n\n"
+    done = ask(text + prompt, Model("none", sort_by="Amount"), ("Orders.xlsx", made.getvalue()))
+    assert said in done.text and [row[2] for f in done.files for row in book(worker[0], f).active.iter_rows(min_row=2, values_only=True)] == (expected or [])
+
+
+def test_a_chart_of_everything_needs_no_other_file():
+    table = [("a.xlsx", "## Sheet: S\nCity\tStatus\tTotal\nHuế\tPaid\t5\nVinh\tUnpaid\t6\nTotal\t\t11")]
+    for prompt in ("Draw a chart of Total by City in Excel", "Create an Excel file with a chart of Total for Paid and Unpaid", "Convert a.xlsx to PDF"):
+        messages = [{"role": "user", "content": f'<file name="a.xlsx">\n{table[0][1]}\n</file>\n\n{prompt}'}]
+        assert not OfficeChat.from_inputs(messages, ALL, [dict(id="a.xlsx", name="a.xlsx", preview=table[0][1])], False).unclear
 
 
 def test_a_rank_needs_a_word_for_it():
@@ -193,7 +226,7 @@ def test_a_rank_needs_a_word_for_it():
         assert ("top_rows" in office_menu.offered([{"name": "Orders.xlsx"}], ALL, prompt)) == offered
 
 
-@pytest.mark.parametrize("prompt", ["Give me a file with the 2 lowest Revenue", "Cho tôi file 2 dòng có Revenue thấp nhất"])
+@pytest.mark.parametrize("prompt", ["Give me a file with the 2 lowest Revenue", "Cho tôi file 2 dòng có Revenue thấp nhất, kèm lời khuyên"])
 def test_a_request_without_a_rule_is_not_refused(worker, monkeypatch, prompt):
     """The answer was "Specify the exact Excel action and target", though the chat has tools for it."""
     store = worker[0]

@@ -9,7 +9,7 @@ from . import state as shared
 from .api_generation import prepare_input
 from .workers import document
 from .extract import FileError, NoImageText, NoPdfText, MAX_FILE_CHARS, table_preview
-from .raw_files import MAX_FILE_BYTES
+from .raw_files import MAX_FILE_BYTES, composed
 from .tool_files import FileStore
 
 
@@ -39,7 +39,7 @@ def register(app, deps):
                 raise HTTPException(status_code=400, detail=str(e))
         truncated = len(text) > MAX_FILE_CHARS
         text = text[:MAX_FILE_CHARS].strip()
-        out = {"name": file.filename, "text": text, "chars": len(text),
+        out = {"name": file.filename and composed(file.filename), "text": text, "chars": len(text),
                "tokens_estimate": len(text) // 4 + 1, "truncated": truncated}
         if keep and shared.FILES:
             try:

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from office_tools import _numbers
 from office_tools import _question
 from office_tools._tables import MAX_CELLS, create
-from office_tools.analyze_table import _date_span, md_table, parse_where, ungrouped
+from office_tools.analyze_table import PERIODS, _date_span, listed, md_table, parse_where, ungrouped
 
 from . import state as shared
 from .sql_server import MOST, SHOWN, Source, folded, naming, people, quoted, short_names
@@ -213,9 +213,7 @@ class Select:
             some = f"({' OR '.join(likes)})"
             self.where.append(f"({text} IS NULL OR NOT {some})" if op == "ncontains" else some)
         elif op in ("in", "nin"):
-            listed = value[1:-1] if value[:1] + value[-1:] in ("()", "[]") else value
-            options = [v.strip().strip("'\"") for v in re.findall(r"'[^']*'|\"[^\"]*\"|[^,]+", listed)]
-            some = "(" + " OR ".join(self.equal(name, kind, sql, v) for v in options if v) + ")"
+            some = "(" + " OR ".join(self.equal(name, kind, sql, v) for v in listed(value)) + ")"
             if some == "()":
                 raise ValueError(f"list the values for {name}, like in (A, B)")
             self.where.append(f"({sql} IS NULL OR NOT {some})" if op == "nin" else some)
@@ -340,10 +338,12 @@ class Lookup:
                 self.conditions = parse_where(source, source.plain(where))
             except ValueError as exc:
                 raise ValueError(str(exc).replace("ambiguous", "unclear")) from None
+            if right := self.right_quarter(args):
+                self.args = args = right
+                where = " and ".join(f"{source.header[i]} {op} {' or '.join(v) if isinstance(v, (list, tuple)) else v}" for i, op, v in self.conditions)
             for condition in self.conditions:
                 self.select.add(*condition)
         self.where = f" where {where}" if self.conditions else ""
-        self.right_quarter()
         self.settle(args)
         if args["operation"] == "group" and args.get("by") in (None, ""):
             by = self.grouping(args)
@@ -371,8 +371,12 @@ class Lookup:
 
     def grouped(self, args):
         """What to group by can stand under across or column: "column": "OrderDate", "period": "month", "columns": ["Total"].
-        What stands under by can be a year, or the customers to count."""
-        by = str(args.get("by") or "").strip()
+        What stands under by or period can be a year or a quarter, and under by the customers to count."""
+        by, period = str(args.get("by") or "").strip(), str(args.get("period") or "").strip()
+        if period and period not in PERIODS:
+            if not (named := PERIOD_NAMES.get(folded(period))) and not quarter(period) and not _date_span(period):
+                raise ValueError(f"period is {', '.join(PERIODS)}, not {period!r}. For one of them, put it in where, such as 2026-Q2")
+            args = {**args, "period": named} if named else {**args, "period": None, "where": f"{args['where']} and {self.whole(period)}" if args.get("where") else period}
         if by and not re.search(r"[^\W\d_]{3}", by) and (quarter(by) or _date_span(by)):
             args = {**args, "by": None, "where": f"{args['where']} and {self.whole(by)}" if args.get("where") else by}
         elif by and args["operation"] == "group" and args.get("function") == "count_distinct" and args.get("column") in (None, "", "*") and not args.get("period"):
@@ -766,22 +770,37 @@ class Lookup:
         # Small models count a list of thirteen customers as twelve.
         return text + (f"\n\nAll groups together: {self.say(total)}" if total is not None else "") + ("" if period or groups < 4 else f"\n{self.many(groups)} different {title}")
 
-    def right_quarter(self):
-        """Asked for the second quarter in Vietnamese, the 4B wrote June to September, and gave that figure."""
+    def right_quarter(self, args):
+        """Asked for the second quarter in Vietnamese, the 4B wrote June to September, and gave that figure. Told about it, it
+        sometimes gave up. So the months are put right here: the call to go on with, or None if nothing was wrong."""
         text = folded(self.asked)
         asked = {int(q) for q in re.findall(r"\b(?:quy|quarter|q) ?([1-4])\b", text) + re.findall(r"\b(?:quy|quarters?|q) ?[1-4] ?(?:va|and|&|,|voi|vs) ?([1-4])\b", text)}
         if not asked or re.search(r"\b(?:truoc|sau|previous|last|next)\b", text):
             return
+        least = 75 if re.search(r"\b(?:thang|tuan|ngay|months?|weeks?|days?)\b", text) else 45      # one month at a time is fine, May and June aren't
         for i in {c[0] for c in self.conditions if self.source.fields[c[0]].column.kind == "date"}:
             low, high = None, None
             for op, value in [c[1:] for c in self.conditions if c[0] == i and c[1] in ("<", "<=", ">", ">=")]:
                 span = self.select.span(self.source.header[i], cleaned(value))
                 low, high = (span[op == ">"], high) if op[0] == ">" else (low, span[op == "<="])
-            if low and high and 75 < (high - low).days < 367 and (low.day, high.day) == (1, 1) and (
+            for value in [c[2] for c in self.conditions if c[0] == i and c[1] == "in"]:     # June, July, ..., November
+                spans = [self.select.span(self.source.header[i], v) for v in listed(value)]
+                low, high = min((s[0] for s in spans), default=None), max((s[1] for s in spans), default=None)
+            if low and high and least < (high - low).days < 367 and (low.day, high.day) == (1, 1) and (
                     not all(any(low <= dt.datetime(year, 3 * q - 2, 1) < high for year in (low.year, low.year + 1)) for q in asked) if (high - low).days > 125 else
-                    low.month not in {3 * q - 2 for q in asked} or (high - low).days > 93):
+                    low.month not in {3 * q - 2 for q in asked} or not 89 < (high - low).days < 93):
+                years = {int(y) for y in re.findall(r"\b20\d\d\b", text)} or {low.year}
+                by = args.get("by") in (None, "")
+                with suppress(ValueError):
+                    by = by or self.source.find(args["by"]) == i
+                if len(years) == 1 and (len(asked) == 1 or by and args["operation"] in ("total", "group")):
+                    name, year, first, last = self.source.header[i], min(years), min(asked), max(asked)
+                    self.conditions = [c for c in self.conditions if c[0] != i] + (
+                        [(i, "=", f"{year}-Q{first}")] if first == last else [(i, ">=", f"{year}-Q{first}"), (i, "<=", f"{year}-Q{last}")])
+                    self.notes.append("the months in where were of another quarter, so they were put right: " + ", ".join(f"{year}-Q{q}" for q in sorted(asked)))
+                    return args if first == last else {**args, "operation": "group", "by": name, "period": "quarter"}
                 month = "January April July October".split() + "March June September December".split()
-                quarters = "; ".join(f"quarter {q} is {month[q - 1]} to {month[q + 3]}, written {self.source.header[i]} = {low.year}-Q{q}" for q in sorted(asked))
+                quarters = "; ".join(f"quarter {q} is {month[q - 1]} to {month[q + 3]}, written {self.source.header[i]} = {low.year if len(years) == 1 else 'YYYY'}-Q{q}" for q in sorted(asked))
                 raise ValueError(f"these are the wrong months: {quarters}. Correct where")
 
     def cut_off(self, by, period):

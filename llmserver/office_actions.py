@@ -538,10 +538,11 @@ def _split_pdf(step):
     step.bound["single_pdf"] = bool(re.search(
         r"\b(?:(?:one|a) (?:(?:single|new|separate) ){1,2}pdf|one pdf|(?:as|to|into) a pdf|one (?:pdf )?file|"
         r"its own (?:file|pdf)|"
-        r"một (?:bản |tệp |file )?pdf|(?:bản |tệp |file )?pdf (?:mới|riêng)|chung một tệp)\b",
+        r"một (?:bản |tệp |file )?pdf|(?:bản |tệp |file )?pdf (?:mới|riêng)|(?:một )?(?:bản|tệp|file) (?:mới|riêng)|(?:a|one) new file|chung một tệp)\b",
         text))
-    if re.search(r"\b(?:each (?:page )?(?:in|as|to|into)|each page|per page|one page per|"
-                 r"separate (?:files|pdfs)|mỗi trang|từng trang|mỗi (?:file|tệp))\b", text):
+    apart = re.search(r"\b(?:each (?:page )?(?:in|as|to|into)|(?:each|every) page|per page|one page per|by page(?! \d)|(?:into|in) (?:single|separate|individual) pages?|"
+                      r"separate (?:files|pdfs)|mỗi trang|từng (?:trang|file|tệp)|mỗi (?:file|tệp))\b", text)
+    if apart:
         if re.search(r"\b(?:single pdf|chung một|duy nhất)\b", text):
             raise ValueError("Choose either one combined PDF or one file per page.")
         step.bound["single_pdf"] = False
@@ -552,7 +553,9 @@ def _split_pdf(step):
             raise ValueError("Specify a clockwise rotation of 90, 180 or 270 degrees.")
         step.bound["rotate"] = int(rotation[1])
         text = text[:rotation.start()] + text[rotation.end():]
-    step.bound["pages"] = ordered_pages(text)
+    step.bound["pages"] = [] if apart and not re.search(r"\d", text) and not positions(text, "page") and not EXCLUSION.search(text) else ordered_pages(text)
+    if len(step.bound["pages"]) == 1 and not re.search(r"\bzip\b", text):
+        step.bound["single_pdf"] = True
 
 
 def _ocr(step):
@@ -577,7 +580,7 @@ def _pdf_table(step):
             raise ValueError("Specify a single page range.")
         step.bound.update(page_number=int(pages[1]), end_page=int(pages[2]))
     else:
-        step.bound["page_number"] = page_number(text, 1)
+        step.bound["page_number"] = page_number(text, 0)
     found = re.search(r"(?:table|bảng)\s*(?:#|số)?\s*(\d{1,5})\b", text)
     step.bound["table_number"] = int(found[1]) if found else 1
     ordinals = [("first", "nhất"), ("second", "hai"), ("third", "ba"), ("fourth", "tư"), ("fifth", "năm")]
@@ -715,7 +718,9 @@ def readout(name, data):
     if name == "word_compare":
         return (data["diff"] or "No text differences.") + ("\nDiff truncated." if data["truncated"] else "")
     if name == "pdf_ocr":
-        return data["text"] + ("\nText truncated." if data["truncated"] else "") + "\n\nCheck OCR against the original."
+        more = data.get("pages", 1) > 1
+        return (f"Page {data['page']} of {data['pages']}\n\n" if more else "") + data["text"] + ("\nText truncated." if data["truncated"] else "") + (
+            "\n\nCheck OCR against the original." + f" For another page, ask for example: OCR page {data['page'] % data['pages'] + 1}." * more)
     if name == "ppt_read":
         return "\n\n".join(f'Slide {s["slide"]}\n{s["text"]}\nSpeaker notes\n{s["notes"]}' for s in data["slides"])
     if name == "office_search_content":

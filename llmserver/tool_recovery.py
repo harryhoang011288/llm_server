@@ -40,7 +40,7 @@ def total_hint(args, messages, ctx):
 
 class Recovery:
     """State belongs to one invocation. Never repeat a dispatched call. The second failure of a tool closes it. A changed call that
-    works doesn't: one wrong name must not keep a comparison from its second figure."""
+    works doesn't: one wrong name must not keep a comparison from its second figure. Calls side by side that fail are one failure."""
 
     def __init__(self):
         self.closed = set()
@@ -48,7 +48,7 @@ class Recovery:
         self.seen = set()
 
     def start(self, name, raw, args, invalid, rnd):
-        if name in self.closed or self.failed.get(name) == rnd:
+        if name in self.closed:
             raise RuntimeError("This tool is unavailable after an earlier failure")
         if invalid:
             try:
@@ -68,7 +68,7 @@ class Recovery:
         ambiguous = "ambiguous" in reason.casefold() or "select one upload" in reason.casefold()
         safe = (plugin is not None and plugin.source == "built-in" and reads(name) and plugin.requires != "web"
                 and isinstance(error, (ValueError, SyntaxError)) and not ambiguous
-                and name not in self.failed and name not in self.closed and rnd + 1 < TOOL_ROUNDS)
+                and self.failed.get(name, rnd) == rnd and name not in self.closed and rnd + 1 < TOOL_ROUNDS)
         if safe:
             self.failed[name] = rnd
         else:

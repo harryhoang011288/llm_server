@@ -353,7 +353,8 @@ cues and retain original identifiers and values. A formula assignment needs an e
 destination. Grouped calculations and exports share the typed predicate parser in
 `office_excel_filters.py`, with the words for a comparison and for rows to leave out from
 `office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. Values and
-headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000. A plain
+headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000.
+`office_asked.py` reads the rows that a request names by values, amounts and dates of the attached table, and `office_periods.py` the days, months and quarters in it. A plain
 group total or mean on a fully shown upload can still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
@@ -1625,7 +1626,7 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
   puts the groups in the order asked for. The result says what was changed and how to get the other one.
 - **Nothing is counted twice:** an order's total that a call adds up for the order's lines is asked from the table of the orders, or refused
   with a hint when the filter needs the lines (`Lookup.once()`). Two people with one name are two groups, told apart by their key
-  (`namesakes()`, `apart()`). A quarter whose filter holds other months is refused (`right_quarter()`).
+  (`namesakes()`, `apart()`). Other months than those of the quarter that the question names are put right, or refused when only the model can tell (`right_quarter()`).
 - **Conditions of a pasted query:** `analyze_table`'s `parse_where()` reads `N'…'`, brackets, `NOT`, `BETWEEN`, `LIKE` and `OR` between
   values of one column. `Lookup.dates()` turns `YEAR(…)`, `MONTH(…)`, `GETDATE()`, `DATEADD` and `CAST` into periods, and `Source.plain()`
   the short names of its tables (`c.Name`) into real ones.
@@ -1647,7 +1648,8 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
-- **A second try:** a connection that can't be made for a question is tried once more after a second, though not with a wrong password (`SqlServer.open()`).
+- **A second try:** a connection that is refused is tried again for up to seven seconds, since SQL Server Express closes a database that
+  nobody uses. If nothing answers at all, a question tries once more and the settings page doesn't. A wrong password is never tried twice (`SqlServer.open()`).
 - **Values** come back as in the other tables: dates as YYYY-MM-DD, exact decimals, `bit` as yes and no. Vietnamese in `varchar` columns with
   code page 1258 keeps its marks in two characters, so a filter looks for both spellings.
 - **Errors:** the member reads one plain sentence. The address, the login and SQL Server's own words are only for the admin, in Settings and
@@ -2675,7 +2677,7 @@ notes and the recent unsummarized turns are unchanged.
    creates its own socket helper under its virtual account. The installer monitors cancellation
    through an authenticated loopback connection, so Winsock never has to transfer a listener to
    the administrator. Desktop mode uses a private pipe or Unix socket.
-   `Door.pause` finishes pending accepts. The server retires keep-alives and checks requests through final
+   `Door.pause` finishes pending accepts. The server retires keep-alives, waits up to a second for the first request of a new connection, and checks requests through final
    delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
    acknowledgement, release the helper and keep the existing server. See [update limits](INSTALL.md#live-upgrade-limits).
    New connections wait in the OS backlog. The replacement inherits the listeners but does not accept until
@@ -2917,6 +2919,9 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_real_excel.py` | Edits of workbooks as Excel and LibreOffice save them, and the saved results of their formulas |
 | `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
 | `test_office_comparisons.py`, `test_office_sorting.py`, `test_office_values.py` | Every way to say a comparison, an order or rows to leave out, in both languages; values of several words |
+| `test_office_pdf.py`, `test_office_slides.py`, `test_office_odd_files.py` | PDF forms with Vietnamese values, what a redacted copy really hides, tables and pages without a number; charts and SmartArt; charts with billions, merged cells, scans |
+| `test_loose_accents.py` | Files in which a Vietnamese letter and its accent are two characters |
+| `test_office_asked.py` | Rows named by values, amounts, dates and order, read without the model: ranges, “or”, “except”, Vietnamese without accents, and what is left to the model |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
 | `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |
@@ -3256,6 +3261,8 @@ questions. An answer is right when it holds the known figures and names, and non
 | 7 | 32 of 34 | The web searched for the employee before the tables. Once the database didn't answer; a connection is tried twice since then |
 | 8, names looked up first | 33 of 36 | The largest single line for the product that sold most, overdue bills with the paid ones, a comparison of quarters given up after a wrong filter |
 | 9, in SQL mode | 34 of 36 | Overdue bills with the paid ones, no customers in “can tho” because of the missing accents |
+| 10, the 13 hardest on five machines | 60 of 65 | The comparison of quarters three times: wrong months, a date added up, given up after an error. The product that sold least twice |
+| 11, in SQL mode, four of them on seven machines | 25 of 28 | The same comparison given up twice after an error; the server puts the months right since then. A database that was still opening, now waited for |
 
 - **Names and the web:** in rounds 1, 3, 6 and 7 the web was searched for the employee whose salary was asked. Since names are looked up first
   and the model is told where people are, no answer of round 8 did, nor any of 24 more about an employee's or a customer's details.
@@ -3265,6 +3272,8 @@ questions. An answer is right when it holds the known figures and names, and non
 - **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
   a figure that matters. Questions that a round didn't reach aren't counted.
 - **Time:** one to four minutes for an answer on this processor, about two and a half on average.
+- **Rows of an attached workbook:** in 43 requests for some rows of a table of 60, such as “Remove the cancelled orders and save to Excel”, 35 files
+  were right. Of the others, two had wrong rows (“or” read as “and”, put right since then) and six requests got no file. Most took less than a second.
 - **Not measured:** a 9B model, more than five tables at once, and tables with names that say nothing.
 
 ---
