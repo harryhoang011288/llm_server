@@ -24,14 +24,14 @@ def rows(lang):
     return [[*r[:4], STATES[lang][r[4]], r[5]] for r in ROWS]
 
 
-ASKS = [("en", "Export the unpaid orders of An to Excel", lambda r: r[4] == 1 and r[2].endswith(" An")),
-        ("vi", "Cho anh xin danh sách khách còn nợ, file Excel nhé", lambda r: r[4] == 1),
-        ("vi", "Lọc giúp mình mấy đơn của chị Giang trong tháng 6", lambda r: r[2] == "Phạm Thu Giang" and "2026-06" <= r[1] < "2026-07"),
-        ("en", "Which orders are still open? Export them", None),
-        ("vi", "Xuất các đơn không phải của Hà Nội ra Excel", lambda r: r[3] != "Hà Nội"),
-        ("en", "Pull the cancelled orders into a separate spreadsheet", lambda r: r[4] == 2),
-        ("vi", "Tạo file gồm 5 khách có tổng tiền cao nhất", None),
-        ("en", "Export orders with an amount under a million that were paid", lambda r: r[5] < 1_000_000 and r[4] == 0)]
+ASKS = [("vi", "Lọc giúp mình mấy đơn của chị Giang trong tháng 6", lambda r: r[2] == "Phạm Thu Giang" and "2026-06" <= r[1] < "2026-07"),
+        ("en", "Export orders with an amount under a million that were paid", lambda r: r[5] < 1_000_000 and r[4] == 0),
+        ("en", "Make me a sheet with just the unpaid stuff from Huế", lambda r: r[4] == 1 and r[3] == "Huế"),
+        ("vi", "Lấy ra các đơn quý 3 mà khách chưa trả tiền, lưu Excel", lambda r: r[4] == 1 and "2026-07" <= r[1] < "2026-10"),
+        ("en", "Filter for Hân and Bình, only paid ones, and save it", lambda r: r[2] in ("Võ Gia Hân", "Đặng Thị Bình") and r[4] == 0),
+        ("vi", "Cho mình file Excel các đơn từ 5 triệu trở lên ở Đà Nẵng với Cần Thơ", lambda r: r[5] >= 5_000_000 and r[3] in ("Đà Nẵng", "Cần Thơ")),
+        ("en", "I need all the orders we cancelled in the first quarter as a spreadsheet", lambda r: r[4] == 2 and r[1] < "2026-04"),
+        ("vi", "Xuất danh sách đơn hàng tháng 5 và tháng 6 ra Excel", lambda r: "2026-05" <= r[1] < "2026-07")]
 
 
 def doc(text):
@@ -92,17 +92,14 @@ def words(name, data):
 
 CONTRACT = ["ACME ký hợp đồng với bà Trần Thị Hoa ngày 5 tháng 3 năm 2026.", "ACME giao hàng trong vòng 10 ngày.", "Thanh toán trong vòng 30 ngày kể từ ngày nhận hàng."]
 FORM = "0901234567"
-OTHERS = [("Report.pdf", "Xóa trang 3", lambda t: "[4 pages" in t and "number 3" not in t), ("Report.pdf", "Bỏ trang cuối đi giúp mình", lambda t: "[4 pages" in t and "number 5" not in t),
-          ("Report.pdf", "I don't need page 2, please take it out", lambda t: "[4 pages" in t and "number 2" not in t), ("Report.pdf", "Trang 1 bị ngược, xoay lại 180 độ", lambda t: "[5 pages, turned [180, 0" in t),
-          ("Report.pdf", "Che giúp mình số điện thoại trong file", lambda t: "0901" not in t), ("Report.pdf", "Give me only pages 2 and 4", lambda t: "[2 pages" in t),
-          ("Hợp đồng.docx", "Dịch hợp đồng này sang tiếng Anh", lambda t: "2026" in t and "ngày" not in t and "30" in t), ("Hợp đồng.docx", "Translate this contract into English", lambda t: "2026" in t and "ngày" not in t),
-          ("Hợp đồng.docx", "Thêm vào cuối hợp đồng một câu về bảo mật thông tin", lambda t: "30 ngày" in t and len(t.split("\n")) >= 5), ("Hợp đồng.docx", "Thêm vào cuối hợp đồng câu: Hợp đồng có hiệu lực từ ngày ký.", lambda t: t.rstrip().endswith("từ ngày ký.")),
-          ("Hợp đồng.docx", "Sửa tên bà Hoa thành Trần Thị Hòa", lambda t: "Trần Thị Hòa" in t and "Hoa" not in t), ("Hợp đồng.docx", "Xóa đoạn cuối", None),
-          ("Slides.pptx", "Xóa slide 4", lambda t: "Contact" not in t and "Prices" in t), ("Slides.pptx", "Add a slide about our prices: Basic 10, Pro 20", None), ("Slides.pptx", "Dịch slide sang tiếng Việt", lambda t: "Welcome" not in t),
-          ("Slides.pptx", "Viết ghi chú cho slide 3: nhắc khách về giảm giá", lambda t: "Prices" in t),
-          ("Orders.xlsx", "Thêm cột VAT bằng 10% của Số tiền", lambda t: "VAT" in t and "*0.1" in t), ("Orders.xlsx", "Đổi trạng thái đơn D003 thành Đã hủy", lambda t: "Đã hủy" in next(x for x in t.split("\n") if x.startswith("D003"))),
-          ("Orders.xlsx", "Thêm cột Ghi chú để trống", None), ("Orders.xlsx", "Tô vàng các đơn chưa thanh toán", None), ("Orders.xlsx", "Đơn D005 khách trả rồi, cập nhật giúp mình", None),
-          ("Orders.xlsx", "Tính tổng tiền theo khách hàng, lưu ra Excel", lambda t: "Võ Gia Hân" in t and len(t.split("\n")) in (7, 8)), ("Orders.xlsx", "Tách mỗi thành phố thành một sheet", None), ("Orders.xlsx", "Xóa cột Ngày", None)]
+OTHERS = [("Orders.xlsx", "Xóa cột Ngày", lambda t: "Ngày" not in t and "Số tiền" in t), ("Orders.xlsx", "Get rid of the date and city info, I don't need those columns", lambda t: "Ngày" not in t and "Thành phố" not in t and "Số tiền" in t),
+          ("Orders.xlsx", "Thêm cột Ghi chú để trống", lambda t: "Ghi chú" in t), ("Orders.xlsx", "Đơn D005 khách trả rồi, cập nhật giúp mình", lambda t: "Đã thanh toán" in next(x for x in t.split("\n") if x.startswith("D005"))),
+          ("Orders.xlsx", "Tính tổng tiền theo thành phố rồi lưu ra Excel", lambda t: "Đà Nẵng" in t and len(t.split("\n")) in (5, 6)), ("Orders.xlsx", "Make the header bold and freeze it", None),
+          ("Orders.xlsx", "Sort by date, newest first", None), ("Orders.xlsx", "Đổi tên cột Mã thành Mã đơn", lambda t: t.startswith("Mã đơn\t")),
+          ("Report.pdf", "Give me only pages 2 and 4", lambda t: "[2 pages" in t), ("Report.pdf", "Put the last page first", None),
+          ("Report.pdf", "Lấy bảng trong file PDF này ra Excel", lambda t: "Chair" in t), ("Report.pdf", "Hide Maria's name and number", lambda t: "0901" not in t and "Maria" not in t),
+          ("Hợp đồng.docx", "Đổi 10 ngày thành 15 ngày", lambda t: "15 ngày" in t and "10 ngày" not in t), ("Hợp đồng.docx", "Change ACME to Globex everywhere", lambda t: "Globex" in t and "ACME" not in t),
+          ("Slides.pptx", "Change the title of slide 2 to Roadmap", lambda t: "Roadmap" in t and "Three goals" in t), ("Slides.pptx", "Remove the pricing slide", lambda t: "Prices" not in t and "Contact" in t)]
 
 
 def main():
