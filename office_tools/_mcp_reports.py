@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 
 from pydantic import Field
 
-from llmserver.extract import extract_text
+from llmserver.extract import FileError, extract_text
 from llmserver.office_base import OfficeError, require, tool
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB
 from office_tools._fields import Body, Chars, FileId, Offset
@@ -218,7 +218,10 @@ def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", 
             return {**store.save(name, target, output), "renderer": "LibreOffice"}
         return store.save(name, target, render(word(store, file_id)))
     raw = store.read(file_id, {"docx", "pdf"})
-    return store.save(name, target, extract_text(store.get(file_id)["name"], raw).encode("utf-8"))
+    try:
+        return store.save(name, target, extract_text(store.get(file_id)["name"], raw).encode("utf-8"))
+    except FileError as exc:
+        raise OfficeError("UNREADABLE", str(exc)) from exc
 
 
 @tool(writes=True)
