@@ -12,7 +12,8 @@ from .web_pages import read_page
 from .web_ranking import HOME, focus, read_query
 from .websearch import FULL_PAGE, safe_get
 
-GOOD, CLEAR, AHEAD = 3.4, 2.6, .4      # the best page is enough with the first score, or with the second and that much before the next
+# The best page is enough with this score, if its title has so much of the question or it is that much before the next one.
+GOOD, TITLED, AHEAD = 2.6, .5, .4
 NEW_DAYS = 3                # for a question about something new, one of the best three is at most this old
 KEPT, KEPT_NEW = 6 * 3600, 600      # seconds for which a stored text is taken instead of reading the page again (for news)
 
@@ -31,7 +32,7 @@ def enough(found: List[dict], recent: bool, now=None) -> bool:
     if not found or recent and not any(now - (r.get("published") or 0) < NEW_DAYS * 86400 for r in found[:3]):
         return False
     best, second = found[0]["score"], found[1]["score"] if found[1:] else 0
-    return best >= GOOD or best >= CLEAR and best - second >= AHEAD
+    return best >= GOOD and (found[0]["titled"] >= TITLED or best - second >= AHEAD)
 
 
 class OwnSearch:

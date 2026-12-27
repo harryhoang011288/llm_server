@@ -1811,9 +1811,9 @@ versions must match. Vietnamese words with accents count in full only for the sa
 The weights were fitted on 640 questions with a known answer (Natural Questions with 108,593 Wikipedia articles, and an index of
 350,000 English and Vietnamese ones) and checked on 500 others.
 
-**When it is enough.** The best page scores at least 3.4, or 2.6 with a clear distance to the second. A website asked for by its name
-is enough. For something new, one of the best three pages must be at most three days old. Otherwise the backup is asked,
-and also when the best page was only known by a link and can't be opened now.
+**When it is enough.** The best page scores at least 2.6, and either its title says half of the question (rare words count more) or
+the next page is clearly behind. A website asked for by its name is enough. For something new, one of the best three pages must be at
+most three days old. Otherwise the backup is asked, and also when the best page was only known by a link and can't be opened now.
 
 | Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
 |---|---|---|---|
@@ -1821,9 +1821,10 @@ and also when the best page was only known by a link and can't be opened now.
 | The same with SQLite's own order (BM25) | 42 to 49% | 64 to 67% | 75% |
 | 120 Vietnamese questions (ViQuAD), 350,000 articles | 47% | 58% | 60% |
 
-"Enough" was said for 37% of the English and 22% of the Vietnamese questions, and then the right article was among the first three
-in 9 of 10. With lower limits it was said for 56% and 32%, but then right only in 86% and 78%, and a wrong "enough" keeps the
-backup from being asked. A search takes about half a second (four processes at the same time on 4 processors).
+"Enough" was said for 56% of the English and 20% of the Vietnamese questions, and then the right article was among the first three
+in 90% and 80%. Vietnamese questions of that set often name what they are about only by the text they were written for. The score
+alone was a worse sign: pages with 3.4 and more were right in 87% and 57%. A search takes about half a second (four processes at
+the same time on 4 processors).
 
 @@LIVE@@
 

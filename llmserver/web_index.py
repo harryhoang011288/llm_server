@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from . import robots
 from .web_pages import Entry, adult_host, clean_url, for_readers, host_words, words_of
-from .web_ranking import Candidate, focus, read_query, score, tokens, weights
+from .web_ranking import Candidate, focus, read_query, score, titled, tokens, weights
 
 KNOWN, READ, OUT = 0, 1, 2
 SIZES = {"small": (300, 30_000), "medium": (3_000, 300_000), "large": (30_000, 8_000_000)}     # pages read, addresses known
@@ -350,7 +350,8 @@ class WebIndex:
         out = (out + later)[:n]
         return [{"title": c.title or c.near or words_of(c.url).capitalize() or urlsplit(c.url).netloc, "url": c.url,
                  "snippet": focus(c.about + "\n" + c.text if c.text else c.about, query.words, 400, weight), "weight": weight,
-                 "page": c.text, "fetched": c.fetched, "published": c.published, "score": round(points, 3)} for points, c in out]
+                 "page": c.text, "fetched": c.fetched, "published": c.published, "score": round(points, 3),
+                 "titled": round(titled(query, c, weight), 3)} for points, c in out]
 
     def _weights(self, db, words):
         """How rare each word is, among the pages or among the known addresses, wherever it's more common."""

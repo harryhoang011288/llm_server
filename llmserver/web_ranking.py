@@ -147,6 +147,11 @@ def share(words, has, weight):
     return sum(weight[w] for w in words if w in has) / (sum(weight.values()) or 1)
 
 
+def titled(query: Query, c: Candidate, weight) -> float:
+    """How much of the query its title says, from 0 to 1. A page is about its title; other words can stand there by the way."""
+    return share(query.words, set(_heard(c.title or c.near, query)) | set(tokens(c.host)), weight)
+
+
 def windows(found, weight, width=40):
     """The best share of the query that stands within `width` words of a text, and where. found: its words."""
     places = [(i, w) for i, w in enumerate(found) if w in weight]

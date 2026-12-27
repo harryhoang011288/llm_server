@@ -457,6 +457,15 @@ def test_old_pages_are_not_enough_for_news(own, index):
     assert websearch.web_search(plan)[0]["url"] == "https://a.org/new" and own.asked == []
 
 
+def test_a_page_about_something_else_is_not_enough(own, index):
+    """Many pages mention the president. That is no answer to who it is."""
+    for n in range(5):
+        put(index, f"https://a.org/{n}", f"Visit number {n}", f"The president of France came to town {n}. The president of France said a few words. " * 5)
+    assert not own.find("president of France", 6).enough
+    put(index, "https://a.org/who", "List of presidents of France", "The president of France since 2017 is Emmanuel Macron. " * 9)
+    assert own.find("president of France", 6).enough
+
+
 def test_the_backup_can_be_off(own, index, monkeypatch):
     monkeypatch.setitem(state.SETTINGS, "search_backup", False)
     with pytest.raises(websearch.NothingToSearch, match="still empty"):
