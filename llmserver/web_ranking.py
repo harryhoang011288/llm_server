@@ -31,6 +31,7 @@ _NEW = frozenset("news new newest latest today tonight current currently now rec
                  "upcoming".split())
 _NEW_PHRASES = re.compile(r"\b(?:tin tuc|tin moi|moi nhat|hom nay|hom qua|tuan nay|thang nay|nam nay|hien nay|hien tai|gan day|bay gio|"
                           r"this (?:week|month|year)|right now)\b")
+_WHY = re.compile(r"\b(?:tai|vi) sao\b(?= *\w)")        # "sao" alone is a star
 _SIGNS = (("c++", " cpp "), ("c#", " csharp "), ("f#", " fsharp "), (".net", " dotnet "))
 _TOKEN = re.compile(r"[^\W_]+")
 _LETTERS_ALONE = re.compile(r"([\u3040-\u30ff\u3400-\u9fff])")     # Chinese and Japanese are written without spaces
@@ -94,7 +95,7 @@ def read_query(text: str) -> Query:
     """The words of a query. It may hold site:, filetype:, after: and before:, as search engines know them."""
     asked = {k.lower(): v for k, v in _OPERATOR.findall(text)}
     text = _OPERATOR.sub(" ", text)[:400]
-    plain, recent = unaccented(text.casefold()), False
+    plain, recent = _WHY.sub(" ", unaccented(text.casefold())), False
     if _NEW_PHRASES.search(plain):
         recent, plain = True, _NEW_PHRASES.sub(" ", plain)
     written = set(re.findall(r"[^\W_]+", normalize(text)))

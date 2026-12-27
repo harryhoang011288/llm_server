@@ -12,7 +12,7 @@ from .web_pages import read_page
 from .web_ranking import HOME, focus, read_query
 from .websearch import FULL_PAGE, safe_get
 
-GOOD, CLEAR, AHEAD = 3.2, 2.6, .2      # the best page is enough with the first score, or with the second and that much before the next
+GOOD, CLEAR, AHEAD = 3.4, 2.6, .4      # the best page is enough with the first score, or with the second and that much before the next
 NEW_DAYS = 3                # for a question about something new, one of the best three is at most this old
 KEPT, KEPT_NEW = 6 * 3600, 600      # seconds for which a stored text is taken instead of reading the page again (for news)
 

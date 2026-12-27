@@ -3638,7 +3638,7 @@ def test_an_admin_builds_the_web_index(browser, make_server):
         pg.click("#webAdd")
         pg.fill("dialog.alert input", site.url)
         answer_question(pg, "Add")
-        row = pg.locator("#webSites .row", has_text=site.host)
+        row = pg.locator("#webSites .mrow", has_text=site.host)
         expect(row).to_contain_text("2 of up to 3,000 pages read", timeout=30000)
         expect(pg.locator("#webState")).to_contain_text("2 pages read")
         assert not pg.evaluate("document.documentElement.scrollWidth > innerWidth")

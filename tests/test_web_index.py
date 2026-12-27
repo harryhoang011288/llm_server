@@ -171,7 +171,7 @@ def test_vietnamese_with_and_without_accents(index):
 @pytest.mark.parametrize("query, words", [
     ("Vịnh Hạ Long thuộc tỉnh nào", "vinh ha long thuoc tinh"), ("Hội An", "hoi an"), ("du lịch Mỹ", "du lich my"),      # words that English has too
     ("can tho", "can tho"), ("What can I do in Hoi An?", "hoi an"), ("What is the population of Can Tho?", "population can tho"),
-    ("How do I reset my phone", "reset phone"), ("Who is the king of Norway?", "king norway"), ("The Who", "the who"),
+    ("Tại sao trời xanh?", "troi xanh"), ("How do I reset my phone", "reset phone"), ("Who is the king of Norway?", "king norway"), ("The Who", "the who"),
 ])
 def test_words_that_do_not_matter_are_left_out(query, words):
     assert " ".join(web_ranking.read_query(query).words) == words
