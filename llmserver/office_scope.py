@@ -261,7 +261,7 @@ _EDIT_CUES = {
                    r"điền|nhập|gõ|ghi|dán|sửa|đổi|cập nhật|đặt",
     "pdf_fill_form": r"fill|complete|populate|set|điền",
     "pdf_merge": r"merge|combine|join|concatenate|gộp|ghép|nối",
-    "pdf_split": r"save|export|take|pull|keep|lưu|xuất|lấy|giữ|remove|delete|drop|get rid|cut|leave|xóa|xoá|bỏ|loại|xoa|rotate|xoay|"
+    "pdf_split": r"give me|need|want|cần|save|export|take|pull|keep|lưu|xuất|lấy|giữ|remove|delete|drop|get rid|cut|leave|xóa|xoá|bỏ|loại|xoa|rotate|xoay|"
                  r"split|separate|extract|tách|pull pages?|trích (?:các )?trang",
     "pdf_redact": r"redact|mask|black out|che|bôi đen|ẩn",
     "ppt_edit_slide": r"remove|delete|drop|get rid|cut|take|xóa|xoá|bỏ|loại|xoa|put|reposition|bring|đưa|dời|kéo|dua|doi|keo|chuyen|"

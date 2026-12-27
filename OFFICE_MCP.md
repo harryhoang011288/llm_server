@@ -129,8 +129,9 @@ orders of An” are those of Trần Văn An and Nguyễn Văn An.
 
 One cell that a workbook request names by its row, “Mark 1003 as paid” or “Đổi số tiền của D003
 thành 2,5 triệu”, needs no model either (`office_change.py`), nor does a new column with a part
-of another one, “Add a VAT column that is 10% of Amount”. The name or number of the row has to
-stand in one row only.
+of another one, “Add a VAT column that is 10% of Amount”, an empty “Notes” column, or columns to
+delete or keep, “Delete the Date column”. The name or number of the row has to stand in one row
+only.
 
 Pages and slides can also go: `organize_pdf (split)` takes `save`, which is `these` for the listed
 pages, `others` to remove them, or `all` to keep every page and rotate only the listed ones. Page
@@ -789,7 +790,8 @@ with `match` set to `all` or `any`. For example, pass these changes to `write_ex
 | `remove_rows` | `rows` of `empty` or `duplicate`. The first of the repeated rows stays. |
 | `sort_rows` | Sort all rows below the header by the exact header `column`. `descending` of `true` puts the largest or newest first. Dates and amounts typed as text, such as `03/02/2026` or `1,200`, sort as dates and numbers. |
 | `add_row` | One row of `values` below the last row of data and above a total, whose sums then include it. Values are read like their column: `25.000` becomes 25000 beside Vietnamese amounts, and `05/03/2026` a real date beside real dates. A formula column continues by itself, with or without a value for it. |
-| `add_column` | Add a column `name` at the right that combines the headers `left` and `right` with an `operator` of `+`, `-`, `*` or `/`, as a formula in each row. |
+| `add_column` | Add a column `name` at the right that combines the headers `left` and `right` with an `operator` of `+`, `-`, `*` or `/`, as a formula in each row. Without the three the column is empty. |
+| `remove_columns` | `columns` by letter or exact header. The others close the gap, with their widths, formulas, titles, filter and print area. A column that a formula uses can't go. |
 | `mark_cells` | Fill the cells that match `operator` (`gt`, `gte`, `lt`, `lte`, `eq`, `ne` or `contains`) and `value` with a `color` name. Give an exact header as `column`, or `""` for the whole table. |
 | `hide_columns` | `columns` by letter or exact header. `show` of `true` shows them again. |
 | `rename_sheet` | The new `name`, up to 31 characters. |

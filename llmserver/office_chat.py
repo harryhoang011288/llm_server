@@ -207,7 +207,8 @@ class OfficeChat:
         elif len(found) > 1 or found and any(       # a name that the shown rows don't have
                 name[0].isupper() and name in asked.rest.split() for name in re.findall(r"(?<!\w)(?i:of|from|for|by|in|của|từ|ở|tại|cho) (\w+)", text)):
             with suppress(ValueError):      # it asks by itself
-                return not row_comparison(self.question)
+                row_comparison(self.question)
+                return False
         return True
 
     def only_asks(self):

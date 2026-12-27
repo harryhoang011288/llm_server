@@ -85,9 +85,12 @@ def test_a_first_name_is_no_small_word(request_, found):
 @pytest.mark.parametrize("request_, vi, said", [
     ("Export the orders that haven't been paid to Excel", False, "Kept the rows where Status is Unpaid."), ("Who hasn't paid yet? Put them in an Excel file", False, "Kept the rows where Status is Unpaid."),
     ("Export every order that isn't cancelled to Excel", False, "Left out the rows where Status is Cancelled."), ("Tách riêng các đơn chưa thanh toán ra một file Excel mới giúp em", True, "Kept the rows where Trạng thái is Chưa thanh toán."),
-    ("Mình cần danh sách đơn trên 8 triệu, xuất Excel nhé", True, "Kept the rows where Giá is over 8000000."), ("Bỏ các đơn dưới 1 triệu đi rồi lưu lại file Excel", True, "Left out the rows where Giá is under 1000000.")])
+    ("Mình cần danh sách đơn trên 8 triệu, xuất Excel nhé", True, "Kept the rows where Giá is over 8000000."), ("Bỏ các đơn dưới 1 triệu đi rồi lưu lại file Excel", True, "Left out the rows where Giá is under 1000000."),
+    ("Xuất các đơn trên một triệu ra Excel", True, "Kept the rows where Giá is over 1000000."), ("Lọc giúp mình mấy đơn của Lê Hà dưới nửa triệu", True, "Kept the rows where Khách is Lê Hà and Giá is under 500000."),
+    ("Export orders with a total under a million that were paid", None, "Kept the rows where Total is under 1000000 and Status is Paid.")])
 def test_the_way_people_ask(request_, vi, said):
-    table = XLSX if vi else "## Sheet: S\nCode\tCustomer\tStatus\nA\tLê Hà\tPaid\nB\tMai\tUnpaid\nC\tHoa\tCancelled"
+    """An amount in words was left out, and the file had every paid order. "Lọc" alone took one condition of two."""
+    table = XLSX if vi else "## Sheet: S\nCode\tCustomer\tStatus\tTotal\nA\tLê Hà\tPaid\t5000000\nB\tMai\tUnpaid\t20000\nC\tHoa\tCancelled\t900000"
     assert rows(scaled(request_, [("a.xlsx", table)]), [("a.xlsx", table)])[0] == said
 
 

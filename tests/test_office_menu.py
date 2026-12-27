@@ -187,6 +187,8 @@ def test_several_conditions_are_never_half_done(ask, worker):
     for part in (where("Amount", "greater", "5000000"), where("Status", "equal", "Unpaid")):
         half = Model("none", conditions=[part])
         assert not ask(prompt, half, ("Orders.xlsx", made.getvalue())).files and "Give one condition for each part" in str(half.asked[-1])
+    half = Model("none", conditions=[where("Status", "equal", "Unpaid")])       # with no amount, too
+    assert not ask(text + "Export the unpaid orders from Huế to Excel for Mai", half, ("Orders.xlsx", made.getvalue())).files and "Give one condition for each part" in str(half.asked[-1])
 
 
 @pytest.mark.parametrize("prompt,expected,said", [

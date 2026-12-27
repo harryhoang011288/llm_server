@@ -1,9 +1,10 @@
-"""Reads one change of an attached workbook from a request: "Change the status of D003 to Cancelled", "Thêm cột VAT bằng 10% của Số tiền".
-The row, the column and the value are looked up in the table itself. A small model names another cell, or none."""
+"""Reads one change of an attached workbook from a request: "Change the status of D003 to Cancelled", "Thêm cột VAT bằng 10% của Số tiền",
+"Delete the Date column". The row, the column and the value are looked up in the table itself. A small model names another cell, or none."""
 import re
 import unicodedata
 
 from office_tools import _numbers
+from .grounding import unaccented
 from .office_asked import _folded, _words
 from .office_intent import LITERAL
 from .office_values import LONGEST, one_of, sheets
@@ -12,10 +13,13 @@ _CHANGE = r"(?:please\s+|hãy\s+|giúp\s+(?:mình|tôi|em)\s+)?(?:change|set|upd
 _TO = r"(?:to|as|into|=|thành|sang|là|bằng)"
 _WHERE = r"(?:where|for|of|in|when|của|cho|ở|khi|với)"
 _IS = r"(?:is|=|là|bằng)"
-_TAIL = (r"(?:\s*[,.;]?\s*(?:(?:and|then|và|rồi)\s+)?(?:save|export|download|lưu|xuất|tải)(?:\s+(?:it|the\s+file|lại|file|tệp|xuống|về|giúp|ra))*(?:\s+(?:as|to|in|into|ra|thành|vào)\s+(?:an?\s+|the\s+)?(?:new\s+|same\s+)?(?:excel|xlsx|file|workbook|copy|tệp)"
+_TAIL = (r"(?:\s*[,.;]?\s*(?:(?:and|then|và|rồi)\s+)?(?:save|export|download|lưu|xuất|tải)(?:\s+(?:it|the\s+file|lại|file|tệp|mới|xuống|về|giúp|ra))*(?:\s+(?:as|to|in|into|ra|thành|vào)\s+(?:an?\s+|the\s+)?(?:new\s+|same\s+)?(?:excel|xlsx|file|workbook|copy|tệp)"
          r"(?:\s+(?:file|excel|mới))*)?)?(?:\s*,?\s*(?:please|giúp\s+(?:mình|tôi|em)|nhé|nha|ạ|với))*\s*[.!]?\s*$")
 _SHARE = (r"(?:(?P<n>\d{1,3}(?:[.,]\d{1,2})?)\s*%\s*(?:of\s+(?:the\s+)?|của\s+(?:cột\s+)?|[x×*]\s*)?(?P<h>NAMES)|"
           r"(?P<h2>NAMES)\s*(?:[x×*]|times|multiplied\s+by|nhân(?:\s+với)?)\s*(?P<n2>\d{1,6}(?:[.,]\d{1,2})?)\s*(?P<of2>%)?)")
+# "Add a Notes column" is an empty one. "Add a Profit column" isn't, so an empty one has to be asked for.
+_NOTES = re.compile(r"(?:notes?|comments?|remarks?|signatures?|ghi\s+chú|chú\s+thích|nhận\s+xét|chữ\s+ký)", re.I)
+_BLANK = r"(?:empty|blank|trống|rỗng)"
 _SCALED = re.compile(r"(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:(nghìn|ngàn|k|thousand)|(triệu|tr|million)|(tỷ|tỉ|billion))", re.I)
 
 
@@ -48,7 +52,7 @@ def step(request, tables):
     request = " ".join(unicodedata.normalize("NFC", request).split())
     if not header or len({_folded(h) for h in header}) != len(header):
         return None
-    return _new_column(request, header, rows) or _one_cell(request, header, rows)
+    return _new_column(request, header, rows) or _fewer_columns(request, header) or _one_cell(request, header, rows)
 
 
 def _done(told, change):
@@ -57,16 +61,45 @@ def _done(told, change):
 
 def _new_column(request, header, rows):
     names = one_of(header)
-    m = re.fullmatch(rf"(?:please\s+)?(?:add|insert|create|thêm|tạo|chèn)\s+(?:an?\s+|một\s+)?(?:new\s+)?(?:(?:column|cột)(?:\s+mới)?(?:\s+(?:called|named|tên(?:\s+là)?))?\s+(?P<name>[^%]{{1,40}}?)|(?P<name2>[^%]{{1,40}}?)\s+column)"
+    add = r"(?:please\s+)?(?:add|insert|create|thêm|tạo|chèn)\s+(?:an?\s+|một\s+)?"
+    empty = re.fullmatch(rf"{add}(?:(?:new|(?P<e>{_BLANK}))\s+)*(?:(?:column|cột)(?:\s+(?:mới|(?P<e2>{_BLANK})))*(?:\s+(?:called|named|tên(?:\s+là)?))?\s+(?P<name>[^%,;=]{{1,40}}?)|(?P<name2>[^%,;=]{{1,40}}?)\s+column)"
+                         rf"(?P<e3>\s*,?\s*(?:and\s+leave\s+it\s+|để\s+|còn\s+)?{_BLANK})?{_TAIL}", request, re.I)
+    if empty and (name := (empty["name"] or empty["name2"]).strip(" \"'“”")) and _folded(name) not in map(_folded, header) and not re.match(r"(?:after|before|between|next|to|at|in|on|for|with|sau|trước|giữa|vào|bên|cạnh|ở|cho)\s", name, re.I) and (
+            empty["e"] or empty["e2"] or empty["e3"] or _NOTES.fullmatch(name)):
+        return _done("", dict(kind="add_column", name=name))
+    m = re.fullmatch(rf"{add}(?:new\s+)?(?:(?:column|cột)(?:\s+mới)?(?:\s+(?:called|named|tên(?:\s+là)?))?\s+(?P<name>[^%]{{1,40}}?)|(?P<name2>[^%]{{1,40}}?)\s+column)"
                      rf"\s*(?:,\s*)?(?:(?:that|which)\s+(?:is|has|shows|equals)|equal(?:s|\s+to)|with|as|at|is|=|bằng|là|tính\s+bằng|gồm|:)\s*(?:the\s+)?{_SHARE.replace('NAMES', names)}{_TAIL}", request, re.I)
     if not m:
         return None
     name, source, n = (m["name"] or m["name2"]).strip(" \"'“”"), next(h for h in header if _folded(h) == _folded(m["h"] or m["h2"])), m["n"] or m["n2"]
     percent = m["n"] or m["of2"]
     share = round(float(n.replace(",", ".")) / (100 if percent else 1), 6)
-    if not name or not share or _folded(name) in map(_folded, header):
+    if name.casefold() in ("", "a", "an", "the", "new", "một") or not share or _folded(name) in map(_folded, header):
         return None
-    return _done(f"Added the column {name} with {f'{n}% of {source}' if percent else f'{source} times {n}'} in each row.", dict(kind="add_column", name=name, left=source, operator="*", right=share))
+    return _done(f"The column {name} holds {f'{n}% of {source}' if percent else f'{source} times {n}'}.", dict(kind="add_column", name=name, left=source, operator="*", right=share))
+
+
+def _fewer_columns(request, header):
+    """Columns that go, or all that stay. The 4B hid the columns that should have stayed."""
+    say = unaccented if request.isascii() else str
+    titles = {_folded(say(h)): h for h in header}
+    if len(titles) != len(header):
+        return None
+    one = rf"(?<!\w)[\"'“”‘’]?(?:{one_of(map(say, header))}|(?-i:[A-Z]{{1,2}}))(?!\w)[\"'“”‘’]?"       # or a letter, as in "column B"
+    named = rf"{one}(?:\s*(?:,|;|&|\+)?\s*(?:(?:and|và)\s+)?(?:(?:the|column|cột)\s+)?{one})*"
+    these = rf"(?:(?:the|these|các|những)\s+)*(?:(?:columns?|cột)\s+(?P<a>{named})|(?P<b>{named})\s+columns?)"
+    ask = r"(?:(?:please|can\s+you|could\s+you|hãy|vui\s+lòng|giúp\s+(?:mình|tôi|em)|cho\s+(?:mình|tôi|em))\s+)*"
+    goes = r"(?:delete|remove|drop|erase|get\s+rid\s+of|take\s+out|leave\s+out|(?:xóa|xoá|loại)(?:\s+bỏ)?|bỏ)(?:\s+(?:đi|hẳn|hết))?\s+"
+    others = r"(?:all\s+(?:the\s+)?(?:other\s+)?columns|every\s+(?:other\s+)?column|(?:(?:tất\s+cả|mọi|các)\s+)*cột)\s+(?:but|except(?:\s+for)?|other\s+than|trừ|ngoại\s+trừ|ngoài)\s+"
+    stays = r"(?:(?:keep|leave|save|export)\s+(?:only|just)|only\s+(?:keep|leave|save|export)|chỉ\s+(?:giữ|để|lấy|xuất|lưu)(?:\s+lại)?)\s+"
+    tail = r"(?:\s+(?:to|in|into|as|ra|sang|thành|vào)\s+(?:an?\s+|the\s+|một\s+)?(?:new\s+)?(?:excel|xlsx|file|tệp)(?:\s+(?:file|excel|mới))*)?" + _TAIL.replace("please|", "please|đi|")
+    out = re.fullmatch(say(ask + goes + these + tail), request, re.I)
+    m = out or re.fullmatch(say(f"{ask}(?:{goes}{others}(?:(?:the|columns?|cột)\\s+)*(?P<c>{named})(?:\\s+columns?)?|{stays}{these}){tail}"), request, re.I)
+    if not m:
+        return None
+    found = [titles.get(_folded(name := " ".join(h.strip("\"'“”‘’").split())), name) for h in re.findall(one, next(filter(None, m.groupdict().values())), re.I)]
+    gone = found if out else [h for h in header if h not in found] if {*found} <= {*header} else []
+    return _done("", dict(kind="remove_columns", columns=gone)) if gone and len(gone) < len(header) else None
 
 
 def _one_cell(request, header, rows):

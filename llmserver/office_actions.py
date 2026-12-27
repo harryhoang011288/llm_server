@@ -296,6 +296,7 @@ def actions(text, extensions, *, literal=False):
                 page_request and not reading and (
                     has(r"extract (?:just |only )?(?:the )?pages?|(?:pull|take) (?:out )?(?:just |only )?(?:the )?pages?|"
                         r"trích (?:xuất )?(?:các )?trang|separate (?:the )?(?:pages?|pdfs|files)|as a separate pdf")
+                    or not (_ANSWERS.search(text) or has(r"summar\w+|explain\w+|translat\w+")) and has(r"(?:(?:keep|save|give me|need|want) (?:only|just)|(?:only|just) (?:keep|save|need|want)) (?:the )?pages? \d|chỉ (?:giữ|lấy|cần)(?: lại)? (?:các )?trang \d")
                     or output and has(r"save|export|keep|take|extract|pull|lưu|xuất|lấy|giữ|trích"))):
             steps.append("pdf_split")
         elif page_request and reading and has(
@@ -639,7 +640,7 @@ def _split_pdf(step):
     elif apart:
         some = bool(re.search(r"\d", text) or positions(text, "page") or EXCLUSION.search(text))
     step.bound["pages"] = named_pages(text) if some else []
-    if not re.search(r"\bzip\b", text) and (len(step.bound["pages"]) == 1 or (removed or turns) and not apart):
+    if not re.search(r"\bzip\b", text) and (len(step.bound["pages"]) == 1 or (removed or turns or re.search(r"\b(?:only|just|chỉ)\b", text)) and not apart):
         step.bound["single_pdf"] = True
 
 
