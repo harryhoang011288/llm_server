@@ -3621,6 +3621,44 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
     assert pg.inner_text("#braveStatus") == "DuckDuckGo" and not pg.errors
 
 
+def test_an_admin_builds_the_web_index(browser, make_server):
+    from fake_sites import Site, html
+    site = Site({"/": html("Llama news", links=[("/release", "llama.cpp b12345")]), "/release": html("llama.cpp release", "It is out.")})
+    s = make_server("--model", "echo", env={"LLM_CRAWL_PAUSE": "0", "LLM_TOP_LIST": "http://127.0.0.1:9/none", "LLM_FETCH_ALLOW_PRIVATE": site.host})
+    pg, expect = page(browser, s, width=390), sync_api.expect
+    try:
+        ready(pg)
+        setting(pg, "#toolsBtn")
+        pg.click("#webSearch summary")
+        expect(pg.locator("#webIndex")).to_be_hidden()
+        pg.click("#webBuild")
+        expect(pg.locator("#braveStatus")).to_have_text("Own index, then DuckDuckGo")
+        assert s.get("/api/search").json()["wide"] and s.get("/api/search").json()["languages"] == ["en"]
+        expect(pg.locator("#webBuild")).to_be_hidden()
+        pg.click("#webAdd")
+        pg.fill("dialog.alert input", site.url)
+        answer_question(pg, "Add")
+        row = pg.locator("#webSites .mrow", has_text=site.host)
+        expect(row).to_contain_text("2 of up to 3,000 pages read", timeout=30000)
+        expect(pg.locator("#webState")).to_contain_text("2 pages read")
+        assert not pg.evaluate("document.documentElement.scrollWidth > innerWidth")
+        row.locator("button").last.click()
+        pg.click("text=Small, 300 pages")
+        expect(row).to_contain_text("of up to 300 pages")
+        pg.click("#webBackup")
+        expect(pg.locator("#braveStatus")).to_have_text("Own index")
+        pg.click("#webVisits")
+        expect(pg.locator("#webState")).to_contain_text("Visits are off")
+        row.locator("button").last.click()
+        pg.click("text='Remove'")
+        answer_question(pg, "Remove")
+        expect(row).to_have_count(0)
+        now = s.get("/api/search").json()
+        assert now["sites"] == [] and now["paused"] and not now["backup"] and not pg.errors
+    finally:
+        site.close()
+
+
 def test_browser_key_changes_only_on_confirmation(browser, make_server):
     s = make_server("--model", "echo")
     member = s.post("/api/users", json={"username": "reader", "password": "reader-password"}).json()

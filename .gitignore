@@ -14,6 +14,7 @@ data/
 logs/
 models/
 knowledge/
+search/
 *.db
 config.json
 *.gguf

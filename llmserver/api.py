@@ -32,6 +32,7 @@ from .scheduler import Scheduler
 from .runs import Runs
 from .routing import Router
 from .stats import AccountingUnavailable, Stats
+from .web_crawler import CrawlerProcess
 
 TIDY_SECONDS = 3600  # how often expired files are deleted
 # For database work, waiting uploads and everything else in asyncio.to_thread. Python's own pool has 8 threads on 4
@@ -80,9 +81,12 @@ def lifespan(deps):
         helpers = [asyncio.create_task(job) for job in
                    (recover_usage(deps.usage_db), tidy(), index_chats(deps.auth.accounts), *(r.run() for r in deps.readers))]
         worker = shared.OFFICE_WORKER
+        crawler = CrawlerProcess(shared.OWN_SEARCH.index) if shared.OWN_SEARCH else None
         try:
             if worker:
                 await asyncio.to_thread(worker.start)
+            if crawler:
+                crawler.start()
             yield
         finally:
             app.state.draining = True
@@ -99,7 +103,7 @@ def lifespan(deps):
                 await asyncio.gather(poller, return_exceptions=True)
             # Uvicorn has drained accepted work or cancelled it at the deadline.
             # Stop engines first so a stuck embedding read cannot delay cleanup.
-            closers = [obj.close for obj in (deps.backend, deps.embedder, worker) if hasattr(obj, "close")]
+            closers = [obj.close for obj in (deps.backend, deps.embedder, worker, crawler) if hasattr(obj, "close")]
             await asyncio.gather(*(asyncio.to_thread(close) for close in closers))
             if deps.batches:
                 await deps.batches.close()
@@ -160,7 +164,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
               backups: Optional["Backups"] = None, embed_batch_ms: float = 4, adaptive_gpu: bool = False, peer=None):
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
-    from . import api_accounts, api_admin, api_chat, api_database, api_files, api_kb, api_monitor, api_ollama, api_requests, api_responses, api_roles, api_second_step
+    from . import api_accounts, api_admin, api_chat, api_database, api_files, api_kb, api_monitor, api_ollama, api_requests, api_responses, api_roles, api_search, api_second_step
     from .api_engines import Engines
     from .api_guard import add_guard
     from .api_usage import Usage
@@ -206,7 +210,7 @@ def build_app(backend: Backend, api_key: Optional[str], max_queue: int,
         shared.KB.index_busy = lambda: scheduler.interactive_pressure
     if shared.KB and getattr(args, "read_scans", True):
         deps.readers.append(ScanReader(shared.KB, backend, scheduler))
-    for area in (api_monitor, api_accounts, api_roles, api_second_step, api_kb, api_admin, api_database, api_ollama, api_files, api_chat, api_responses):
+    for area in (api_monitor, api_accounts, api_roles, api_second_step, api_kb, api_admin, api_database, api_search, api_ollama, api_files, api_chat, api_responses):
         area.register(app, deps)
     app.add_route("/mcp", OfficeEndpoint(deps), methods=["POST"])
     return app

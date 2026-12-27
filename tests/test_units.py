@@ -276,7 +276,7 @@ def test_web_search_merges_two_queries(mod, monkeypatch):
                    [{"title": f"B{i}", "url": f"https://b.test/{i}", "snippet": ""} for i in range(1, 5)]
         raise RuntimeError("down")
     ws = sys.modules["llmserver.websearch"]
-    monkeypatch.setattr(ws, "search_one", one)
+    monkeypatch.setattr(ws, "search_backup", one)
     monkeypatch.setattr(ws, "fetch_page_text", lambda url: "page " + url)
     found = ws.web_search([{"q": "a", "plain": "a"}, {"q": "b dated", "plain": "b"}])
     assert [r["title"] for r in found] == ["A0", "A1", "B1", "A2", "B2", "A3"]   # interleaved, no repeats, max 6

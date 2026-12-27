@@ -76,7 +76,7 @@ administrator, because it installs services).
 |---|---|
 | Use the official engine binary | No compiler, CUDA toolkit or Python wheels for CUDA on the user's PC; new model architectures arrive with llama.cpp releases. |
 | Secure by default | Server binds to `127.0.0.1`; only the machine itself is trusted; remote access requires a password session or API key and goes through HTTPS (Tailscale on a PC, Caddy on a server); proxied requests can never be the trusted local admin. |
-| Self-contained and offline-capable | Vendored JavaScript, no CDN; DuckDuckGo search fallback needs no key. |
+| Self-contained and offline-capable | Vendored JavaScript, no CDN; web search from an index of its own (§9.3), and the DuckDuckGo fallback needs no key. |
 | One installer, idempotent | Re-running updates the install and preserves all user data and settings. |
 | Small footprint | One Python gateway, one or two engine processes (one more for each further GPU) and up to three Office workers; SQLite for all storage. |
 
@@ -114,7 +114,7 @@ flowchart LR
     TRAY[tray.py]
     TASK[Task Scheduler<br/>start before login]
   end
-  WEB[(Brave / DuckDuckGo<br/>web pages)]
+  WEB[(Web pages<br/>Brave / DuckDuckGo)]
   HF[(Hugging Face)]
   GH[(GitHub releases<br/>llama.cpp)]
 
@@ -171,6 +171,7 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
+| `web_index.py`, `web_crawler.py`, `robots.py`, `web_pages.py`, `web_ranking.py`, `web_answers.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase` | Collections, upload, background indexing, hybrid search. |
 | `scans.py` | `ScanReader` | Has the chat model read scanned pages for the knowledge base, in the background. |
@@ -588,7 +589,7 @@ HTML in a reply only formats text: `renderMarkdown()` (`app-core.js`) keeps the 
 styles, classes (except a code block's language) and form fields are dropped, because `$()` and the page's CSS would take them
 for parts of the page.
 
-`read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
+The web index's visits (§9.3), `read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
 links (or sites) **the user typed** in the chat (`hosts_in()` of `ctx.typed_text`: the user's messages
 without attached files and saved chat notes; subdomains and `www.` count as the same site; a bare `setup.py`
 or `README.md` is a file, `https://readme.md` a site): a page, a
@@ -643,6 +644,7 @@ knowledge\
   knowledge.db
 files\<user hash>\    files for tools (§9.4): kept attachments + files tools made, <id>.bin + <id>.json;
                      deleted after files_keep_days; not in backups
+search\              the web index (§9.3): index.db, crawler.lock; not in backups, it fills again
 tools\               the admin's tool plugins (§9.2)
 logs\                stats.db, llama-server.log, llama-server-embeddings.log (.1 to .3: earlier starts),
                      server.out.log, server.err.log (rotated at 5 MB),
@@ -1201,6 +1203,7 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | POST | `/api/connect/tailscale` | local desktop admin | `{"enabled":true}` enables private HTTPS through Tailscale Serve on port 443. False removes this chat’s root handler. Checks the route before and after the change. |
 | POST | `/api/connect/lan` | local desktop admin | `{"enabled":true}` changes the listener to all IPv4 interfaces. False returns it to loopback. |
 | GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§26). |
+| GET/POST | `/api/search` | admin | The web index (§9.3). GET: its settings, `sites` and `wider_web` with `read`, `known`, `note`, and `bytes`. POST changes what is given: `wide`, `backup`, `paused`, `languages`, `max_gb`, `speed`, `contact`, `add` (`{url, size}`), `remove` (an address). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§26) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
@@ -1458,7 +1461,7 @@ flowchart TD
   X -- yes --> Y[Return only the app's calls: tool_calls delta/message, finish_reason tool_calls]
   X -- no --> E[For each call: emit search 'searching']
   E --> F{tool}
-  F -- web_search --> G[Brave or DuckDuckGo + read the result pages]
+  F -- web_search --> G[Own index, else Brave or DuckDuckGo + read the result pages]
   F -- search_documents --> H[KB hybrid search in allowed collections]
   F -- plugin --> P[ToolRegistry.run: own thread, time limit, output cap]
   F -- unknown --> U[Error result: no such tool]
@@ -1769,6 +1772,112 @@ doesn't send. Its results only come with their snippet.
 
 Before interleaving results, each web query favors exact technical identifiers in
 titles and snippets. The provider order breaks ties. This needs no extra page fetches.
+
+#### The server's own web index
+
+`websearch.search_one()` asks the own index first (`shared.OWN_SEARCH`, a `web_answers.OwnSearch`) and goes to
+`search_backup()` (Brave with a key, DuckDuckGo without one or if Brave fails) only if the index finds too little. What the index
+had then comes after the backup's results. Each result says who found it: `source` is `index`, `brave` or `duckduckgo`. Without an
+index, or before an admin starts one, everything is as before. With `backup` off nothing is asked outside. The rule that keeps
+names from the SQL Server tables out of a web search (§9.5) runs before both.
+
+| File | What it does |
+|---|---|
+| `web_crawler.py` | Visits websites in a process of its own with low priority. A lock on `search/crawler.lock` keeps two servers of one data folder, as during an update, from crawling at once |
+| `robots.py` | robots.txt by RFC 9309 (`*`, `$`, the longest rule wins), `Crawl-delay`, `noindex`, `nosnippet`, and `Content-Signal`: a website that says `search=no` or `ai-input=no` isn't read |
+| `web_pages.py` | A page's title, text, date, links and canonical address; feeds and sitemaps |
+| `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
+| `web_ranking.py` | Reads a query (`site:`, `filetype:`, `before:`, `after:`, "today", "mới nhất"), orders the candidates, picks the parts of a page |
+| `web_answers.py` | Whether the best pages are enough, and their text as it is now |
+| `web_settings.py`, `api_search.py` | `web_index` in `config.json`, and the admin's page |
+
+**What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. The
+wider web starts from the [million most visited websites](https://github.com/zakird/crux-top-lists) (Google's Chrome UX Report,
+CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages of many websites before many pages of one, the
+countries of the wanted languages first, and then along the links. Adult websites are left out by their names and labels. A page
+that a question needed and only the backup knew is read next.
+
+A website that links its pages with something behind a "?" that its pages call the same without it (`rel=canonical`) is visited
+without it after three of them.
+
+**How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
+`llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
+up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is. Every fetch goes through
+`safe_get()` (§5.7), so private addresses stay closed, also after a redirect.
+
+**What a page costs.** About 10 KB on the disk for a read page and 0.23 KB for a known address (each page brings about 20 new ones), and
+0.1 MB of downloads. When the disk space from the settings is used up, or
+less than 2 GB are free, the least useful known addresses go first, then the wider web's pages. Chosen websites stay.
+
+**Order.** SQLite gives 60 candidates from each of the two word indexes, for any of the words and for pairs of neighbours. The score then
+counts how much of the query's rare words the page has: in its title and first lines, close together, in the same order. Numbers and
+versions must match. Vietnamese words with accents count in full only for the same accents; typed without accents they match all.
+The weights were fitted on 640 questions with a known answer (Natural Questions with 108,593 Wikipedia articles, and an index of
+350,000 English and Vietnamese ones) and checked on 500 others.
+
+**When it is enough.** The best page scores at least 2.6, and either its title says half of the question (rare words count more) or
+the next page is clearly behind. A website asked for by its name is enough. For something new, one of the best three pages must be at
+most three days old. Otherwise the backup is asked, and also when the best page was only known by a link and can't be opened now.
+
+| Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
+|---|---|---|---|
+| 200 questions of Natural Questions, 108,593 articles | 60% | 75% | 84% |
+| The same with SQLite's own order (BM25) | 42 to 49% | 64 to 67% | 75% |
+| 120 Vietnamese questions (ViQuAD), 350,000 articles | 47% | 58% | 60% |
+
+"Enough" was said for 56% of the English and 20% of the Vietnamese questions, and then the right article was among the first three
+in 90% and 80%. Vietnamese questions of that set often name what they are about only by the text they were written for. The score
+alone was a worse sign: pages with 3.4 and more were right in 87% and 57%. A search takes about half a second (four processes at
+the same time on 4 processors).
+
+**On real websites** (GitHub's machine in the USA, 27 December 2026, `tools/benchmark_search.py`): 71 minutes at the speed "fast" with
+English and Vietnamese, the wider web and four chosen websites (docs.python.org/3, learn.microsoft.com/en-us/sql/t-sql, vnexpress.net,
+tuoitre.vn).
+
+| | |
+|---|---|
+| Websites | 10,366 tried: 4,674 read, 1,882 couldn't be reached or refused, 1,269 have a robots.txt that keeps programs out or can't be read |
+| Pages | 14,082 read, 5,526 left out (other languages, copies, gone, second addresses), 1.3 million more known by their links |
+| Speed | 196 visits a minute with 24 at the same time, 705 with 64. A visit takes 5 to 7 seconds, mostly waiting |
+| Downloads | 112 KB a visit: 25 GB a day at "normal", 110 GB at "fast" |
+| Crawler | a tenth to a third of one processor. Up to 784 MB of memory at "fast"; since then only three pages are taken apart at a time (a third less in a test with pretended websites) |
+| Index | 457 MB |
+
+Then the same 66 questions went to the index alone, to DuckDuckGo alone, and to both as the server uses them. It counts when the text that
+the model gets has the answer (for "a website by its name": when it is among the first three).
+
+| Questions | | Index | DuckDuckGo | Both |
+|---|---|---|---|---|
+| General knowledge, English | 12 | 1 | 11 | 11 |
+| General knowledge, Vietnamese | 12 | 7 | 7 | 10 |
+| Python, T-SQL, Excel | 12 | 10 | 7 | 12 |
+| A website by its name | 12 | 10 | 11 | 10 |
+| Weather, prices, exchange rates | 8 | 8 | 8 | 8 |
+| Newest version, next holidays | 4 | 4 | 4 | 4 |
+| Headlines of that hour | 6 | 6 | 0 | 6 |
+| All | 66 | 46 | 48 | 61 |
+
+- DuckDuckGo asked for a human check 17 times, which it does with the addresses of data centers more than with those at home. The index
+  went on answering. Without these, DuckDuckGo had 48 of 49.
+- The index was asked alone 36 times, and 32 of these were right. The four others would have needed the backup, for example "How many
+  bones does an adult human have?", where many pages have the words and not the number.
+- General knowledge is what a small index lacks. With 350,000 Wikipedia articles in it, the index alone had 18 of these 24, DuckDuckGo
+  23, both 23. Wikipedia only lets programs in that name a contact.
+- Median time for searching and reading: 0.3 s, 1.8 s and 0.5 s.
+
+A real model (Qwen3.5-4B on 4 processors, through the whole server) got 23 of these questions, without the bare names of websites. It
+decided itself when to search. Its answers were right for 21 of 23 with the index alone, with DuckDuckGo alone and with both. All three missed
+Python's `zip(strict=True)`, because the model answered without a search. With the index, "weather in London today" came without
+figures, from a newspaper's article. With DuckDuckGo, one question met the human check, and the model said that it can't search.
+
+**Why its own index and not one of these** (looked up in December 2026):
+
+| Alternative | Why not |
+|---|---|
+| Common Crawl | A crawl of August 2026 has 2.14 billion pages, 85 TB compressed. Even its plain texts are 6 TB |
+| Open Web Index | Its licence is for research, and the project ended in February 2026 |
+| SearXNG | It has no index. It asks other search engines, and has no native Windows version |
+| YaCy | Its own index, but a separate Java server to install, watch and update, without regular releases |
 
 After streaming, the browser resolves numeric citations against returned URLs in
 sanitized Markdown, skips code, and marks missing numbers as unverified. This checks
@@ -2917,7 +3026,8 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `api_keys[]` | Connect panel | `{id, name, prefix, hash, user, created, scopes, limits, expires_at}`. `scopes`: what the key may do, `null` = everything a key can. `limits`: any of `tokens_per_day`, `requests_per_minute`, `concurrent`. `expires_at`: Unix seconds or `null` |
 | `password_hash` | set-password / accounts | Mirror of the admin's hash (read by setup scripts) |
 | `session_secret` | server | HMAC key for sessions |
-| `brave_api_key` | Settings | Search provider |
+| `brave_api_key` | Settings | Brave Search instead of DuckDuckGo, as the backup of the web index |
+| `web_index` | Settings | The web index (§9.3): `wide`, `sites` (`{url, size}`), `backup`, `languages`, `max_gb` (5), `speed` (`slow`, `normal`, `fast`), `contact`, `paused` |
 | `start_at_boot` | enable-boot.ps1 | Tray checkmark state |
 | `server_mode`, `domain`, `public_url`, `proxy_port` | installer (server mode) | Marks a server install; Caddy forwards to `proxy_port` |
 | `backup_dir`, `backup_keep`, `backup_hour` | installer | Daily backups (§6.6) |
@@ -2941,6 +3051,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 |---|---|---|
 | `HF_ENDPOINT`, `HF_TOKEN` | server | Hugging Face mirror / gated models |
 | `BRAVE_API_KEY`, `BRAVE_ENDPOINT`, `DDG_ENDPOINT` | server | Search provider and endpoints |
+| `LLM_CRAWL_PAUSE`, `LLM_TOP_LIST` | web index | Seconds between two visits to one host (2), and the list of the most visited websites |
 | `LLM_TAILSCALE` | server | Path to the `tailscale` CLI (tests use a fake) |
 | `LLM_FETCH_ALLOW_PRIVATE` | server | Tests only: `ip:port` pairs web search may fetch although not public (§5.7) |
 | `LLM_INFERENCE_OVERFLOW` | server | Requests at once that the peer takes when the local engines have no room (default 0) |
@@ -2967,6 +3078,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, an exit that takes a second via `FAKE_SLOW_EXIT`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
 | `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
+| `tests/fakes/fake_sites.py` | Websites for the web index: robots.txt, sitemaps, feeds, redirects, refusals, bot checks |
 | `tests/fakes/fake_tailscale.py` | Tailscale status and Serve commands with optional temporary configuration |
 | `EchoBackend` (built in) | A model: fake reasoning, fake tool calls (`search …`, `docs …`), usage |
 
@@ -2980,6 +3092,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
+| `test_web_index.py` | The web index: robots.txt, visits, pauses after refusals, what is stored and deleted, order of results, when the backup is asked, settings and who may change them |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
 | `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |
@@ -3070,7 +3183,8 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | `429` for a member | Users panel | Daily message/token limit reached; resets at midnight. |
 | `503 Server busy` | Usage panel | Queue full; increase parallel replies or reduce simultaneous use. |
 | Tray warning "watchdog gave up" | `logs\watchdog.log`, engine log | Persistent crash; fix cause, then Restart server. |
-| Web search returns nothing | `server.err.log` | DuckDuckGo HTML changed or rate-limited → add a Brave key. |
+| Web search returns nothing | `server.err.log` | DuckDuckGo HTML changed or rate-limited → build the web index (Settings > Tools and web search), or add a Brave key. |
+| The web index doesn't grow | Settings > Tools and web search, `server.out.log` | Visits are off; the disk space is used up; a chosen website shows why (robots.txt, refused, unreachable). |
 | Server: `https://<domain>` doesn't load | `<data>\caddy\logs`, `Get-Service LLMCaddy` | DNS A record not pointing at the VM yet; cloud firewall missing 80/443; another program (IIS) on 80/443; certificate rate limit after many retries. |
 | Server: `502` from Caddy | `<data>\logs\server.err.log`, `llmserver-service*.log` | LLMServer service stopped or crashing; `Restart-Service LLMServer`. |
 | Server: service won't start | Event Viewer > Windows Logs > System; WinSW logs | Python/venv not readable by `NT SERVICE\LLMServer` (made from one user's Python: run the installer again, it rebuilds it), missing Visual C++ runtime, data-folder permissions. |
@@ -3510,6 +3624,8 @@ CLAUDE.md has the short version.
   settings page and a check of its rights, and members need a switch of their own (§9.5). The model fills in a form
   because small models write SQL that runs and is wrong.
 - **Offline-capable** (vendored JS; DuckDuckGo fallback needs no key).
+- **Web search: an index of its own first, DuckDuckGo as the backup** (the user's choice, December 2026, after "no outside engines"
+  alone would have lost most rare questions). Alternatives and measurements: §9.3.
 - Docker support was **removed** earlier; Linux is supported natively (install.sh), not via Docker.
 - **Linux CUDA route: official prebuilt `ubuntu-cuda` tarballs** from llama.cpp releases (CUDA 13.5 with
   driver >= 580, else 12.8; driver >= 525 needed). No build from source, no Docker, no CUDA toolkit;
