@@ -29,6 +29,7 @@ from .plan_requirements import requirements, set_bullets
 from .plan_documents import document_request
 from .plan_sources import note_time, web_request
 from .plan_checks import completion_issue, limitation
+from .plan_contracts import output_issue, plain_conversation
 from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer
 from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
@@ -1171,6 +1172,10 @@ class Reply:
         if report["state"] == "done" and self.policy.auto:
             issue = completion_issue(self.question_text, visible_answer(text), check.completed_tools,
                                      self.ctx.files, check.sources, check.results)
+            if (not issue and not self.client_tools and not self.approved and not self.resuming
+                    and not self.opts.get("response_format") and not self.opts.get("stop") and not self.thinking
+                    and plain_conversation(self.messages, self.question_text)):
+                issue = output_issue(self.question_text, visible_answer(text), check.actions)
             if self.direct and self.direct.answer and not local and visible_answer(text).strip() != self.direct.answer:
                 issue = "The final response differs from the verified result."
             if (self.direct and self.direct.tool == "get_datetime"

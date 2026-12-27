@@ -3729,3 +3729,14 @@ stop. Plain requests can also ask for a missing choice, or explain an
 unavailable action when no tools are enabled.
 For numbered long-form prose with an explicit word count, a loop of four
 identical long items after the target is exceeded also stops as incomplete.
+
+### Final instruction checks
+
+Automatic plans check the visible result after any writer repair. For ordinary text
+requests, `plan_contracts.py` checks explicit scalar, time, array and choice
+requirements, whole-answer word ranges, ordered headings and requested figures.
+A requested web calculation with an explicit final number needs a successful search
+with passages, followed by a successful calculator action if that order was requested.
+A ranking cannot be verified from an empty selection alone. These checks can lower a
+completion to insufficient without changing the answer or issuing additional calls.
+They do not establish that a well-formed decision is correct.

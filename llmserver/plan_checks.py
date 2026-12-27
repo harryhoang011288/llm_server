@@ -54,6 +54,11 @@ def completion_issue(question, answer, completed, tables, sources, results=()):
     if undefined_change(question) and re.search(r"\d\s*%", answer):
         return "A percentage change cannot use a zero baseline."
     aggregate = re.search(r"\b(?:sum|total|tổng|amount|average|giá trị|trung bình)\b", question, re.I)
+    if (tables and "analyze_table" in completed and
+            re.search(r"\b(?:highest|lowest|winner|cao nhất|thấp nhất)\b", question, re.I)):
+        reads = [s for s in results if re.search(r"^.{1,240}: \d+ rows?\b", s)]
+        if reads and all(re.search(r"^.{1,240}: \d+ rows?, 0 match where ", s) for s in reads):
+            return "No selected rows support the requested ranking."
     if tables and aggregate:
         if ("analyze_table" in completed and any("**no numbers in that column**" in s for s in results)
                 and not any(re.search(r"(?m)^(?:sum|avg|average|mean|min|max) of .+: \*\*[-+\d]", s)
