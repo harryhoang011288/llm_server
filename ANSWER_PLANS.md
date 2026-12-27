@@ -114,6 +114,23 @@ Review rows where `label` is null against the prompt, history, source data, tool
 - `format` and `citation` count toward core accuracy only. The intended content must be clear and correct. A changed identifier, incorrect source claim or contradictory answer fails both measures.
 - Use `wrong`, `partial`, `scope`, `unsupported` or `tool` for substantive misses. Incomplete generations and execution errors count as `truncated` and `error`.
 
+### Results by implementation phase
+
+One Answer Plan On run per revision used the same 1,000 requests, local Qwen2.5-0.5B-Instruct Q4_K_M, llama.cpp b13528 and the settings above. Each suite warmed the engine first. Timings cover the planned turn through the final result, including tool work. Zero model calls means the server could resolve the task or ask for missing input locally. Those turns can still use tools.
+
+| Revision | Full / 1,000 | Core / 1,000 | Mean | p95 | Model calls | Tool calls | Zero model calls | Original full / 200 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 554 | 674 | 3.326 s | 16.018 s | 1,143 | 545 | 462 | 190 |
+| 1. Restrictions and corrections | 588 | 705 | 3.087 s | 16.627 s | 1,041 | 525 | 499 | 190 |
+| 2. Tool inputs and dependencies | 605 | 716 | 2.923 s | 14.544 s | 981 | 531 | 514 | 190 |
+| 3. Decisions and calculations | 723 | 802 | 2.285 s | 14.181 s | 758 | 536 | 643 | 191 |
+| 4. Format and sources | 853 | 884 | 1.167 s | 6.289 s | 387 | 526 | 781 | 190 |
+| 5. Bounded retries | 873 | 904 | 0.834 s | 4.624 s | 345 | 526 | 797 | 190 |
+
+The final run gained 319 full passes and lost none against the challenge baseline. Of 928 requests marked done, 70 had substantive errors, down from 219 of 837. The 17 requests that originally continued generation took 20.24 seconds together, down from 713.80 seconds. Two cases lost core credit, one for missing table evidence and one for a wrong distance calculation using a web result. A separate long-writing probe still repeated checklist items before stopping as incomplete.
+
+The original 200 used a 1,200-second per-request budget throughout. One conversion follow-up gained full credit and one two-venue web schedule lost it. Core passes fell from 193 to 192 and mean latency rose from 1.540 to 1.588 seconds. Live results vary. The challenge informed these changes and contains related cases, so its gains should be checked on fresh prompts before estimating production impact.
+
 ### Tool-free JSON requests
 
 With Answer plan On, the server builds plan labels locally for an explicit JSON request when it selects a standard review with verification enabled and no tools. The legacy Auto API strategy also uses this optimization. Previews, approvals and resumes keep their existing paths. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.
