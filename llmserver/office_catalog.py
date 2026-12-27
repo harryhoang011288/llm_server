@@ -292,7 +292,7 @@ def edit_sheet(a, see):
         "sort": {"column", "descending"}, "format": {"column", "range", "bold", "color", "number_format"},
         "highlight": {"column", "where", "color"}, "highlight_rows": {"where", "color"},
         "dropdown": {"range", "choices"}, "add_column": {"name", "calculation"},
-        "hide_columns": {"column"}, "show_columns": {"column"}, "rename_sheet": {"name"},
+        "hide_columns": {"column"}, "show_columns": {"column"}, "remove_columns": {"column"}, "rename_sheet": {"name"},
         "replace_text": {"range", "find", "replace_with"}, "freeze_header": {"bold"},
         "chart": {"range", "chart_type", "name"}, "dashboard": {"range", "chart_type", "name"},
     }
@@ -325,9 +325,9 @@ def edit_sheet(a, see):
         if number := re.fullmatch(r"(\d{1,12}(?:\.\d{1,6})?)\s*(%?)", right):
             right = round(float(number[1]) / 100, 8) if number[2] else float(number[1])
         change = {"kind": "add_column", "name": a["name"], "left": parts[1], "operator": parts[2] or parts[3], "right": right}
-    elif action in ("hide_columns", "show_columns"):
+    elif action in ("hide_columns", "show_columns", "remove_columns"):
         need("column")
-        change = {"kind": "hide_columns", "columns": columns(column), **({"show": True} if action == "show_columns" else {})}
+        change = {"kind": "remove_columns" if action == "remove_columns" else "hide_columns", "columns": columns(column), **({"show": True} if action == "show_columns" else {})}
     elif action == "rename_sheet":
         need("name")
         change = {"kind": "rename_sheet", "name": a["name"]}
@@ -619,8 +619,8 @@ TOOLS = {
     "edit_sheet": Entry("Change the rows, columns or look of an Excel sheet. Saves a copy.",
         {"file_id": FILE, "sheet": SHEET, "action": choice("highlight colors matching cells. highlight_rows applies live rules to entire rows", (
             "sort", "remove_empty_rows", "remove_duplicate_rows", "highlight", "highlight_rows", "dropdown", "format", "freeze_header", "add_column", "replace_text",
-            "hide_columns", "show_columns", "rename_sheet", "chart", "dashboard")),
-         "column": text("sort, format, hide, show: the column header"), "where": text("highlight: the cells to color, such as Revenue > 1000"),
+            "hide_columns", "show_columns", "remove_columns", "rename_sheet", "chart", "dashboard")),
+         "column": text("sort, format, hide, show, remove: the column header"), "where": text("highlight: the cells to color, such as Revenue > 1000"),
          "choices": {**WORDS, "description": "dropdown: allowed values for the selected range"},
          "color": choice("highlight, highlight_rows, format: the color", COLORS), "descending": {"type": "boolean", "description": "sort: true for largest or newest first"},
          "number_format": choice("format: how to show numbers or dates", FORMATS), "bold": {"type": "boolean", "description": "format, freeze_header: also make it bold"},

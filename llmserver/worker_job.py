@@ -6,8 +6,9 @@ from pathlib import Path
 import secrets
 import sys
 
+from .accents import composed
 from .extract import extract_text, page_picture, MAX_FILE_CHARS, NoImageText, NoPdfText
-from .raw_files import MAX_FILE_BYTES, composed
+from .raw_files import MAX_FILE_BYTES
 from .workers import MEMORY
 
 

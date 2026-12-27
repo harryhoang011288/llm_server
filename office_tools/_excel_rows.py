@@ -1,5 +1,5 @@
 """Changes to whole rows, columns and sheets of a private workbook copy: remove, sort or add rows, mark
-cells, add a calculated column, hide columns, rename the sheet. The table is found below titles and above signatures."""
+cells, add or remove columns, hide them, rename the sheet. The table is found below titles and above signatures."""
 from copy import copy
 from datetime import date
 import re
@@ -15,7 +15,8 @@ KINDS = {  # kind -> (required fields, optional fields), like _excel_edits._FIEL
     "sort_rows": ({"column"}, {"descending"}),
     "add_row": ({"values"}, set()),
     "mark_cells": ({"column", "operator", "value", "color"}, set()),
-    "add_column": ({"name", "left", "operator", "right"}, set()),
+    "add_column": ({"name"}, {"left", "operator", "right"}),    # an empty one without the three
+    "remove_columns": ({"columns"}, set()),
     "hide_columns": ({"columns"}, {"show"}),
     "rename_sheet": ({"name"}, set()),
 }
@@ -25,13 +26,14 @@ MATH = ("+", "-", "*", "/")
 COLORS = {"red": "FF9C9C", "orange": "FFC48C", "yellow": "FFF59D", "green": "B5E6A2", "blue": "A9D0F5",
           "purple": "D9C3F0", "pink": "FFC7DE", "gray": "D9D9D9"}
 _REF = re.compile(r"(?<![\w.!'])(\$?[A-Z]{1,3}\$?)([1-9]\d*)(?![\w(])")
+_CELLS = re.compile(r"\$?[A-Z]{1,3}\$?[1-9]\d*(?::\$?[A-Z]{1,3}\$?[1-9]\d*)?")
 _AREA = re.compile(_REF.pattern.removesuffix(r"(?![\w(])") + r"(?::(\$?[A-Z]{1,3}\$?)([1-9]\d*))?(?![\w(])")
 
 
 def validate(item):
     kind = item["kind"]
     names = [item[k] for k in ("column", "left", "right", "name") if k in item and not (k == "right" and type(item[k]) in (int, float))]
-    if kind == "hide_columns":
+    if kind in ("hide_columns", "remove_columns"):
         require(isinstance(item["columns"], list) and 1 <= len(item["columns"]) <= 50, "Name 1 to 50 columns.")
         names += item["columns"]
     require(all(isinstance(n, str) and len(n) <= 200 and (n.strip() or kind == "mark_cells") for n in names),
@@ -45,7 +47,8 @@ def validate(item):
     if kind == "mark_cells":
         require(item["operator"] in COMPARE and item["color"] in COLORS, "Choose a comparison and a color.")
         require(isinstance(item["value"], (str, int, float)) and str(item["value"]).strip() != "", "Give the value to compare with.")
-    if kind == "add_column":
+    if kind == "add_column" and len(item) > 2:
+        require({"left", "operator", "right"} <= item.keys(), "Give left, operator and right, or none of them for an empty column.")
         require(item["operator"] in MATH, "Use + - * or / between two columns, or a column and a number.")
         require(isinstance(item["right"], str) or 0 < abs(item["right"]) < 1e12, "Use a number other than 0.")
     if kind == "rename_sheet":
@@ -276,6 +279,11 @@ def _matches(table, at, item):
     return [table.ws.cell(r, at) for (r, v), hit in zip(cells, hits) if hit and not _blank(v)]
 
 
+def _column(ref):
+    from openpyxl.utils import column_index_from_string
+    return column_index_from_string(re.match(r"\$?([A-Z]{1,3})", ref)[1])
+
+
 def _single_columns(ws):
     """One entry for each column: a file can keep one entry for several columns of the same width."""
     from openpyxl.utils import get_column_letter as letter
@@ -288,6 +296,76 @@ def _single_columns(ws):
                 ws.column_dimensions[letter(i)] = new
 
 
+def _remove_columns(table, item):
+    """Close the gap as Excel does. Whatever would then use other cells than now is refused."""
+    from openpyxl.formula import Tokenizer
+    from openpyxl.utils import get_column_letter as letter, range_boundaries
+    ws, gone = table.ws, {table.column(name) for name in item["columns"]}
+    names = ", ".join(table.name(c) for c in sorted(gone))
+    require(set(table.columns) - gone, "At least one column must stay.")
+
+    def closed(left, right):
+        """Where these columns are afterwards, or None if none of them stays."""
+        kept = [c - sum(g < c for g in gone) for c in range(left, right + 1) if c not in gone]
+        return (kept[0], kept[-1]) if kept else None
+
+    def cells(ref):
+        """A2:F20 afterwards, or None."""
+        left, top, right, bottom = range_boundaries(ref.replace("$", ""))
+        at = closed(left, right)
+        return at and f"{letter(at[0])}{top}:{letter(at[1])}{bottom}"
+
+    def moved(ref):
+        ends = [_column(end) for end in ref.split(":")]
+        require(not gone & set(range(min(ends), max(ends) + 1)), f"A formula uses the column {names}. Change that formula first, or hide the column.")
+        return re.sub(r"[A-Z]+", lambda c: letter(_column(c[0]) - sum(g < _column(c[0]) for g in gone)), ref)
+    for other in ws.parent:
+        for cell in [c for row in other.iter_rows() for c in row if c.data_type == "f"]:
+            if other is not ws:
+                require(ws.title.casefold() not in str(cell.value).casefold(), "A formula on another sheet uses this one. Its columns can't be moved safely.")
+            elif cell.column not in gone:
+                tokens = Tokenizer(cell.value)
+                for token in tokens.items:
+                    if token.type == token.OPERAND and token.subtype == token.RANGE:
+                        require(_CELLS.fullmatch(token.value), "A formula uses more than single cells and areas of this sheet. The columns can't be moved safely.")
+                        token.value = moved(token.value)
+                cell.value = tokens.render()
+    require(not any(f.colId + _column(ws.auto_filter.ref) in gone for f in ws.auto_filter.filterColumn), f"The rows are filtered by {names}. Clear the filter first.")
+    merged = [m.bounds for m in ws.merged_cells.ranges]
+    for left, top, right, bottom in merged:
+        ws.unmerge_cells(None, top, left, bottom, right)
+        if left in gone and (stay := next((c for c in range(left, right + 1) if c not in gone), None)):     # a title over the table
+            ws.cell(top, stay).value, ws.cell(top, stay)._style = ws.cell(top, left).value, copy(ws.cell(top, left)._style)
+    _single_columns(ws)
+    looks = {c: ws.column_dimensions.pop(letter(c)) for c in range(1, 257) if letter(c) in ws.column_dimensions}
+    for c, look in looks.items():
+        if c not in gone:
+            to, _ = closed(c, c)
+            look.index, look.min, look.max = letter(to), to, to
+            ws.column_dimensions[letter(to)] = look
+    if ws.auto_filter.ref:
+        first = _column(ws.auto_filter.ref)
+        for f in ws.auto_filter.filterColumn:
+            f.colId -= sum(first <= g < first + f.colId for g in gone)
+        ws.auto_filter.ref = cells(ws.auto_filter.ref)
+    if ws.print_area:
+        ws.print_area = [a for ref in re.findall(r"\$[A-Z]+\$\d+:\$[A-Z]+\$\d+", ws.print_area) if (a := cells(ref))] or None
+    if ws.print_title_cols:
+        at = closed(*range_boundaries(ws.print_title_cols.replace("$", ""))[::2])
+        ws._print_cols = None
+        ws.print_title_cols = at and f"{letter(at[0])}:{letter(at[1])}"
+    if pane := ws.sheet_view.pane:
+        left, down = int(pane.xSplit or 0), int(pane.ySplit or 0)
+        left -= sum(g <= left for g in gone)
+        ws.freeze_panes = f"{letter(left + 1)}{down + 1}" if left or down else None
+    for c in sorted(gone, reverse=True):
+        ws.delete_cols(c)
+    for left, top, right, bottom in merged:
+        if (at := closed(left, right)) and (at[0] < at[1] or top < bottom):
+            ws.merge_cells(None, top, at[0], bottom, at[1])
+    return {"columns": names, "note": f"Removed the column{'s' * (len(gone) != 1)} {names}"}
+
+
 def apply(ws, item, results=None):
     """Make one change. Returns what it did, with a note for the reader. `results`: see find()."""
     from openpyxl.styles import PatternFill
@@ -295,6 +373,8 @@ def apply(ws, item, results=None):
     kind, table = item["kind"], None if item["kind"] == "rename_sheet" else Table(ws, results)
     if kind in ("remove_rows", "sort_rows", "add_row"):
         return {"remove_rows": _remove, "sort_rows": _sort, "add_row": _add}[kind](table, item)
+    if kind == "remove_columns":
+        return _remove_columns(table, item)
     if kind == "mark_cells":
         cells = []
         if item["column"].strip():
@@ -311,19 +391,20 @@ def apply(ws, item, results=None):
         return {"cells": len(cells), "note": f"Marked {len(cells)} cell{'s' * (len(cells) != 1)} "
                                              f"{COMPARE[item['operator']]} {item['value']} in {item['color']}"}
     if kind == "add_column":
-        left, fixed = table.column(item["left"]), item["right"] if isinstance(item["right"], (int, float)) else None
-        right = table.column(item["right"]) if fixed is None else left
-        require(item["name"].strip().casefold() not in {n.casefold() for n in table.names}, "That column exists already.")
-        for at in (left, right):
+        name, empty = item["name"].strip(), "left" not in item
+        left, fixed = table.columns[-1] if empty else table.column(item["left"]), item["right"] if isinstance(item.get("right"), (int, float)) else None
+        right = left if empty or fixed is not None else table.column(item["right"])
+        require(name.casefold() not in {n.casefold() for n in table.names}, "That column exists already.")
+        for at in () if empty else (left, right):
             require(all(v is None or isinstance(v, _xlsx.Broken) or type(v) in (int, float) for v in table.values(at)),
                     f"The column {table.name(at)} holds text. Turn it into numbers first.")
         new = table.columns[-1] + 1
         require(all(ws.cell(r, new).value is None for r in range(1, ws.max_row + 1)) and new <= 256, "The next column isn't free.")
-        ws.cell(table.top, new, item["name"].strip())._style = copy(ws.cell(table.top, left)._style)
-        for r in table.data:
+        ws.cell(table.top, new, name)._style = copy(ws.cell(table.top, left)._style)
+        for r in () if empty else table.data:
             cell = ws.cell(r, new, f"={letter(left)}{r}{item['operator']}" + (f"{letter(right)}{r}" if fixed is None else f"{fixed:.10g}" if fixed > 0 else f"({fixed:.10g})"))
             cell._style = copy(ws.cell(r, left)._style)
-        return {"column": letter(new), "note": f"Added the column {item['name'].strip()} with a formula in each row"}
+        return {"column": letter(new), "note": f"Added the {'empty ' * empty}column {name}{'' if empty else ' with a formula in each row'}"}
     if kind == "hide_columns":
         found = {table.column(name) for name in item["columns"]}
         show = item.get("show", False)

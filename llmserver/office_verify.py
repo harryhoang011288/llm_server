@@ -11,14 +11,15 @@ from .office_base import OfficeError, check, equal
 from .office_steps import STEPS
 from .raw_files import MAX_FILE_BYTES
 from office_tools._excel_analysis import verify_transform
+from office_tools._mcp_pdf import chosen_pages
+from office_tools._mcp_ppt import deleted
+from office_tools._order import groups as same_names
 from office_tools._excel_edits import verify_edit
 from office_tools._mcp_business import slide_paragraphs
-from office_tools._mcp_ppt import body_placeholder, deleted, load, shape_text, slide_data, verify_native_chart
-from office_tools._mcp_pdf import chosen_pages
+from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data, verify_native_chart
 from office_tools._mcp_reports import pdf as read_pdf
 from office_tools._mcp_tables import matching_rows
 from office_tools._mcp_word import structural_target
-from office_tools._order import groups as same_names
 from office_tools._tables import data_rows, in_order, index, reader, table, total_row
 from office_tools._word import paragraphs, word
 from office_tools._xlsx import values

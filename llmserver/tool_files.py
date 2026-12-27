@@ -8,7 +8,8 @@ import time
 from typing import List, Optional
 
 from .accounts import read_json, write_json
-from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB, composed
+from .accents import composed
+from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB
 
 
 # ---------------------------------------------------------- files for tools (in and out)

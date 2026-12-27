@@ -61,6 +61,26 @@ def test_learned_comparison_requires_one_fewer_call_only_for_standard():
     assert not comparison(rows, True)["gates"]["one_less_call"]
 
 
+def test_writer_comparison_keeps_local_labels_and_checks_each_answer():
+    case = ("en-qty", TYPED, {"id": "QX-283", "qty": 5})
+    for constrained in (False, True):
+        script = Script(json.dumps(case[2]))
+        script.name, script.ctx = "test", 4096
+        row = measure(script, case, 42, True, constrained=constrained)
+        assert row["correct"] and row["local"] and row["calls"] == 1
+        assert ("response_format" in script.calls[0][1]) == row["constrained"] == constrained
+
+    rows = [dict(case=name, mode="auto", initial_mode="deep" if not flag and name == "vi-b" else "standard",
+                 constrained=flag, correct=flag or name == "en-a", calls=2 - int(flag),
+                 final_ms=100 - int(flag), total_ms=105 - int(flag))
+            for name in ("en-a", "vi-b", "vi-c") for flag in (False, True)]
+    assert all(comparison(rows, True, writer=True)["gates"].values())
+    rows[1]["correct"] = False
+    rows[3]["calls"] += 2
+    gates = comparison(rows, True, writer=True)["gates"]
+    assert not gates["improved"] and not gates["no_extra_calls"]
+
+
 def test_local_json_eligibility_and_repair():
     for opts in (dict(auto=False), dict(preview=True), dict(approved=("[answer] Answer",)),
                  dict(verify=False), dict(checkpoint=type("Resumed", (), {"resume": True})())):
@@ -84,4 +104,6 @@ def test_benchmark_http_contract(make_server, web_chat):
     assert row["initial_mode"] == "standard" and row["selected"] == "deep" and row["escalated"]
     assert row["final_ms"] is not None and (row["draft_ms"] is not None) == web_chat
     assert row["generated_tokens"] > 0 and not row["correct"]
+    writer = server.engine_requests()[0]["extras"]["response_format"]
+    assert writer["type"] == "json_schema" and writer["json_schema"]["schema"]["required"] == ["id", "qty"]
     assert all("Create a public task plan" not in str(req) for req in server.engine_requests())

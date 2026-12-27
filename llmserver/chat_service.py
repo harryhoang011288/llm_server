@@ -53,7 +53,7 @@ class ChatRequest(Sampling):
     logprobs: Optional[bool] = None  # not supported; true is refused
     stream: bool = False
     task_plan: bool = False  # separate web chat plan events
-    planning_mode: Optional[Literal["auto", "fast", "standard", "deep"]] = None
+    planning_mode: Optional[Literal["on", "off", "auto", "fast", "standard", "deep"]] = None
     plan_preview: bool = False
     plan_checkpoint: bool = False
     plan_specialists: bool = False
@@ -196,6 +196,11 @@ class GenerationService:
 
     async def prepare(self, req: ChatRequest, context: GenerationContext) -> Prepared:
         deps = self.deps
+        if req.planning_mode in ("on", "off"):
+            # An explicit opt-out wins even if the client sends conflicting flags.
+            req.task_plan = req.planning_mode == "on" and ("task_plan" not in req.model_fields_set or req.task_plan)
+            if not req.task_plan:
+                req.planning_mode = "off"
         if req.database_only:
             req.web_search, req.knowledge_base, req.office_tools, req.server_tools = False, False, False, list(SQL_MODE_TOOLS)
         check_features(context.scopes, req)
@@ -207,7 +212,7 @@ class GenerationService:
         resume = req.resume_plan
         if resume is not None:
             if (req.approved_plan or req.plan_preview or not req.stream or not req.plan_checkpoint
-                    or req.planning_mode not in ("standard", "deep") or set(resume) - {"id", "action", "step"}
+                    or req.planning_mode not in ("on", "standard", "deep") or set(resume) - {"id", "action", "step"}
                     or len(resume.get("id", "")) != 32 or resume.get("action", "resume") not in ("resume", "cancel")):
                 raise GenerationError(400, "Invalid plan recovery request")
         review = req.plan_preview or req.approved_plan is not None or resume is not None
@@ -255,7 +260,7 @@ class GenerationService:
             names = await asyncio.to_thread(context.allowed_collections)
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
         srv_tools = context.server_tools_for(req.server_tools)
-        if (req.task_plan and req.planning_mode and not follow_up and not summary and msgs
+        if ((req.task_plan and req.planning_mode or req.planning_mode == "off") and not follow_up and not summary and msgs
                 and web_intent(request_text(msgs)) == "excluded"):
             req.web_search = False
             srv_tools = [t for t in srv_tools or () if t.requires != "web"]
@@ -321,12 +326,16 @@ class GenerationService:
         if ((req.stream or req.plan_preview) and req.task_plan and not summary and not client_tools
                 and msgs and msgs[-1]["role"] == "user"):
             if req.planning_mode:
-                mode = choose_mode(msgs, req.planning_mode, bool(files), review)
-                if (req.plan_specialists and req.planning_mode == "auto" and mode == "fast"
-                        and label_target(request_text(msgs)) is not None):
+                adaptive = req.planning_mode in ("on", "auto")
+                mode = choose_mode(msgs, "auto" if adaptive else req.planning_mode, bool(files), review)
+                # On keeps the adaptive depth, but even a greeting gets a real
+                # answer and verification plan without a separate planner call.
+                simple = req.planning_mode == "on" and mode == "fast"
+                if simple or (req.plan_specialists and adaptive and mode == "fast"
+                              and label_target(request_text(msgs)) is not None):
                     mode = "standard"
                 key = (str(user["id"]), backend.name, task_type(request_text(msgs)))
-                mode, estimate, scores = self.strategies.recommend(key, mode, req.planning_mode == "auto" and not review)
+                mode, estimate, scores = self.strategies.recommend(key, mode, adaptive and not review)
                 if mode != "fast":
                     checkpoint = None
                     if req.plan_checkpoint and not req.plan_preview and req.tool_choice in (None, "auto", "none"):
@@ -335,11 +344,12 @@ class GenerationService:
                         scope = [msgs, [f["id"] for f in opts["office"].files]] if "office" in opts else msgs
                         checkpoint = Checkpoint(self.plans, user["id"], scope, [f["id"] for f in files], kb_colls or [], resume)
                     opts["task_plan"] = PlanOptions(mode, req.plan_preview, approved, verify or mode == "deep",
-                                                    auto=req.planning_mode == "auto", checkpoint=checkpoint,
+                                                    auto=adaptive, checkpoint=checkpoint, local_simple=simple and mode == "standard",
                                                     strategies=self.strategies, key=key, scores=scores,
                                                     seconds=req.plan_seconds, tokens=req.plan_tokens,
                                                     specialists=req.plan_specialists, continuations=req.plan_continuations,
-                                                    local_json=self.local_json)
+                                                    local_json=self.local_json,
+                                                    infer_json_object=route is router.local and req.response_format is None)
                     checker = None  # Worker checks the draft against the actual tool outcomes.
             else:
                 opts["task_plan"] = True

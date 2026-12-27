@@ -148,11 +148,17 @@ def plan(request, name="Report.pdf", text=""):
 @pytest.mark.parametrize("request_, chosen, one", [
     ("Tách từng trang thành file riêng", [], False), ("Split this PDF into single pages", [], False), ("Split every page into its own file", [], False),
     ("Tách trang 1 đến 3 thành file mới", [1, 2, 3], True), ("Lấy trang 2 ra một file riêng", [2], True), ("Save page 4 as a separate PDF", [4], True),
+    ("Give me only pages 2 and 4", [2, 4], True), ("Keep only pages 1-3", [1, 2, 3], True), ("Chỉ giữ lại trang 2 và 4", [2, 4], True), ("Extract only pages 2 and 4 as a ZIP", [2, 4], False),
     ("Tách trang 1-3 ra từng file riêng", [1, 2, 3], False), ("Split pages 2 and 3 into separate files", [2, 3], False)])
 def test_which_pages_and_how_many_files(request_, chosen, one):
     """A single page came as a ZIP, and for "each page" the answer was "Specify one ordered page list"."""
     _, bound = plan(request_).spec("pdf_split")
     assert (bound["pages"], bound["single_pdf"]) == (chosen, one)
+
+
+def test_only_a_page_to_read_or_translate_is_no_new_file():
+    assert not any("pdf_split" in stage for request in ("I just need page 3 summarized", "Give me only page 2 translated into Vietnamese", "I want page 2 explained", "Chỉ cần tóm tắt trang 2")
+                   for stage in getattr(plan(request, text="## Page 1\nx"), "stages", ()))
 
 
 @pytest.mark.parametrize("request_, chosen, save", [
@@ -174,9 +180,17 @@ def test_pages_to_rotate(request_, chosen, save, angle):
     assert (bound["pages"], bound.get("save"), bound["rotate"], bound["single_pdf"]) == (chosen, save, angle, True)
 
 
-@pytest.mark.parametrize("request_", ["Don't delete page 3", "Remove the page numbers", "Remove the table on page 2", "Why is page 3 rotated?"])
+@pytest.mark.parametrize("request_", ["Don't delete page 3", "Remove the page numbers", "Remove the table on page 2", "Why is page 3 rotated?", "Bỏ qua trang 1, tóm tắt phần còn lại", "Has page 3 been removed?"])
 def test_no_pages_are_taken_out(request_):
     assert not plan(request_) or "pdf_split" not in plan(request_).requested
+
+
+@pytest.mark.parametrize("name, request_", [
+    ("A.pdf", "Skip page 1 and summarize the rest"), ("A.pdf", "Bỏ qua trang 1, tóm tắt phần còn lại"), ("A.pdf", "Read the PDF except page 2"), ("A.pptx", "Summarize all slides except slide 2"),
+    ("A.pptx", "Skip slide 1 and read the rest"), ("A.pptx", "Tóm tắt các slide trừ slide 2")])
+def test_a_page_to_leave_out_is_not_the_one_to_read(name, request_):
+    """"Summarize all slides except slide 2" was answered with slide 2 alone. Normal chat has the text of the whole file."""
+    assert plan(request_, name) is None
 
 
 def test_the_other_pages_stay(store):

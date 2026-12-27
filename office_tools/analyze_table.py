@@ -19,8 +19,9 @@ import math
 import re
 import statistics
 
-from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, composed_office, decode_text
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
 from office_tools import _area, _dates, _details, _numbers, _question, _xlsx
+from office_tools._accents import composed_office
 from office_tools._order import groups as same_names, letters
 
 MAX_ROWS = 500_000

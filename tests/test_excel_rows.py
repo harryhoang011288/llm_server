@@ -112,8 +112,53 @@ def test_a_calculated_column_is_added():
     assert [c.value for c in saved["Sales"]["E"]] == ["Profit", "=C2-D2", None, "=C4-D4", "=C5-D5", "=C6-D6", None]
     assert result["changes"][0]["column"] == "E"
     assert [c.value for c in change(book(), kind="add_column", name="VAT", left="Revenue", operator="*", right=0.1)[0]["Sales"]["E"]][:2] == ["VAT", "=C2*0.1"]
+    saved, result = change(book(), kind="add_column", name="Notes")
+    assert [c.value for c in saved["Sales"][1]] == [*HEAD, "Notes"] and result["note"] == "Added the empty column Notes"
+    assert "none of them" in refused(book(), kind="add_column", name="X", left="Cost")
     assert "exists already" in refused(book(), kind="add_column", name="cost", left="Revenue", operator="-", right="Cost")
     assert "holds text" in refused(book(), kind="add_column", name="X", left="City", operator="-", right="Cost")
+
+
+def test_columns_are_removed_and_the_others_close_the_gap():
+    data = book([r for r in ROWS if r[2]], total=["Total", None, "=SUM(C2:C5)", "=SUM(D2:D5)", "=C6-D6"], profit=True)
+    ws = data["Sales"]
+    ws["G1"] = "Sales report"       # a title over several columns
+    ws.merge_cells("G1:I1")
+    ws.auto_filter.ref, ws.print_area, ws.print_title_cols, ws.freeze_panes = "A1:E5", "A1:E6", "A:B", "C2"
+    ws.column_dimensions["B"].width, ws.column_dimensions["E"].hidden, ws["C1"].font = 30, True, Font(bold=True)
+    saved, result = change(data, kind="remove_columns", columns=["date", "H"])
+    ws = saved["Sales"]
+    assert [c.value for c in ws[1]] == ["City", "Revenue", "Cost", "Profit", None, "Sales report", None] and result["note"] == "Removed the columns Date, H"
+    assert [c.value for c in ws["D"]] == ["Profit", *(f"=B{r}-C{r}" for r in range(2, 7))] and [c.value for c in ws[6]][:3] == [None, "=SUM(B2:B5)", "=SUM(C2:C5)"]
+    assert (ws.auto_filter.ref, ws.print_area, ws.print_title_cols, ws.freeze_panes) == ("A1:D5", "'Sales'!$A$1:$D$6", "$A:$A", "B2") and [str(m) for m in ws.merged_cells.ranges] == ["F1:G1"]
+    assert ws.column_dimensions["A"].width == 30 and ws.column_dimensions["D"].hidden and ws["B1"].font.bold and not ws["C1"].font.bold
+    title = book()
+    title["Sales"].insert_rows(1)
+    title["Sales"]["A1"] = "Sales report"
+    title["Sales"].merge_cells("A1:D1")
+    ws = change(title, kind="remove_columns", columns=["Date"])[0]["Sales"]
+    assert ws["A1"].value == "Sales report" and [c.value for c in ws[2]] == HEAD[1:] and [str(m) for m in ws.merged_cells.ranges] == ["A1:C1"]
+
+
+def test_a_column_that_something_needs_stays():
+    from openpyxl.formatting.rule import CellIsRule
+    from openpyxl.worksheet.filters import FilterColumn
+    assert "A formula uses the column Cost" in refused(book(profit=True), kind="remove_columns", columns=["Cost"])
+    assert "another sheet" in refused(book(second="=Sales!C2"), kind="remove_columns", columns=["Date"])
+    assert "must stay" in refused(book(), kind="remove_columns", columns=["A", "B", "C", "D"])
+    for formula in ("=SUM(C:C)", "=COUNTA(2:2)"):
+        whole = book()
+        whole["Sales"]["F1"] = formula
+        assert "single cells and areas" in refused(whole, kind="remove_columns", columns=["Date"])
+    filtered = book()
+    filtered["Sales"].auto_filter.ref = "A1:D7"
+    filtered["Sales"].auto_filter.filterColumn.append(FilterColumn(colId=2))
+    assert "filtered by Revenue" in refused(filtered, kind="remove_columns", columns=["Revenue"])
+    kept = change(filtered, kind="remove_columns", columns=["City"])[0]["Sales"].auto_filter
+    assert kept.ref == "A1:C7" and [f.colId for f in kept.filterColumn] == [1]
+    ruled = book()
+    ruled["Sales"].conditional_formatting.add("C2:C7", CellIsRule(operator="greaterThan", formula=["5"], font=Font(bold=True)))
+    assert "conditional rules" in refused(ruled, kind="remove_columns", columns=["Date"])
 
 
 def test_columns_are_hidden_and_shown():

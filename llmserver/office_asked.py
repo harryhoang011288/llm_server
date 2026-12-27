@@ -39,7 +39,7 @@ def _words(plainly):
     # What can follow an amount without a column. "More than 3 orders" and "trên 30 ngày" are no amounts.
     w.after = re.compile(say(r"\s*(?:$|[.,;:!?)\ue000-\ue0ff]|(?:and|or|to|in|into|from|of|for|by|as|with|but|then|ra|và|hoặc|rồi|lưu|xuất|vào|của|ở|tại|từ|thành|sang|trong|"
                              r"chưa|đã|cho|nhưng|trừ|ngoại|không|đi|lại|nhé|giúp|except|excluding|not|without|please)(?!\w))"), re.I)
-    w.output = re.compile(say(r"\b(?:excel|xlsx|workbook|spreadsheet|file|tệp|bảng tính|save|export|lưu|xuất)\b"), re.I)
+    w.output = re.compile(say(r"\b(?:excel|xlsx|workbook|spreadsheet|file|tệp|bảng tính|save|export|lưu|xuất|filter|lọc)\b"), re.I)
     new = r"\bput (?:them|these|those)\b|(?:give me|make|create|i (?:need|want)|tạo|cho (?:tôi|mình|em|anh|chị)|lập|cần|muốn) (?:[\w-]+ ){0,8}?(?:orders|rows|records|products|customers|transactions|invoices|đơn|dòng|khách|hóa đơn|giao dịch|sản phẩm)"
     sorted_ = r"(?:sort|arrange) (?:[\w-]+ ){0,5}(?:rows?|records?|orders?|products?|customers?|invoices?)|(?:sắp xếp|xếp) (?:[\w-]+ ){0,4}(?:dòng|hàng|đơn|khách|sản phẩm)"
     w.keeps = re.compile(say(rf"\b(?:{office_comparisons.PICKS_ROWS}|{new}|{sorted_})\b"), re.I)
@@ -73,7 +73,7 @@ def _words(plainly):
         r"(?<!\w)(?:please|can|could|you|i|need|want|the|an?|all|any|every|only|just|these|those|my|our|and|then|to|into|in|as|from|of|for|with|at|that|which|who|are|is|were|was|have|has|where|"
         r"excel|xlsx|files?|workbook|spreadsheet|sheet|table|copy|save|export|keep|extract|pull|filter|out|remove|delete|drop|exclude|leave|skip|take|get|rid|others?|rest|"
         r"remaining|everything|ones?|them|it|results?|containing|give|me|put|create|make|rows?|records?|orders?|entries|lines?|items?|transactions?|sales|trips?|products?|customers?|invoices?|bills?|people|" + say(
-            r"xuất|lưu|lọc|giữ|lấy|tách|trích|bỏ|xóa|xoá|loại|ra|đi|lại|chỉ|các|những|tất|cả|mọi|dòng|hàng|đơn|hóa|hoá|khách|sản|phẩm|giao|dịch|bản|ghi|của|ở|tại|từ|trong|thuộc|có|là|đang|"
+            r"xuất|lưu|lọc|giữ|lấy|tách|trích|bỏ|xóa|xoá|loại|ra|đi|lại|chỉ|các|những|mấy|tất|cả|mọi|dòng|hàng|đơn|hóa|hoá|khách|sản|phẩm|giao|dịch|bản|ghi|của|ở|tại|từ|trong|thuộc|có|là|đang|"
             r"bị|đã|được|và|rồi|sau|đó|vào|sang|thành|tệp|bảng|tính|một|giúp|cho|tôi|mình|nhé|hãy|vui|lòng|bạn|em|anh|chị|ạ|cần|muốn|riêng|phần|số|còn|danh|sách|người|tạo|lập|gồm|đính|kèm|này")
         + ("" if plainly else "|chứa") + r")(?!\w)|[^\w]+", re.I)      # without accents, chứa (contains) is chưa (not yet)
     w.names = say("an|anh|thành|danh|lập|tính|đính|lưu|lại|tạo")      # of people too, with a capital: "the unpaid orders of An" isn't "an"
@@ -374,13 +374,14 @@ def scaled(request, tables):
         return request
     request = unicodedata.normalize("NFC", request)
     w = _words(request.isascii())
+    request = re.sub(w.say(rf"(?<!\w)(?:(half\s+an?|nửa)|an?|one|một)\s+(?!(?:tr|k)\b)(?=(?:{w.scale})\b)"), lambda m: "0.5 " if m[1] else "1 ", request, flags=re.I)
     amount = rf"(\d[\d.,]*\s*(?:{w.scale})?)"
     request = re.sub(w.say(r"(?<!\w)từ\s+AMOUNT\s+trở\s+lên(?!\w)").replace("AMOUNT", amount), "at least \\1" if w.plainly else "≥ \\1", request, flags=re.I)
     request = re.sub(w.say(r"(?<!\w)(?:từ\s+)?AMOUNT\s+trở\s+xuống(?!\w)").replace("AMOUNT", amount), "at most \\1" if w.plainly else "≤ \\1", request, flags=re.I)
 
     def whole(n, words):
         digits, _, part = n.replace(",", ".").partition(".")
-        return digits + part.ljust(next(zeros for scale, zeros in w.zeros if re.fullmatch(scale, words, re.I)), "0")
+        return (digits + part.ljust(next(zeros for scale, zeros in w.zeros if re.fullmatch(scale, words, re.I)), "0")).lstrip("0") or "0"
     several = (rf"(?<![\w.,])(?P<front>(?:between|from|{w.say('từ|trong khoảng(?: từ)?')})\s+)?(?P<a>\d{{1,4}}(?:[.,]\d{{1,2}})?)\s*(?P<one>{w.scale})?\s*"
                rf"(?P<to>and|to|{w.say('đến|tới')}|-|–)\s*(?P<b>\d{{1,4}}(?:[.,]\d{{1,2}})?)\s*(?P<two>{w.scale})(?!\w)")
     request = re.sub(several, lambda m: f"{m['front'] or 'between '}{whole(m['a'], m['one'] or m['two'])} {m['to']} {whole(m['b'], m['two'])}", request, flags=re.I)

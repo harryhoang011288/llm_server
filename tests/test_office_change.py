@@ -30,7 +30,9 @@ def test_a_cell_named_by_its_row(request_, key, column, value):
 @pytest.mark.parametrize("request_", [
     "Change the amount of Lê Hà to 5", "Change the status of 1003 from Paid to Unpaid", "Set the status of all unpaid orders to Paid", "Change Huế to Hà Nội", "Change the color of 1003 to red",
     "Change the date of 1003 to 2026-07-06", "Update the status of 1003 to Paid and the amount to 5", "Change status of 1001 and 1003 to Paid", "Make a chart of 1003 to Excel", "Change the heading Amount to Total",
-    "Set cell B3 to Paid", "Đổi trạng thái đơn D009 thành Đã hủy", "Sửa D003 thành D005", "Add a column Status with 10% of Amount", "Add a column Notes with 5% of the text"])
+    "Set cell B3 to Paid", "Đổi trạng thái đơn D009 thành Đã hủy", "Sửa D003 thành D005", "Add a column Status with 10% of Amount", "Add a column Notes with 5% of the text",
+    "Add a Profit column", "Add a column that shows 10% of Amount", "Add a blank column after City", "Thêm cột trống", "Hide the Date column", "Don't delete the Date column", "Delete the rows with the Date column empty",
+    "Delete the Paid column", "Xóa cột Ngày rồi sắp xếp theo Số tiền", "Which columns can I delete?"])
 def test_anything_else_is_left_to_the_other_steps(request_):
     assert change(request_) is None
 
@@ -41,6 +43,24 @@ def test_anything_else_is_left_to_the_other_steps(request_):
 def test_a_column_with_a_part_of_another(request_, name, column, number):
     """No action of the menu had a number, so the 4B gave up after a minute."""
     assert change(request_) == dict(kind="add_column", name=name, left=column, operator="*", right=number)
+
+
+@pytest.mark.parametrize("request_, name", [
+    ("Thêm cột Ghi chú để trống", "Ghi chú"), ("Thêm cột Ghi chú", "Ghi chú"), ("Add an empty column Checked by", "Checked by"), ("Add a column called Notes and leave it empty", "Notes"), ("Add a Notes column", "Notes")])
+def test_an_empty_column(request_, name):
+    """The answer was "The column Mã holds text. Turn it into numbers first"."""
+    assert change(request_) == dict(kind="add_column", name=name)
+
+
+@pytest.mark.parametrize("request_, columns", [
+    ("Xóa cột Ngày", ["Ngày"]), ("Xoá cột “Ngày” rồi lưu lại file mới", ["Ngày"]), ("Bỏ các cột Ngày, Thành phố và Trạng thái đi giúp mình", ["Ngày", "Thành phố", "Trạng thái"]),
+    ("Delete the Date column", ["Date"]), ("Remove the columns Date and City and save it as a new file", ["Date", "City"]), ("Delete columns B and C", ["B", "C"]),
+    ("Keep only the Code and Amount columns", ["Date", "Customer", "City", "Status"]), ("Export only the columns Code, Customer and Amount to Excel", ["Date", "City", "Status"]),
+    ("Chỉ giữ lại cột Mã và Số tiền", ["Ngày", "Khách hàng", "Thành phố", "Trạng thái"]), ("Xóa tất cả các cột trừ Mã và Số tiền", ["Ngày", "Khách hàng", "Thành phố", "Trạng thái"])])
+def test_columns_that_go(request_, columns):
+    """The 4B hid the five others for "Xóa cột Ngày"."""
+    assert change(request_) == dict(kind="remove_columns", columns=columns)
+    assert change("xoa cot ngay va thanh pho", VI) == dict(kind="remove_columns", columns=["Ngày", "Thành phố"])
 
 
 def test_only_a_workbook():

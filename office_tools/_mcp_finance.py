@@ -198,11 +198,9 @@ def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
     from openpyxl.styles import PatternFill, Font
     from openpyxl.utils import get_column_letter
     headers, records = table(store, file_id)
-    known = {"cong viec": "task", "nhiem vu": "task", "hang muc": "task", "bat dau": "start", "ngay bat dau": "start", "tu ngay": "start", "ket thuc": "end", "ngay ket thuc": "end", "den ngay": "end",
-             "han": "end", "nguoi phu trach": "owner", "phu trach": "owner", "nguoi thuc hien": "owner", "start date": "start", "end date": "end", "due": "end", "due date": "end", "finish": "end"}
-    names = [known.get(name := " ".join(fold(h).split()), name) for h in headers]
+    names = [h.casefold() for h in headers]
     order, notes = _dates.Order(headers, records), []
-    require(all(names.count(k) == 1 for k in ("task", "start", "end")) and 1 <= len(records) <= 300,
+    require({"task", "start", "end"} <= set(names) and 1 <= len(records) <= 300,
             "Provide Task, Start, End and optionally Owner for 1–300 tasks.")
     first_day = {}
     for k in ("start", "end"):

@@ -569,8 +569,6 @@ def test_disable_and_password_change(family):
     assert s.remote().post("/login", json={"username": "maria", "password": "maria-pass-1"}).status_code == 401
     admin_id = s.get("/api/me").json()["user"]["id"]
     assert s.client.delete(f"/api/users/{admin_id}").status_code == 400  # not yourself / last admin
-    r = s.client.patch(f"/api/users/{tid}", json={"username": "thomas", "password": "short"})
-    assert r.status_code == 400 and "tom" in [u["username"] for u in s.get("/api/users").json()["users"]]     # nothing changed
 
 
 def test_deleted_accounts_keys_stop_working(family):

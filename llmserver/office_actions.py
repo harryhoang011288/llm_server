@@ -84,7 +84,7 @@ def ordered_pages(instruction):
 
 
 _PAGE = rf"(?:(?:{'|'.join(_ORDINAL)}|last|final|\d+(?:st|nd|rd|th)) )?(?:(?:\d+|{'|'.join(_CARDINAL + _VI_NUMBER[1:])}|bốn) )?(?:từ )?(?:pages?(?! (?:numbers?|breaks?|headers?|footers?))|trang(?! (?:trí|chiếu|tính)))\b"
-_REMOVES = re.compile(r"\b(?:remove|delete|drop|get rid of|take out|cut out|cut|leave out|(?:xóa|xoá|loại)(?: bỏ| đi)?|bỏ(?: đi| ra| qua)?|xoa(?: bo)?) (?:(?:the|these|from|các|những|hết) )*(?=" + _PAGE + ")")
+_REMOVES = re.compile(r"\b(?:remove|delete|drop|get rid of|take out|cut out|cut|leave out|(?:xóa|xoá|loại)(?: bỏ| đi)?|bỏ(?: đi| ra)?|xoa(?: bo)?) (?:(?:the|these|from|các|những|hết) )*(?=" + _PAGE + ")")
 _ALL_BUT = re.compile(r"\b(?:all|every|everything|whole|rest|tất cả|toàn bộ|mọi)\b[^\d]{0,40}?\b(?:except(?: for)?|excluding|but(?: not)?|without|other than|apart from|ngoại trừ|trừ(?: ra)?|không (?:lấy|gồm|bao gồm)) (?:the )?(?=" + _PAGE + ")")
 _LEFT = re.compile(r"\b(?:left|counter-?clockwise|anti-?clockwise|trái|ngược chiều(?: kim đồng hồ)?)\b")
 _TURNS = re.compile(r"\b(?:rotated?|xoay)\b")
@@ -96,14 +96,20 @@ _TO_THE_END = re.compile(
     r".*\b(?:(?:at|to) the (?:very )?(?:end|bottom)(?! of (?:the )?(?:\w+ )?(?:pages?|paragraphs?|sections?|lines?|sentences?|tables?|cells?))|(?:vào|ở|phần|vao|o)? ?(?:cuối|cuoi)(?! (?:trang|đoạn|mục|dòng|câu|bảng|ô|tuần|tháng|năm|cùng của)))\b")
 
 
-_DELETES = re.compile(r"\b(?:remove|delete|drop|get rid of|take out|cut out|cut|(?:xóa|xoá|loại)(?: bỏ| đi)?|bỏ(?: đi| ra| qua)?|xoa(?: bo)?) (?:(?:the|these|from|các|những|hết) )*"
+_DELETES = re.compile(r"\b(?:remove|delete|drop|get rid of|take out|cut out|cut|(?:xóa|xoá|loại)(?: bỏ| đi)?|bỏ(?: đi| ra)?|xoa(?: bo)?) (?:(?:the|these|from|các|những|hết) )*"
                       + "(?=" + _PAGE.replace("pages?", "slides?").replace("trang(?! (?:trí|chiếu|tính))", "trang chiếu") + ")")
 
 
 def deletes_slides(text):
     """What stands behind "delete", if that is a slide."""
-    found = _DELETES.search(text)
+    found = None if _ANSWERS.search(text) else _DELETES.search(text)
     return re.sub(r"\b(?:slides?|trang chiếu)(?= (?:cuối|đầu))", "trang", re.sub(r"\b(?:slides?|trang chiếu)(?! (?:cuối|đầu))\b", "page", text[found.end():])) if found else ""
+
+
+def adds_at_end(text):
+    """Whether a Word document gets a new text at its end. "Summarize it and add your opinion at the end" is about the answer."""
+    start = text.partition(":")[0]
+    return bool(_TO_THE_END.search(start)) and not _ANSWERS.search(start)
 
 
 def turns_pages(text):
@@ -111,9 +117,19 @@ def turns_pages(text):
     return bool(_TURNS.search(text)) and not _TAKES.search(text)
 
 
+_ANSWERS = re.compile(r"^(?:did|do|does|is|are|was|were|has|have|who|when|where|which|how|what|why)\b|\b(?:summari[sz]e|explain|read|translate|rewrite|answer|quote|tóm tắt|giải thích|đọc|dịch|viết lại|trả lời|liệt kê)\b")
+_LEFT_OUT = re.compile(r"\b(?:skip(?:ping)?|ignor(?:e|ing)|except(?: for)?|excluding|without|other than|apart from|but(?: not)?|not|leave out|trừ(?: ra)?|bỏ qua|ngoại trừ|không (?:đọc|tính|gồm|lấy|cần))"
+                       r" (?:(?:the|các|những) )*(?:(?:first|last|\d+(?:st|nd|rd|th)) )?(?:\d+ )?(?:pages?|slides?|trang)\b")
+
+
+def leaves_pages_out(text):
+    """"Skip page 1 and summarize the rest" was answered with page 1 alone. Normal chat has the whole text."""
+    return bool(_LEFT_OUT.search(text))
+
+
 def removes_pages(text):
     """What stands behind "remove" or "all pages except", if that is a page."""
-    found = _REMOVES.search(text) or _ALL_BUT.search(text)
+    found = None if _ANSWERS.search(text) else _REMOVES.search(text) or _ALL_BUT.search(text)
     return text[found.end():] if found else ""
 
 
@@ -241,7 +257,7 @@ def actions(text, extensions, *, literal=False):
                 r"đổi thành (?:ở )?(?:mọi|toàn)")
             if replace and not paragraph and not has(r"template|biểu mẫu"):
                 steps.append("word_find_replace")
-            if not steps and _TO_THE_END.search(text.partition(":")[0]):
+            if not steps and adds_at_end(text):
                 steps.append("word_edit")
             if not steps and (paragraph or has(
                     r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi đoạn|cập nhật đoạn") and has(
@@ -280,6 +296,7 @@ def actions(text, extensions, *, literal=False):
                 page_request and not reading and (
                     has(r"extract (?:just |only )?(?:the )?pages?|(?:pull|take) (?:out )?(?:just |only )?(?:the )?pages?|"
                         r"trích (?:xuất )?(?:các )?trang|separate (?:the )?(?:pages?|pdfs|files)|as a separate pdf")
+                    or not (_ANSWERS.search(text) or has(r"summar\w+|explain\w+|translat\w+")) and has(r"(?:(?:keep|save|give me|need|want) (?:only|just)|(?:only|just) (?:keep|save|need|want)) (?:the )?pages? \d|chỉ (?:giữ|lấy|cần)(?: lại)? (?:các )?trang \d")
                     or output and has(r"save|export|keep|take|extract|pull|lưu|xuất|lấy|giữ|trích"))):
             steps.append("pdf_split")
         elif page_request and reading and has(
@@ -553,7 +570,7 @@ def _edit_word(step):
         target = {"đầu trang": "header", "chân trang": "footer"}.get(struct[1], struct[1])
         step.bound.update(target=target or "table:" + ",".join(struct.groups()[1:]), paragraph=0, section="", text=quoted[0])
         return
-    if _TO_THE_END.search(text.partition(":")[0]):
+    if adds_at_end(text):
         added = quoted[0] if len(quoted) == 1 else "" if quoted else step.chat.question.partition(":")[2].strip()
         step.bound.update(target="end", paragraph=0, section="", **({"text": added} if added else {}))
         return
@@ -623,7 +640,7 @@ def _split_pdf(step):
     elif apart:
         some = bool(re.search(r"\d", text) or positions(text, "page") or EXCLUSION.search(text))
     step.bound["pages"] = named_pages(text) if some else []
-    if not re.search(r"\bzip\b", text) and (len(step.bound["pages"]) == 1 or (removed or turns) and not apart):
+    if not re.search(r"\bzip\b", text) and (len(step.bound["pages"]) == 1 or (removed or turns or re.search(r"\b(?:only|just|chỉ)\b", text)) and not apart):
         step.bound["single_pdf"] = True
 
 

@@ -7,8 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from llmserver import worker_job
-from llmserver.raw_files import composed, composed_office
+from llmserver.accents import composed
 from llmserver.tool_files import FileStore
+from office_tools._accents import composed_office
 from office_tools._excel_analysis import transform
 from office_tools._mcp_files import Store
 from office_tools._mcp_reports import word_apply_template

@@ -27,15 +27,16 @@
 - Understand these requests in Vietnamese typed without accents, such as “loc cac don chua thanh toan tren 5 trieu ra excel”.
 - Ask which column is meant by “customers with more than 3 orders” or “đơn trên 30 ngày”. The file could have every row with an amount over 3.
 - Remove pages from a PDF. “Xóa trang 3” saved a new file with page 3 alone, and “Remove page 3” ended in “List only the pages to export”. “Delete the last page” and “all pages except page 3” work, too.
+- Leave out what a request leaves out: “Summarize all slides except slide 2” was answered with slide 2 alone, and “Skip page 1 and summarize the rest” with page 1.
 - Rotate pages where they are: “Xoay trang 1 sang phải” keeps the other pages. The new file had the rotated page alone, or there was none.
 - Add a text at the end of a Word document. For “Thêm vào cuối hợp đồng câu: …” a comment was put on the first paragraph.
 - Delete slides from a PowerPoint file. The answer was “Supply a title, body or destination”.
 - Change one cell that a request names by its row, such as “Đổi trạng thái đơn D003 thành Đã hủy” or “Mark 1003 as paid”. The answer was “Please specify one destination cell and its value”.
-- Add a column with a part of another one, such as “Thêm cột VAT bằng 10% của Số tiền”.
+- Add a column with a part of another one, such as “Thêm cột VAT bằng 10% của Số tiền”, or an empty one, such as “Thêm cột Ghi chú”.
+- Delete columns of a workbook, or all but the named ones: “Xóa cột Ngày”, “Keep only the Code and Amount columns”. The Office steps could only hide columns, and for “Xóa cột Ngày” a small model hid all the others.
+- Read amounts in words: “under a million”, “dưới nửa triệu”. “Export orders with an amount under a million that were paid” saved every paid order.
 - Hide the phone numbers or email addresses of a PDF without naming each. The server looked for the words “phone number” in the file.
-- Translate a document with dates. “Ngày 5 tháng 3 năm 2026” ended in “Translation missing or changed numbers”, because “March 5, 2026” has no 3.
 - Find the partner of a row in another table, or an invoice in a list of payments, when its name or number has other capitals or spaces there, as Excel does.
-- Take Công việc, Bắt đầu, Kết thúc and Người phụ trách as the columns of a project timeline.
 - Hide all of a text in a redacted PDF. A number or a word that a hyphen divides at the end of a line stayed readable, and so did names whose accents are characters of their own.
 - Read files that hold Vietnamese as letters with separate accents (“Unicode tổ hợp”), and file names from a Mac. They look like any other, but no column, value, word or name was found: “no column 'Trạng thái'; columns are: Mã, Trạng thái”.
 - Add up a name under one spelling. “Hà Nội” and “hà nội” were two cities, so the wrong one could come out on top. Rows without a name are a group of their own, and no longer stop an Office step.
@@ -44,10 +45,9 @@
 - Read the charts and SmartArt of a PowerPoint file. “What was the revenue in Q2?” found nothing on a slide with a chart.
 - Draw charts with amounts of a billion or more and with long names of companies. The answer was “Use smaller units or fewer decimal places” or “Use shorter chart labels”.
 - Find the table in a PDF when the request doesn't name its page. Only the first page was read.
-- Split a PDF into all its pages with “Tách từng trang thành file riêng”, and save a single page as a PDF instead of a ZIP.
+- Split a PDF into all its pages with “Tách từng trang thành file riêng”, and save a single page, or “only pages 2 and 4”, as one PDF instead of a ZIP.
 - Say which page of a scan was read, and how to get the next one. Asked for the text of a scan, the answer had the first page and said nothing about the others.
 - Sign in with a name or a password that has Vietnamese letters from every keyboard. The one of Windows types an accent as a character of its own, so a password from a phone was wrong there, and a new account with such a name was refused. “đạt” is now also “Đạt”.
-- Change nothing about an account when its new password is too short. The other changes were saved, though the page showed an error.
 - Say what is wrong when a step can't write into merged cells, save a scan as text, or show Vietnamese letters because the Linux server has no font with them.
 - Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
 - Answer “So sánh doanh thu quý 2 và quý 3” when the model writes the quarter in the wrong field, or makes the same mistake for both. The reply was “I wanted to use another tool, but this reply can't make more calls”.

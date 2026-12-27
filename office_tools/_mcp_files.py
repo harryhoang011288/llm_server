@@ -3,8 +3,9 @@
 from pathlib import Path
 
 from llmserver.office_base import OfficeError, tool
-from llmserver.raw_files import TEXT_EXTS, composed_office, decode_text
+from llmserver.raw_files import TEXT_EXTS, decode_text
 from llmserver.tool_files import FileStore
+from ._accents import composed_office
 from ._fields import Chars, FileId, Offset, PageSize
 from ._mcp_ppt import load
 
