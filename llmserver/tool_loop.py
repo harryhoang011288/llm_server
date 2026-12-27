@@ -19,7 +19,8 @@ from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
 from .plan_requirements import requirements, set_bullets
-from .planning import PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
+from .plan_checks import completion_issue, limitation
+from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer
 from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
@@ -451,6 +452,8 @@ class Reply:
                 or any(t.source != "built-in" or name not in TOOLS or t.requires == "database"
                        for name, t in self.plugins.items())):
             return None
+        if reason := limitation(self.question_text, self.plugins, self.web):
+            return LocalPlan(answer=reason)
         return self.policy.standalone(self.question_text, self.plugins)
 
     def choose_tools(self):
@@ -648,6 +651,8 @@ class Reply:
         if not rnd and self.direct:
             if self.direct.tool:
                 return (yield from self.compute(schemas))
+            if self.direct.answer:
+                return (yield from self.local_answer(self.direct.answer))
             if self.direct.code:
                 return (yield from self.local_answer(self.direct.code))
         if self.graph and offer and not self.steady:  # a long chat keeps its list: _dispatch turns down a step that must wait
@@ -915,6 +920,12 @@ class Reply:
                 if step.coverage and step.coverage.get("next_part"):
                     report["notes"].append(f"Document read incomplete. Next unread part {step.coverage['next_part']} "
                                            f"of {step.coverage['total']}.")
+        if report["state"] == "done" and self.policy.auto:
+            issue = completion_issue(self.question_text, visible_answer(text), check.completed_tools,
+                                     self.ctx.files, check.sources, check.results)
+            if issue:
+                report["state"] = "insufficient"
+                report["notes"].append(issue)
         report["escalated"] = escalate
         for action in self.graph.steps:
             if action.tool in ("answer", "verify"):

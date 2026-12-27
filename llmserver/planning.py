@@ -218,6 +218,7 @@ class LocalPlan:
     tool: str = ""
     args: dict | None = None
     code: str = ""
+    answer: str = ""
 
 
 @dataclass

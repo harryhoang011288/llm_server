@@ -98,6 +98,7 @@ class AnswerCheck:
         self.unit_number = None
         self.sources = {}
         self.files = []
+        self.completed_tools = set()
         self.failed = set()
         self.missing = set()
         self.results = []
@@ -120,6 +121,8 @@ class AnswerCheck:
         if event.get("status") == "error":
             self.failed.add(goal)
         elif event.get("status") == "done":
+            if event.get("outcome") == "done":
+                self.completed_tools.add(name)
             self.failed.discard(goal)
             if event.get("outcome") == "insufficient":
                 self.missing.add(goal)
