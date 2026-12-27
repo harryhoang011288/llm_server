@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from .backends import text_only
 from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
+from .plan_evidence import conversion_args
 from .plan_requirements import requirements, routing_text, set_bullets, web_intent
-from .verification import arithmetic
+from .plan_roles import label_target
+from .verification import arithmetic, arithmetic_expression, percentage_target
 
 
 _INSTRUCTIONS = (
@@ -117,7 +119,7 @@ def choose_mode(messages, mode, files=False, review=False):
             return simple
     if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
         return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
-    if arithmetic(text) is not None:
+    if arithmetic(text) is not None or percentage_target(text) is not None:
         return "standard"
     requested = requirements(text)
     if (re.search(r"\b(research|cross.check|investigate|comprehensive|audit|in.depth|step.by.step|"
@@ -204,6 +206,19 @@ def output_labels(requested, vi):
                 (f"Identify the {n} requested parts", f"Address all {n} parts", f"Check coverage of all {n} parts"))
 
 
+_COPY = re.compile(
+    r"(?:(?:please )?(?:(?:reply|respond) with|return|output|give) exactly (?:the code )?|"
+    r"chỉ (?:trả lời|ghi|trả về) đúng (?:mã )?)"
+    r"[\w-]{1,64}(?: and nothing else|, không thêm gì khác)?[.!]?", re.I)
+
+
+@dataclass(frozen=True)
+class LocalPlan:
+    """A writer-only request or one literal call to a bundled calculation tool."""
+    tool: str = ""
+    args: dict | None = None
+
+
 @dataclass
 class PlanOptions:
     mode: str
@@ -223,14 +238,33 @@ class PlanOptions:
     infer_json_object: bool = True
     local_simple: bool = False
 
-    def automatic_output(self, offer):
+    def automatic(self):
         return (self.auto and self.mode == "standard" and self.verify
-                and not (offer or self.preview or self.approved or self.checkpoint and self.checkpoint.resume))
+                and not (self.preview or self.approved or self.checkpoint and self.checkpoint.resume))
+
+    def automatic_output(self, offer):
+        return not offer and self.automatic()
 
     def local_json_plan(self, text, offer):
         return self.local_json and self.automatic_output(offer) and requirements(text).json_output
 
-    def normalize(self, steps, tools, question, calculator=False, gap=False):
+    def standalone(self, text, tools):
+        """A single explicit computation, a tool-free output, or None to leave routing to the model."""
+        if len(text) > 1500 or "```" in text:
+            return None
+        if "calculator" in tools and (result := arithmetic(text)) and re.fullmatch(r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?", result):
+            expr = arithmetic_expression(text)
+            # A dot can group thousands, and dates can look like division or subtraction.
+            if not (re.search(r"(?<![\d.])[1-9]\d{0,2}\.\d{3}(?![\d.])", expr)
+                    or re.fullmatch(r"\d{1,2}[-/]\d{1,2}[-/]\d{4}", expr)):
+                return LocalPlan("calculator", {"expression": expr})
+        if "convert_units" in tools and (args := conversion_args(text)):
+            return LocalPlan("convert_units", args)
+        if (self.local_json and self.infer_json_object and requirements(text).literal_only
+                or percentage_target(text) or self.specialists and label_target(text) or _COPY.fullmatch(text)):
+            return LocalPlan()
+
+    def normalize(self, steps, tools, question, calculator=False, gap=False, conversion=False):
         """Bind display actions only to tools actually offered this round."""
         vi = bool(re.search(r"[đăâêôơưạ-ỹ]|\b(tính|hãy|dịch|và|là|cho|của)\b", question.casefold()))
         text = question.casefold()
@@ -269,6 +303,9 @@ class PlanOptions:
                               r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b",
                               action_text(text))):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
+        if conversion and not gap and "convert_units" in tools:
+            actions = ["[convert_units] " + ("Đổi đơn vị" if vi else "Convert the measurement")]
+            answer = "Trả về kết quả" if vi else "Return the converted value"
         # Preserve explicitly distinct lookups while removing redundant steps.
         actions = list(dict.fromkeys(actions))
         if web_intent(text) == "excluded":
