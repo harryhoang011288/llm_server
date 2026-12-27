@@ -143,6 +143,10 @@ def _tool_datetime(args, ctx):
     tz = str(args.get("timezone") or "").strip() or None
     now = ctx.now(tz)
     name = tz or ctx.timezone or (now.tzname() or "server time")
+    return clock_result(now, name)
+
+
+def clock_result(now, name):
     off = now.strftime("%z")
     off = f"UTC{off[:3]}:{off[3:]}" if off else "UTC"
     return (f"{now.strftime('%A')}, {now.day} {now.strftime('%B %Y')}, {now.strftime('%H:%M')} "

@@ -18,12 +18,15 @@ from .backends import Backend, text_only
 from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
+from .plan_calendar import clock_date
+from .plan_choices import label_options
 from .plan_redaction import redact
 from .plan_restrictions import copy_target, exclude_tools
 from .plan_units import request as unit_request
 from .plan_updates import updated_value
 from .plan_requirements import requirements, set_bullets
-from .plan_sources import document_number, note_time, venue_request
+from .plan_documents import document_request
+from .plan_sources import note_time, web_request
 from .plan_checks import completion_issue, limitation
 from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer
@@ -565,7 +568,7 @@ class Reply:
 
     def choose_source_request(self):
         """Only a plain, automatic plan may answer directly from retrieved sources."""
-        self.document = self.venue = None
+        self.document = self.web_request = None
         self.web_results = []
         if (not self.lookups or self.direct or not self.policy or not self.policy.automatic()
                 or self.policy.specialists or not self.free_choice or self.thinking or self.office
@@ -575,14 +578,18 @@ class Reply:
                        for t in self.server_tools or ())):
             return
         if "search_documents" in self.lookups and shared.KB:
-            self.document = document_number(self.messages)
+            self.document = document_request(self.messages, self.policy.local_json and self.policy.infer_json_object)
         if self.document:
             self.direct = LocalPlan("search_documents", {"query": self.document.query})
             self.lookups = {"search_documents": self.lookups["search_documents"]}
             self.plugins, self.withheld = {}, {}
         elif ("web_search" in self.lookups and plain_turn(self.messages)
               and self.messages[-1]["content"].strip() == self.question_text):
-            self.venue = venue_request(self.question_text)
+            self.web_request = web_request(self.question_text, year=self.ctx.now().year)
+            if self.web_request and self.web_request.query and not self.kb_collections:
+                self.direct = LocalPlan("web_search", {"queries": [self.web_request.query]})
+                self.lookups = {"web_search": self.lookups["web_search"]}
+                self.plugins, self.withheld = {}, {}
 
     def open_library(self):
         """Whole documents and exact figures from the knowledge base, beside the search."""
@@ -630,6 +637,8 @@ class Reply:
                               if policy and policy.verify and not self.preview else None)
         if check and policy.automatic_output(self.own or self.client_tools) and not self.opts.get("response_format"):
             check.normalize_bullets = plain_turn(self.messages) and not self.thinking
+            if check.normalize_bullets and not self.direct and not self.policy.specialists and self.local_input():
+                check.choices = label_options(self.question_text)
         self.roles = None
         if (policy and policy.specialists and not self.preview and not self.client_tools
                 and self.tool_choice in (None, "auto", "none")):
@@ -752,10 +761,10 @@ class Reply:
                 return DONE
             if self.direct.answer:
                 return (yield from self.local_answer(self.direct.answer))
-        if self.venue and self.web_results and not self.gap and not self.check.failed:
+        if self.web_request and self.web_results and not self.gap and not self.check.failed:
             pending = self.graph.missing()
             if not any(s.tool == "web_search" for s in pending):
-                answer = self.venue.answer(self.web_results)
+                answer = self.web_request.answer(self.web_results)
                 if answer and (answer.unresolved or not pending):
                     result = yield from self.local_answer(answer.text, answer.unresolved)
                     if result != AGAIN:
@@ -1014,9 +1023,17 @@ class Reply:
             return STOP
         if self.direct.chain:
             return (yield from self.compute_pair(schemas))
+        if name == "web_search":
+            # Use the same source validation as a model-initiated search on the next round.
+            self.recovery.closed.add(name)
+            return AGAIN
         if self.document and not self.check.failed:
             self.recovery.closed.add(name)
             if answer := self.document.answer(self.check.sources):
+                if (not answer.unresolved and self.check.sources
+                        and not self.document.inline_citations):
+                    # Only the exact local projection has a number-only or JSON-only contract.
+                    self.check.projection = answer.text
                 return (yield from self.local_answer(answer.text, answer.unresolved))
             return AGAIN
         if self.direct.offset:
@@ -1047,7 +1064,12 @@ class Reply:
             return AGAIN
         self.recovery.closed.add(name)
         result = self.check.results[-1]
-        if name == "calculator":
+        if name == "get_datetime":
+            if name not in self.check.completed_tools:
+                return AGAIN
+            answer = clock_date(args["timezone"], result)
+            self.adjusted = answer or ""
+        elif name == "calculator":
             expected = self.direct.answer or self.check.expected
             answer = expected if result == f"{args['expression']} = {expected}" else None
         else:
@@ -1097,7 +1119,7 @@ class Reply:
         if unresolved:
             report["state"] = unresolved
             if unresolved == "waiting":
-                report["notes"] = ["The search did not identify the requested venue."]
+                report["notes"] = ["The search did not establish the requested information."]
         if not visible_answer(text) or text == NO_ANSWER_TEXT:
             report["state"] = "insufficient"
             report["notes"].append("No usable answer was returned.")
@@ -1116,6 +1138,9 @@ class Reply:
                                      self.ctx.files, check.sources, check.results)
             if self.direct and self.direct.answer and not local and visible_answer(text).strip() != self.direct.answer:
                 issue = "The final response differs from the verified result."
+            if (self.direct and self.direct.tool == "get_datetime"
+                    and (not self.adjusted or visible_answer(text).strip() != self.adjusted)):
+                issue = "The date could not be verified against the requested clock."
             if self.table and self.table.answer() != visible_answer(text).strip():
                 issue = "The answer could not be verified against the selected rows."
             if (self.direct and (self.direct.offset or self.direct.chain)
@@ -1218,14 +1243,15 @@ class Reply:
                 event["outcome"] = "done" if succeeded else "insufficient"
                 if event.get("coverage", {}).get("next_part"):
                     event["outcome"] = "partial"
-                if about(name).summary and succeeded:
+                if succeeded and (about(name).summary or
+                                  name == "get_datetime" and self.direct and self.direct.tool == name):
                     event["summary"] = str(content)[:350]
         except Exception as e:
             content = lookup.failed(e) if lookup else self.recovery.failure(name, self.plugins[name], e, rnd, args, self.messages, self.ctx)
             event = {**ev, "status": "error", "error": str(e)[:300]}
         if step:
             self.settle(step, event, args, content, alone=together == 1)
-        if self.venue and kind == "web" and succeeded:
+        if self.web_request and kind == "web" and succeeded:
             self.web_results.extend(results)
         if self.check:   # against all that the model has read of a document, not only its start
             evidence = event

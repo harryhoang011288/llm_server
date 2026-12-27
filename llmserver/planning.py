@@ -9,8 +9,10 @@ from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
 from .plan_evidence import conversion_args
 from .plan_requirements import long_form, requirements, routing_text, set_bullets, web_intent
-from .plan_calendar import time_answer
+from .plan_calendar import clock_zone, time_answer
 from .plan_decisions import decision
+from .plan_fields import render_fields
+from .plan_lists import list_answer
 from .plan_quantities import quantity
 from .plan_chain import Chain, chain
 from .plan_comparison import Adjustment, adjustment, comparison
@@ -123,7 +125,7 @@ def choose_mode(messages, mode, files=False, review=False):
             return simple
     raw = request_text(messages)
     if (chain(raw) or adjustment(raw) or comparison(raw, allow_json=True)
-            or decision(raw, allow_json=True) or time_answer(raw)):
+            or decision(raw, allow_json=True) or time_answer(raw) or render_fields(raw, True) or list_answer(raw)):
         return "standard"
     if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
         return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
@@ -271,6 +273,8 @@ class PlanOptions:
             if not (re.search(r"(?<![\d.])[1-9]\d{0,2}\.\d{3}(?![\d.])", expr)
                     or re.fullmatch(r"\d{1,2}[-/]\d{1,2}[-/]\d{4}", expr)):
                 return LocalPlan("calculator", {"expression": expr})
+        if "get_datetime" in tools and (timezone := clock_zone(text)):
+            return LocalPlan("get_datetime", {"timezone": timezone})
         if "convert_units" in tools and (pair := chain(text)) and pair.first in tools and pair.second in tools:
             if pair.first != pair.second or self.local_json and self.infer_json_object:
                 return LocalPlan(pair.first, pair.args, chain=pair)
@@ -288,6 +292,8 @@ class PlanOptions:
                     return LocalPlan("calculator", {"expression": expr}, answer=expected)
                 return LocalPlan(answer=expected)
         if value := exact_output(text, allow_json):
+            return LocalPlan(answer=value)
+        if value := render_fields(text, allow_json) or allow_json and list_answer(text):
             return LocalPlan(answer=value)
         if match := _COPY.fullmatch(text):
             # A code is supplied verbatim. Avoid treating an ordinary noun as a value to copy.
@@ -346,6 +352,15 @@ class PlanOptions:
             if direct.offset:
                 actions.append("[calculator] " + ("Tính từ kết quả đổi đơn vị" if vi else "Adjust the converted value"))
                 answer = "Trả về kết quả cuối" if vi else "Report the final measurement"
+        if direct and not gap and direct.tool in tools:
+            if direct.tool == "get_datetime":
+                actions = ["[get_datetime] " + ("Kiểm tra ngày địa phương" if vi else "Check the local date")]
+                answer = "Trả về ngày" if vi else "Return the date"
+                verify = "Kiểm tra múi giờ và định dạng" if vi else "Check time zone and date format"
+            elif direct.tool == "search_documents":
+                actions = ["[search_documents] " + ("Tìm tài liệu liên quan" if vi else "Find relevant passages")]
+            elif direct.tool == "web_search":
+                actions = ["[web_search] " + ("Tra cứu nguồn trực tuyến" if vi else "Find online sources")]
         # Preserve explicitly distinct lookups while removing redundant steps.
         actions = list(dict.fromkeys(actions))
         if web_intent(text) == "excluded":

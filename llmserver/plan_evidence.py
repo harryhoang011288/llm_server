@@ -175,7 +175,12 @@ def claims(text, sources):
 
 
 def evidence_report(check, text):
-    rows = claims(text, check.sources)
+    if check.projection is not None and text.strip() == check.projection and check.sources:
+        # All returned passages were consumed by the document resolver. A
+        # bare field can contain numbers that look like citation syntax.
+        rows = [{"claim": text[:180], "sources": list(check.sources), "status": "matched"}]
+    else:
+        rows = claims(text, check.sources)
     parts = coverage(check.requirements, text)
     problems = {r["status"] for r in rows} - {"matched", "unassessed"}
     notes = []

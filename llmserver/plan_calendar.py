@@ -1,8 +1,11 @@
-"""Answer fully specified time, duration and calendar questions without consulting a clock."""
+"""Resolve explicit calendar questions and verify requested dates against clock observations."""
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 import re
 import unicodedata
+
+from .builtin_tools import clock_result
+from .tools import zone
 
 
 _DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -270,4 +273,39 @@ def time_answer(text: str) -> str | None:
         return _duration(text)
     except (ValueError, OverflowError):
         # Invalid dates, impossible times and out-of-range offsets are not facts.
+        return None
+
+
+def clock_zone(text):
+    """Only bind a live clock for an explicit location and an ISO date-only answer."""
+    if not isinstance(text, str) or len(text) > 240:
+        return None
+    match = re.fullmatch(
+        r"(?:use (?:the )?(?:clock|get_datetime) (?:for|in)|(?:check|look up) (?:the )?(?:local )?date in|"
+        r"dùng (?:đồng hồ|get_datetime) (?:kiểm tra ngày )?(?:tại|ở)|kiểm tra ngày (?:tại|ở)) "
+        r"((?:[A-Za-z_+-]{1,32}/){1,2}[A-Za-z_0-9+-]{1,32}|UTC|GMT)[.?!] "
+        r"(?:(?:return|give|output) (?:only|just) (?:the )?(?:local )?date (?:in|as)|"
+        r"chỉ (?:trả lời|ghi|trả về) (?:ngày )?(?:theo )?(?:định dạng|mẫu)) "
+        r"(?:YYYY-MM-DD|ISO 8601)(?: format)?[.!]?", text, re.I)
+    if match:
+        try:
+            zone(match[1])
+        except ValueError:
+            return None
+        return match[1]
+
+
+def clock_date(name, result):
+    """Use the actual instant observed, including offset transitions and date rollover."""
+    if not isinstance(result, str) or len(result) > 300:
+        return None
+    try:
+        stamp = datetime.fromisoformat(result.rpartition(" ISO 8601: ")[2])
+        if stamp.tzinfo is None:
+            return None
+        local = stamp.astimezone(zone(name))
+        if stamp.utcoffset() != local.utcoffset() or result != clock_result(local, name):
+            return None
+        return local.date().isoformat()
+    except (ValueError, OverflowError):
         return None

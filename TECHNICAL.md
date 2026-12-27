@@ -3579,3 +3579,21 @@ expression and its decimal or integer result. If the built-in calculator is
 available, the normal dispatcher runs it and both the expression and value
 must match before the result can be returned directly. A conflicting writer
 answer cannot complete that plan.
+
+The planner can project fields from a short, fully specified record or a
+flat list. It preserves string padding, requested key order and JSON types,
+quotes delimited fields and rejects ambiguous references. For a writer
+choosing among explicit labels, only a single complete label can have its
+case, surrounding quotes or final period normalized. This checks the output
+contract. It cannot prove the writer selected the right category.
+
+A request for just the local ISO date in an explicit IANA time zone uses
+the clock tool's observed timestamp. The zone, offset and displayed instant
+must agree. A search may also bind one explicit public question or document
+lookup to the normal search dispatcher. Only matching numbered passages
+can supply values. Document projections that explicitly require bare numbers
+or JSON keep their sources in the tool trace. Only the exact verified output
+is exempt from the usual inline citation requirement. Conflicting passages,
+unknown subjects and missing facts can still require clarification, an
+insufficiency notice or interpretation by the writer. These bounded rules
+are not a general fact checker.
