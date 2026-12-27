@@ -3,13 +3,16 @@
 import io
 import os
 import re
+import unicodedata
+from functools import lru_cache
+from itertools import chain
 from pathlib import Path
 from typing import Annotated, Literal
 from xml.sax.saxutils import escape
 
 from pydantic import Field
 
-from llmserver.extract import extract_text
+from llmserver.extract import FileError, extract_text
 from llmserver.office_base import OfficeError, require, tool
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB
 from llmserver.word_text import Numbers, all_paragraphs, parts, word_text
@@ -23,12 +26,25 @@ from office_tools.make_file import build_pptx, parse_markdown, plain, write_bloc
 Title = Annotated[str, Field(min_length=1, max_length=160)]
 
 
+@lru_cache(1)
 def font_path():
+    """A font with Vietnamese letters. Each Linux has another folder for them, and a small one may have none: reportlab's own font lacks these letters."""
     import reportlab
-    candidates = [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-                  Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf",
-                  Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"]
-    return str(next(p for p in candidates if p.is_file()))
+    known = [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"), Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"]
+    more = (p for name in ("DejaVuSans", "LiberationSans-Regular", "NotoSans-Regular", "Arimo-Regular", "Roboto-Regular", "FreeSans", "[Aa]rial") for p in sorted(Path("/usr/share/fonts").rglob(name + ".ttf")))
+    return str(next((p for p in chain(known, more) if p.is_file()), Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"))
+
+
+def office_font(text=""):
+    """The name of a font for reportlab that has the letters of this text. Empty boxes in a finished PDF say nothing about the cause."""
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    if "OfficeSans" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont("OfficeSans", font_path()))
+    letters = pdfmetrics.getFont("OfficeSans").face.charToGlyph
+    require(not any(ord(c) not in letters and unicodedata.name(c, "").startswith("LATIN") for c in set(text)),
+            "The server has no font with these letters. On Linux, an administrator can add one: sudo apt-get install fonts-dejavu-core")
+    return "OfficeSans"
 
 
 @tool
@@ -139,12 +155,9 @@ def render(doc):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
     from reportlab.platypus import SimpleDocTemplate, Image, Paragraph, Table, TableStyle
 
-    if "OfficeSans" not in pdfmetrics.getRegisteredFontNames():
-        pdfmetrics.registerFont(TTFont("OfficeSans", font_path()))
+    font = office_font(word_text(doc))
     out = io.BytesIO()
     report = SimpleDocTemplate(out, pagesize=A4, title=doc.core_properties.title,
                                leftMargin=48, rightMargin=48, topMargin=48, bottomMargin=48)
@@ -152,7 +165,7 @@ def render(doc):
     ink = colors.HexColor("#143858")
 
     def paragraph(value, size=11, color=ink):
-        style = ParagraphStyle("Office", fontName="OfficeSans", fontSize=size, textColor=color,
+        style = ParagraphStyle("Office", fontName=font, fontSize=size, textColor=color,
                                leading=size*1.35, spaceAfter=8)
         return Paragraph(escape(value).replace("\n", "<br/>"), style)
 
@@ -198,7 +211,10 @@ def file_convert(store, file_id: FileId, target: Literal["pdf", "txt"] = "pdf", 
             return {**store.save(name, target, output), "renderer": "LibreOffice"}
         return store.save(name, target, render(word(store, file_id)))
     raw = store.read(file_id, {"docx", "pdf"})
-    return store.save(name, target, extract_text(store.get(file_id)["name"], raw).encode("utf-8"))
+    try:
+        return store.save(name, target, extract_text(store.get(file_id)["name"], raw).encode("utf-8"))
+    except FileError as exc:
+        raise OfficeError("UNREADABLE", str(exc)) from exc
 
 
 @tool(writes=True)

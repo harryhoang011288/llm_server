@@ -20,6 +20,13 @@ def routing_text(text):
     return _NO_WEB.sub(" ", text).casefold()
 
 
+def long_form(text):
+    """Long writing requests get the normal continuation allowance even for repetitive prose."""
+    return re.search(r"\b(?:long[- ]form|long (?:answer|article|story|essay|report)|detailed (?:guide|tutorial|report)|"
+                     r"bài viết dài|hướng dẫn chi tiết|(?:\d{3,}|\d{1,3}(?:[,.]\d{3})+)[ -]?(?:words?|từ)|"
+                     r"(?:[2-9]|\d{2,})[ -]?(?:paragraphs?|chapters?|đoạn văn|chương))\b", text, re.I)
+
+
 _JSON = re.compile(
     r"\b(?:json only|only (?:valid )?json|(?:return|give|output|produce|write|reply|respond) "
     r"(?:(?:in|with|as) )?(?:valid )?json(?=\s*(?:[.!?,:]|$|with\b|only\b))|"
@@ -79,7 +86,8 @@ def _object_fields(text, match, rows):
         if name and not name[3]:
             value = (literal[2] or literal[3]).casefold()
             kind = "null" if value == "null" else "boolean" if value in ("true", "false") else "integer"
-            return dict(fields=((name[2], kind),), exact=exact, object_only=True, literal=value)
+            return dict(fields=((name[2], kind),), exact=exact, object_only=True, literal=value,
+                        literal_only=bool(_DIRECTIVE.fullmatch(prefix)))
     fields = _fields(spec)
     if not fields or keys["single"] and len(fields) != 1:
         return {}
@@ -152,6 +160,7 @@ class Requirements:
     part_count: int = 0
     object_only: bool = False
     literal: str = ""
+    literal_only: bool = False
 
     def writer_format(self):
         """Constrain structure only. The reviewer still checks values and duplicate keys."""

@@ -259,6 +259,42 @@ def test_many_small_segments_and_end_token_at_a_boundary():
     assert sum(isinstance(e, dict) and "assessment" in e for e in events) == 1
 
 
+def test_stop_a_stalled_short_answer_before_another_call():
+    stalled = "The office opens on Monday at eight. " * 15
+    backend = Segments(PLAN, ("length", stalled))
+    events = list(generate(backend, "When does the office open?"))
+    assert len(backend.calls) == 2 and NEXT not in events
+    assert text(events) == stalled and events[-1]["finish_reason"] == "length"
+    assert not any("assessment" in event for event in events if isinstance(event, dict))
+
+
+def test_nonidentical_segments_stop_on_repeated_prose_without_losing_usage():
+    first = "Các loại trái cây gồm cam, táo, lê và nhiều loại khác. "
+    suffix = "".join("cam vàng " + "vàng " * size + "nhạt, " for size in range(4, 23))
+    backend = Segments(PLAN, ("length", first), ("length", suffix))
+    events = list(generate(backend, "Viết về trái cây. Các mục: Giá, Nguồn gốc."))
+    assert text(events) == first + suffix and events.count(NEXT) == 1
+    assert events[-1]["finish_reason"] == "length"
+    assert events[-1]["usage"]["completion_tokens"] == 260
+
+
+@pytest.mark.parametrize("question", ["Write a 1,200-word guide.", "Repeat this sentence 40 times.",
+                                       "Dịch nguyên văn bài viết.", "Return a CSV table."])
+def test_intentional_repetition_keeps_the_original_allowance(question):
+    repeated = "Morning journeys leave at seven. " * 24
+    backend = Segments(PLAN, ("length", repeated), ("stop", "Evening journeys leave at eight."))
+    events = list(generate(backend, question))
+    assert NEXT in events and text(events).endswith("eight.")
+    assert events[-1]["finish_reason"] == "stop"
+
+
+def test_repeated_lines_with_new_values_can_continue():
+    detail = "The park is open every day from 9 to 5. " * 12 + "On Friday it closes at 8"
+    backend = Segments(PLAN, ("length", detail), ("stop", " pm."))
+    events = list(generate(backend, "What are the hours?"))
+    assert NEXT in events and text(events) == detail + " pm."
+
+
 @pytest.mark.parametrize("cycle", [(" wait",), (" go", " back"), (" a", " b", " c", " d")])
 def test_repeating_short_segments_stop_without_claiming_completion(cycle):
     parts = cycle * 3

@@ -3396,7 +3396,7 @@ def test_canvas_on_an_older_page_loses_no_message(browser, make_server):
     phone.wait_for_function("!current._dirty")
     pc.fill("#canvasText", "My version")
     pc.click("#canvasSave")
-    pc.wait_for_selector("#canvasStatus.failed:has-text('Couldn’t save')")
+    pc.wait_for_selector("#canvasStatus.failed:has-text('so save again')")
     pc.wait_for_selector("#canvasSave:enabled")
     pc.click("#canvasSave")
     pc.wait_for_selector("#canvasStatus:text-is('Saved')")

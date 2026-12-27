@@ -193,3 +193,28 @@ def test_the_page_offers_every_file_that_the_server_reads():
         assert offered >= TEXT_EXTS | {"pdf", "docx", "pptx", "xlsx", "xlsm"}
         if picker == "kbFiles":
             assert all(KnowledgeBase.supported("a." + e) for e in offered)
+
+
+NAMES = 'Code,Customer,Day,Price\n1,"Lê, An",2026-01-05,1000\n2,"Hà, Bình",2026-02-05,2000\n3,An,2026-02-15 10:30,3000\n4,O\'Neil,,4000\n5,An,2026-03-01,\n'
+
+
+@pytest.mark.parametrize("where, price", [
+    ("Customer in ('Lê, An', 'Hà, Bình')", "3,000"), ("Customer = 'Lê, An' or Customer = 'Hà, Bình'", "3,000"), ("Customer in ('O''Neil', 'An')", "7,000"), ("Customer not in ('Lê, An', 'An')", "6,000"),
+    ("Customer in An, O'Neil", "7,000"), ("Price in ('1,000', '3,000')", "4,000"), ("Price in (1000, 3000)", "4,000"), ("Day in ('2026-02-15', '2026-01-05')", "4,000"), ("Code in [1, 2]", "3,000")])
+def test_a_list_of_values(where, price):
+    """"in ('Lê, An', 'Hà, Bình')" added up the orders of An: a comma inside a name divided it."""
+    assert f"**{price}**" in ask(NAMES, operation="total", column="Price", where=where)
+    assert analyze_table.listed("('Lê, An', \"Hà, Bình\", O'Neil, 'O''Neil')") == ["Lê, An", "Hà, Bình", "O'Neil", "O'Neil"]     # the company's tables use it, too
+
+
+def test_one_name_in_several_spellings():
+    """"Which city sold the most?" named Huế, because the sales of Hà Nội stood under two spellings."""
+    csv = "City,Zone,Sales\nHà Nội,North,60\nhà nội,north,50\nHuế,Middle,70\nHUẾ ,Middle,5\nHà  Nội,North,1\n,North,2\n"
+    text = ask(csv, operation="group", by="City", column="Sales")
+    assert re.findall(r"^\| (.+?) \| (\d+) \| (\d) \|$", text, re.M) == [("Hà Nội", "111", "3"), ("Huế", "75", "2"), ("(empty)", "2", "1")]
+    assert re.findall(r"^\| (.+?) \| (.*?) \| (.*?) \| (\d+) \|$", ask(csv, operation="group", by="City", across="Zone", column="Sales"), re.M) == [
+        ("Hà Nội", "", "111", "111"), ("Huế", "75", "", "75"), ("(empty)", "", "2", "2")]
+    assert "**2**" in ask(csv, operation="total", function="count_distinct", column="City") and "**111**" in ask(csv, operation="total", column="Sales", where="City = hà nội")
+    assert saved(csv, "data_aggregate", group_by="City", column="Sales")[1] == [["Hà Nội", "111"], ["Huế", "75"], ["(empty)", "2"]]
+    assert saved(csv, query=dict(kind="aggregate", group_by=["City"], column="Sales"))[1] == [["Hà Nội", "111"], ["Huế", "75"], ["(empty)", "2"]]
+    assert saved(csv, query=dict(kind="pivot", group_by=["City"], pivot_by="Zone", column="Sales"))[1][0][:2] == ["Hà Nội", "111"]

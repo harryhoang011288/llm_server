@@ -90,9 +90,6 @@ def test_grouped_results_are_not_a_blank_sheet(prompt):
 @pytest.mark.parametrize("prompt", [
     "Sort by Missing descending.",
     "Lọc các dòng có Unknown trên 20.",
-    "Filter rows with Qty > 10 and Qty < 20.",
-    "Filter rows with Qty > 10 and < 20.",
-    'Filter rows where Zone is "South" or "North".',
     "Filter rows with Qty >= 10%.",
     "Lọc những dòng có Qty > 2,5.",
     "Calculate sum of Qty by Zone filtered to qualified customers.",
@@ -103,6 +100,15 @@ def test_missing_or_uncertain_columns_and_compound_predicates(prompt):
     chat = plan(prompt)
     with pytest.raises(ValueError):
         chat.spec(chat.stages[0][0])
+
+
+@pytest.mark.parametrize("prompt, filters", [
+    ("Filter rows with Qty > 10 and Qty < 20.", [("Qty", "gt", "10"), ("Qty", "lt", "20")]), ("Filter rows with Qty > 10 and < 20.", [("Qty", "gt", "10"), ("Qty", "lt", "20")]),
+    ('Filter rows where Zone is "South" or "North".', [("Zone", "in", ["South", "North"])])])
+def test_compound_predicates(prompt, filters):
+    """They had to be asked for one by one."""
+    query = plan(prompt).spec("data_filter")[1]["query"]
+    assert [(f["column"], f["operator"], f["value"]) for f in query["filters"]] == filters and query["match"] == "all"
 
 
 def test_filtering_out_reverses_the_condition():
@@ -173,6 +179,7 @@ def test_aggregation_still_applies_to_filtered_rows(prompt, operation, chart):
 ])
 def test_keep_matching_rows_with_order(prompt):
     params, _, rows = execute(prompt, "data_filter")
+    params = params.get("query") or params
     assert params["sort_by"] == "Unit Price" and params["sort"] == "desc"
     assert [r[0] for r in rows[1:]] == ["003", "001", "002"]
 

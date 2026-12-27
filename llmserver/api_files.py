@@ -6,6 +6,7 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from . import state as shared
+from .accents import composed
 from .api_generation import prepare_input
 from .workers import document
 from .extract import FileError, NoImageText, NoPdfText, MAX_FILE_CHARS, table_preview
@@ -64,7 +65,7 @@ def register(app, deps):
                     out.update(preview=preview, preview_tokens=count_tokens(preview))
             except (ValueError, OSError) as e:
                 out["keep_error"] = str(e)
-        return out
+        return {**out, "name": file.filename and composed(file.filename)}     # a Mac sends ễ as three characters
 
     def files_on():
         if not shared.FILES:

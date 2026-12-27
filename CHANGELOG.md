@@ -22,6 +22,36 @@
 - Keep both conditions of a request like “Filter the paid orders over 5000”. The file had the unpaid ones over 5000 as well, like the file for “Export the paid orders sorted by amount”. For a chart or a PDF of some rows, the server asks you to save those rows first.
 - Tell “or” from “and” between conditions, as in “the unpaid orders or the ones over 5 million”.
 - Read “5 triệu”, “500k” and “5 million” in filters of Excel and CSV files. The request came back with “Write the amount with all its digits”.
+- Save the right rows for “the unpaid orders of An” when a customer's name is also an ordinary word. The name was taken for “an”, and the file had everybody's unpaid orders. “An” also finds Trần Văn An and Nguyễn Văn An, and the message with the file names them.
+- Take amounts between two values, dates, “except”, an order and the largest or newest rows in requests such as “Export the unpaid orders from Huế or Hà Nội between 2 and 5 million since June, sorted by Amount”. Many of them ended without a file.
+- Understand these requests in Vietnamese typed without accents, such as “loc cac don chua thanh toan tren 5 trieu ra excel”.
+- Ask which column is meant by “customers with more than 3 orders” or “đơn trên 30 ngày”. The file could have every row with an amount over 3.
+- Remove pages from a PDF. “Xóa trang 3” saved a new file with page 3 alone, and “Remove page 3” ended in “List only the pages to export”. “Delete the last page” and “all pages except page 3” work, too.
+- Move pages to the front or the end of a PDF: “Put the last page first” saved the last page alone.
+- Leave out what a request leaves out: “Summarize all slides except slide 2” was answered with slide 2 alone, and “Skip page 1 and summarize the rest” with page 1.
+- Rotate pages where they are: “Xoay trang 1 sang phải” keeps the other pages. The new file had the rotated page alone, or there was none.
+- Add a text at the end of a Word document. For “Thêm vào cuối hợp đồng câu: …” a comment was put on the first paragraph.
+- Delete slides from a PowerPoint file. The answer was “Supply a title, body or destination”.
+- Change one cell that a request names by its row, such as “Đổi trạng thái đơn D003 thành Đã hủy” or “Mark 1003 as paid”. The answer was “Please specify one destination cell and its value”.
+- Add a column with a part of another one, such as “Thêm cột VAT bằng 10% của Số tiền”, or an empty one, such as “Thêm cột Ghi chú”.
+- Delete columns of a workbook, or all but the named ones: “Xóa cột Ngày”, “Keep only the Code and Amount columns”. The Office steps could only hide columns, and for “Xóa cột Ngày” a small model hid all the others.
+- Rename a column. “Đổi tên cột Mã thành Mã đơn” renamed the sheet.
+- Read amounts in words: “under a million”, “dưới nửa triệu”. “Export orders with an amount under a million that were paid” saved every paid order.
+- Keep both conditions of “Lọc mấy đơn của chị Giang trong tháng 6”, and read “khách còn nợ”, “chưa trả tiền” and “customers who still owe us” as the unpaid ones. The file could have the orders of other months.
+- Hide the phone numbers or email addresses of a PDF without naming each. The server looked for the words “phone number” in the file.
+- Find the partner of a row in another table, or an invoice in a list of payments, when its name or number has other capitals or spaces there, as Excel does.
+- Hide all of a text in a redacted PDF. A number or a word that a hyphen divides at the end of a line stayed readable, and so did names whose accents are characters of their own.
+- Read files that hold Vietnamese as letters with separate accents (“Unicode tổ hợp”), and file names from a Mac. They look like any other, but no column, value, word or name was found: “no column 'Trạng thái'; columns are: Mã, Trạng thái”.
+- Add up a name under one spelling. “Hà Nội” and “hà nội” were two cities, so the wrong one could come out on top. Rows without a name are a group of their own, and no longer stop an Office step.
+- Read lists of names with a comma in them, such as `Customer in ('Lê, An', 'Hà, Bình')`. The table tool added up the orders of An, and looked for dates and amounts such as `'1,000'` in vain.
+- Show Vietnamese in filled PDF forms. “Nguyễn Văn Ấn” was printed as “Nguy?n V?n ?n”.
+- Read the charts and SmartArt of a PowerPoint file. “What was the revenue in Q2?” found nothing on a slide with a chart.
+- Draw charts with amounts of a billion or more and with long names of companies. The answer was “Use smaller units or fewer decimal places” or “Use shorter chart labels”.
+- Find the table in a PDF when the request doesn't name its page. Only the first page was read.
+- Split a PDF into all its pages with “Tách từng trang thành file riêng”, and save a single page, or “only pages 2 and 4”, as one PDF instead of a ZIP.
+- Say which page of a scan was read, and how to get the next one. Asked for the text of a scan, the answer had the first page and said nothing about the others.
+- Sign in with a name or a password that has Vietnamese letters from every keyboard. The one of Windows types an accent as a character of its own, so a password from a phone was wrong there, and a new account with such a name was refused. “đạt” is now also “Đạt”.
+- Say what is wrong when a step can't write into merged cells, save a scan as text, or show Vietnamese letters because the Linux server has no font with them.
 - Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
 - Answer “So sánh doanh thu quý 2 và quý 3” when the model writes the quarter in the wrong field, or makes the same mistake for both. The reply was “I wanted to use another tool, but this reply can't make more calls”.
 - Finish a comparison after one failed question to the tables. One try was left after an error, so the figure of the second quarter was missing.

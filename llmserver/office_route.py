@@ -95,6 +95,8 @@ def route(text, extensions, workflow_extensions=None):
             stages = [(intent,)]
     if stages == [("data_filter",)] and not advanced and _removes_something(text):
         return []
+    if len(stages) == 1 and stages[0][0] in ("pdf_read", "ppt_read") and office_actions.leaves_pages_out(active):
+        return []
     if stages:
         catalog = operations()
         writes = {name for group in stages for name in group if catalog[name].writes}

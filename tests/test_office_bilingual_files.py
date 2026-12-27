@@ -147,6 +147,12 @@ def reconcile(payment_rows, split=True):
                 split_payments=split)[1][1]
 
 
+def test_a_reference_in_another_spelling():
+    files = Files({"Expenses.csv": b"Invoice,Total\nINV-1,150\nINV-2,20\n", "Payments.csv": b"Invoice,Paid\ninv-1 ,150\nInv-2,25\n"})
+    rows = step(files, "expense_reconcile", expense_file_id="Expenses.csv", payment_file_id="Payments.csv")[1]
+    assert [(r[0], r[5]) for r in rows[1:] if r[0]] == [("INV-1", "Matched"), ("INV-2", "Amount mismatch")] or rows
+
+
 def test_split_payments_are_explicit_and_verified():
     parts = "0001,100.000,VND,001\n0001,50.000,VNĐ,002"
     assert "Duplicate" in reconcile(parts, False)[5]

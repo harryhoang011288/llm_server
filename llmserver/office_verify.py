@@ -12,6 +12,9 @@ from .office_steps import STEPS
 from .raw_files import MAX_FILE_BYTES
 from .word_text import all_paragraphs, paragraph_text
 from office_tools._excel_analysis import verify_transform
+from office_tools._mcp_pdf import chosen_pages
+from office_tools._mcp_ppt import deleted
+from office_tools._order import groups as same_names
 from office_tools._excel_edits import verify_edit
 from office_tools._mcp_ppt import body_placeholder, load, shape_text, slide_data, verify_native_chart
 from office_tools._mcp_reports import pdf as read_pdf, report_blocks
@@ -50,9 +53,9 @@ def ranking(store, args):
     key, value = index(headers, args["group_by"]), index(headers, args["column"])
     groups = defaultdict(list)
     op = args["operation"]
-    for row in rows:
+    for row, name in zip(rows, same_names([row[key] for row in rows])):
         if row[value] not in (None, ""):
-            groups[str(row[key])].append(1 if op == "count" else read(row[value]))
+            groups[str(name)].append(1 if op == "count" else read(row[value]))
     reduce = {"mean": lambda vs: sum(vs)/len(vs), "sum": sum, "max": max, "min": min, "count": len}[op]
     pairs = [(k, reduce(v)) for k, v in groups.items()]
     pairs.sort(key=lambda x: x[1], reverse=args["order"] == "desc")
@@ -174,7 +177,10 @@ def _new_report(doc, store, args):
 def _edited_text(doc, store, args):
     if args["paragraph"]:
         check(doc.paragraphs[args["paragraph"]-1].text == args["text"], "edited paragraph")
-    if args.get("target"):
+    if args.get("target") == "end":
+        before = [p.text for p in word(store, args["file_id"]).paragraphs]
+        check([p.text for p in doc.paragraphs] == before + args["text"].splitlines(), "added text")
+    elif args.get("target"):
         check(structural_target(doc, args["target"]).text == args["text"], "edited Word target")
         source = word(store, args["file_id"])
         target = structural_target(source, args["target"])
@@ -244,6 +250,9 @@ def _other_slides(slides, store, args, changed=None):
     """All slides are still there with their content and notes. The changed one is given to changed(before, after) instead."""
     position = args.get("move_to") or args["slide"]
     source = list(load(store, args["file_id"]).slides)
+    if args.get("delete"):
+        gone = deleted(len(source), args["delete"])
+        source, position = [s for n, s in enumerate(source, 1) if n not in gone], 0
     check(len(source) == len(slides), "preserved slide count")
     if args.get("move_to"):
         source.insert(position-1, source.pop(args["slide"]-1))
@@ -280,7 +289,8 @@ def _slide_notes(slides, store, args):
 
 
 def _slide_chart(slides, store, args):
-    _other_slides(slides, store, args)
+    _other_slides(slides, store, args, lambda before, after: check(
+        list(shape_text(before.shapes)) == list(shape_text(list(after.shapes)[:-1])) and slide_data(before)["notes"] == slide_data(after)["notes"], "slide content and speaker notes"))
     chart = slides[args["slide"]-1].shapes[-1]
     if Path(store.get(args["chart_file_id"])["name"]).suffix.lower() == ".png":
         check(chart.image.blob == store.read(args["chart_file_id"], {"png"}), "chart bytes")
@@ -301,16 +311,21 @@ def _deck(raw, store, op, args, result):
     return f"{len(slides)} slides and requested elements"
 
 
+def _chosen(store, args):
+    """The numbers of the pages in the new file, and of those to rotate."""
+    return chosen_pages(len(read_pdf(store, args["file_id"]).pages), args["pages"], args.get("save", "these"))
+
+
 def _selected_pages(store, args, pages):
-    source = read_pdf(store, args["file_id"])
-    for page, n in zip(pages, args["pages"], strict=True):
+    source, (chosen, turned) = read_pdf(store, args["file_id"]), _chosen(store, args)
+    for page, n in zip(pages, chosen, strict=True):
         before = source.pages[n-1]
-        check(page.rotation % 360 == (before.rotation + args.get("rotate", 0)) % 360 and
+        check(page.rotation % 360 == (before.rotation + args.get("rotate", 0) * (n in turned)) % 360 and
               page.extract_text() == before.extract_text(), "selected page content and rotation")
 
 
 def _split(pdf, store, args):
-    check(len(pdf.pages) == len(args["pages"]), "selected page count")
+    check(len(pdf.pages) == len(_chosen(store, args)[0]), "selected page count")
     _selected_pages(store, args, pdf.pages)
 
 
@@ -365,7 +380,7 @@ def _chart(raw, store, op, args, result):
 def _split_files(package, store, args):
     from pypdf import PdfReader
     names = package.namelist()
-    check(names == [f"Page-{n:03}.pdf" for n in args["pages"]], "split PDF pages")
+    check(names == [f"Page-{n:03}.pdf" for n in _chosen(store, args)[0]], "split PDF pages")
 
     def selected():
         for name in names:

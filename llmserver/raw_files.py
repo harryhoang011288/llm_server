@@ -1,8 +1,10 @@
-"""What holds for a file of any kind: which ones are plain text, how big they may be, the text in their bytes. Imports no other file."""
+"""What holds for a file of any kind: which ones are plain text, how big they may be, the text in their bytes. Imports only accents.py."""
 import io
 import re
 import unicodedata
 import zipfile
+
+from .accents import composed
 
 TEXT_EXTS = {
     "txt", "md", "markdown", "csv", "tsv", "json", "jsonl", "xml", "html", "htm", "yaml",
@@ -33,12 +35,12 @@ def decode_text(data: bytes) -> str:
     # UTF-16 only with its marker: any even number of bytes "decodes" as UTF-16, into nonsense
     for enc in ("utf-8-sig", "utf-16") if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ("utf-8-sig",):
         try:
-            return data.decode(enc)
+            return composed(data.decode(enc))
         except UnicodeDecodeError:
             pass
     text = data.decode("utf-8-sig", errors="replace")
     if text.count("\ufffd") * 5 < len(text) - len(text.encode("ascii", "ignore")):   # UTF-8 with a few letters cut in half
-        return text
+        return composed(text)
     if _VIETNAMESE.search(data) and not _NOT_VIETNAMESE.search(data):
         return unicodedata.normalize("NFC", data.decode("cp1258", errors="replace"))
     return data.decode("cp1252", errors="replace")

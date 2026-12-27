@@ -206,10 +206,12 @@ def spec(chat, name):
     if name == "ppt_edit_slide":
         step.fields.pop("notes", None)
         step.fields.pop("move_to", None)
+        step.fields.pop("delete", None)
     if name == "word_edit":
         step.fields.pop("target", None)
     if name == "pdf_split":
         step.fields.pop("rotate", None)
+        step.fields.pop("save", None)
     if name == "pdf_extract_tables":
         step.fields.pop("end_page", None)
     # An empty worksheet is resolved by the MCP reader only for single-sheet

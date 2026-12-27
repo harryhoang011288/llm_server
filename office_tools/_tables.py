@@ -3,7 +3,6 @@ import csv
 import io
 import operator
 import re
-import unicodedata
 from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from copy import copy
@@ -18,7 +17,7 @@ from . import _dates, _details, _numbers, _xlsx
 from ._area import Area, area
 from ._excel_arithmetic import read_rows
 from ._numbers import number
-from ._order import letters
+from ._order import letters, one_name
 
 MAX_CELLS = 250000
 MIXED = "Some dates in {} have the day first and others the month. Write them all alike first."
@@ -261,11 +260,6 @@ def data_rows(store, file_id, sheet="", *wanted):
     return headers, *details(headers, rows, *wanted)
 
 
-def _plain(value):
-    """What a word is compared by: capitals, spaces and the way an accent is stored don't matter."""
-    return " ".join(unicodedata.normalize("NFC", "" if value is None else str(value)).casefold().split())
-
-
 def _code(value):
     return isinstance(value, str) and re.fullmatch(r"\s*0\d+\s*", value)   # 007 is not 7
 
@@ -276,7 +270,7 @@ def fits(headers, rows, column, operation, value):
     pos = index(headers, column)
     cells = [row[pos] for row in rows]
     if operation == "contains":
-        return [_plain(value) in _plain(v) for v in cells], ""
+        return [one_name(value) in one_name(v) for v in cells], ""
     day_first, note = _dates.Order(headers, rows).column(pos)
     limit, days = _dates.read(value, day_first), [_dates.read(v, day_first) for v in cells]
     if limit is not None and any(days):
@@ -288,7 +282,7 @@ def fits(headers, rows, column, operation, value):
         limit = number(value, isinstance(value, str) and _numbers.typed(value, thousands))
         found = [None if type(v) is bool or v in (None, "") else number(v, thousands) for v in cells]
     if operation in ("eq", "ne"):
-        same = [n == limit if None not in (n, limit) and not (_code(v) or _code(value)) else _plain(v) == _plain(value)
+        same = [n == limit if None not in (n, limit) and not (_code(v) or _code(value)) else one_name(v) == one_name(value)
                 for v, n in zip(cells, found)]
         return [hit == (operation == "eq") for hit in same], note if limit is not None else ""
     name = " ".join(str(headers[pos]).split())[:60]
@@ -317,6 +311,10 @@ def put(ws, rows, start="A1"):
     for i, row in enumerate(rows, r):
         for j, value in enumerate(row, c):
             cell = ws.cell(i, j)
+            if type(cell).__name__ == "MergedCell":
+                block = next(m for m in ws.merged_cells.ranges if cell.coordinate in m)
+                require(value in (None, ""), f"{cell.coordinate} is a part of the merged cells {block}, which hold one value. Write it to {block.start_cell.coordinate}.")
+                continue
             if isinstance(value, Day):
                 cell.value, cell.number_format = value.moment, value.format
                 continue

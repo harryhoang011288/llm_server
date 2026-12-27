@@ -67,7 +67,7 @@ async function storeChat(c, changes = null, again = true) {
       delete c.revision;  // deleted on another device, but still in use here
     }
     // A staged list of messages was made from the older ones. The next try starts from the current ones.
-    if (changes?.messages) throw e;
+    if (changes?.messages) throw new Error("This chat changed on another device. Its newer messages are here now, so save again.");
     return storeChat(c, changes, false);
   }
 }

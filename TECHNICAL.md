@@ -182,6 +182,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `chat_tools.py` | `TOOLS`, `about()`, `LOOKUPS` | What plans, checks, retries, saved plans and the registry know about each chat tool, one row a tool. |
 | `lookups.py` | `WebSearch`, `SearchDocuments`, `ReadDocument` | The server's tools that find sources: definition, call, what the model reads, numbered sources, errors. |
 | `sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `api_database.py` | `SqlServer`, `Session`, `QueryDatabase`, `Lookup` | Read-only questions to the tables of a SQL Server: connection, login and its rights; what the model is offered; the `SELECT` and the answer; the settings (§9.5). |
+| `accents.py` | `composed()` | Vietnamese letters whose accents are characters of their own, in texts and file names, as single letters. `office_tools/_accents.py` does it for Office files. |
 | `tool_loop.py` | `stream_with_tools()` | Dispatches permitted server tools across rounds and returns app calls as `tool_calls`. |
 | `scheduler.py` | `Scheduler`, `QueueFull` | Weighted admission, shared context, adaptive limit, thread bridge, cancellation. |
 | `tokens.py` | `count_tokens()`, `cut_to()` | How many tokens a text has, without asking the engine. The only estimate: `estTok()` in the page counts the same way. |
@@ -355,7 +356,8 @@ cues and retain original identifiers and values. A formula assignment needs an e
 destination. Grouped calculations and exports share the typed predicate parser in
 `office_excel_filters.py`, with the words for a comparison and for rows to leave out from
 `office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. Values and
-headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000. A plain
+headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000.
+`office_change.py` reads a change to one cell (“Mark 1003 as paid”) or a new column with a part of another one, and `office_asked.py` the rows that a request names by values, amounts and dates of the attached table, and `office_periods.py` the days, months and quarters in it. A plain
 group total or mean on a fully shown upload can still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
@@ -1262,6 +1264,25 @@ or `planning_mode: "off"` takes precedence. The legacy strategies `auto`, `fast`
 both fields keep direct generation. Summaries, client tool requests and
 continuations bypass the web planner.
 
+For verified, adaptive Standard plans, a single plain user message can supply all
+the inputs. The server recognizes its own default guidance and Balanced and Precise
+profiles. History, custom instructions, files, knowledge collections, plugins,
+SQL mode, mandatory calls, previews, approvals, resumes, explicit thinking,
+stop strings and response formats keep their normal paths.
+
+- For a literal arithmetic expression or a supported pair of measurement units,
+  the plan uses the permitted built-in calculator or unit converter. The call
+  goes through the same schema checks, limits, events, cache and checkpoints as
+  a model-selected call. If the result passes the local check and fits the output
+  limit, the server returns it with zero model tokens. A failed tool still enters
+  normal recovery. The converter can return just the number when requested.
+- A single explicitly supplied code can be copied verbatim without a model
+  generation. The code stays out of public step labels.
+- The writer receives no tool definitions for a standalone literal JSON assignment,
+  an exactly checkable percentage change or a supported ranking with specialist
+  roles. The normal writer and verification rules apply.
+  A separate lookup or export instruction prevents this optimization.
+
 Extra stream frames have empty choices and report the selected mode, plan labels and
 tool bindings, search outcomes, draft review stages and a final assessment. Search
 events share an event ID per call. Standard streams ordinary answers and buffers drafts
@@ -1314,6 +1335,24 @@ and verification. The checks use the current request outside file content and fe
 examples. The public labels contain counts instead of copied field values. Corrections
 are compared by individual field, section or part so a new omission blocks replacement.
 See [output checks](ANSWER_PLANS.md#checking-the-requested-output) for the supported formats.
+
+For automatic plans, `plan_output.py`, `plan_comparison.py` and `plan_roles.py`
+handle bounded instructions with explicit values. A conversion with an offset
+requires two sequential, validated tool calls. `plan_checks.py` checks completion
+after any repair, including missing table evidence and inconsistent labels.
+The planner still emits actions and verification for locally rendered answers.
+
+`plan_tables.py` binds named attachments to a read-only `analyze_table` call
+using the resolved scope and real headers. The analyzer can attach typed values
+to its string result for local verification. Unclear or incomplete results
+go back to the writer. `plan_sources.py` handles numeric document lookups and
+regular venue schedules using numbered passages. An unresolved branch, missing
+fact or request for clarification stays visible in the final assessment.
+
+`plan_continuation.py` checks a bounded suffix of short prose for repeated
+five-word sequences before asking the writer to continue. It preserves the
+partial text, usage and length finish reason. The existing segment-cycle,
+context, cancellation and budget checks still apply to long answers.
 
 To review a plan, first send the same request with `stream: false` and `plan_preview: true`.
 This bounded generation runs no tools and counts against the extra request and token limits.
@@ -2994,6 +3033,10 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_real_excel.py` | Edits of workbooks as Excel and LibreOffice save them, and the saved results of their formulas |
 | `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
 | `test_office_comparisons.py`, `test_office_sorting.py`, `test_office_values.py` | Every way to say a comparison, an order or rows to leave out, in both languages; values of several words |
+| `test_office_pdf.py`, `test_office_slides.py`, `test_office_odd_files.py` | PDF forms with Vietnamese values, what a redacted copy really hides, tables and pages without a number; charts and SmartArt; charts with billions, merged cells, scans |
+| `test_loose_accents.py` | Files in which a Vietnamese letter and its accent are two characters |
+| `test_office_change.py` | Which cell or new column of a workbook a request names |
+| `test_office_asked.py` | Rows named by values, amounts, dates and order, read without the model: ranges, “or”, “except”, Vietnamese without accents, and what is left to the model |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
 | `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |

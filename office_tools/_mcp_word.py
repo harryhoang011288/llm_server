@@ -31,7 +31,7 @@ def structural_target(doc, target):
         container = getattr(doc.sections[0], target)
     else:
         match = re.fullmatch(r"table:([1-9]\d{0,3}),([1-9]\d{0,3}),([1-9]\d{0,3})", target)
-        require(match, "Choose header, footer or table:1,2,3 for table 1, row 2, column 3.")
+        require(match, "Choose header, footer, end or table:1,2,3 for table 1, row 2, column 3.")
         t, r, c = (int(v)-1 for v in match.groups())
         tables = doc.tables
         require(t < len(tables), "Choose an existing body table.")
@@ -50,9 +50,17 @@ def structural_target(doc, target):
 @tool(writes=True)
 def word_edit(store, file_id: FileId, text: Body, paragraph: int = 0, section: str = "",
               filename: str = "Edited.docx", target: str = ""):
-    """Edit a body paragraph, heading section, header, footer or table:1,2,3 (table, row, column)."""
+    """Edit a body paragraph, heading section, header, footer or table:1,2,3 (table, row, column), or add text with target="end"."""
     doc = word(store, file_id)
     require(sum(map(bool, (paragraph, section, target))) == 1, "Choose one paragraph, section or structural target.")
+    if target == "end":
+        require(text.strip(), "Give the text to add.")
+        last = next((p for p in reversed(doc.paragraphs) if p.text.strip() and p.style.name.startswith(("Normal", "Body"))), None)
+        for line in text.splitlines():
+            new = doc.add_paragraph(line, last and last.style)
+            if last:
+                new.alignment = last.alignment
+        return save_word(store, doc, filename)
     if target:
         targets, lines = [structural_target(doc, target)], [text]
     elif section:

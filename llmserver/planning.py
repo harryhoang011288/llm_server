@@ -7,8 +7,12 @@ from dataclasses import dataclass
 from .backends import text_only
 from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
-from .plan_requirements import requirements, routing_text, set_bullets, web_intent
-from .verification import arithmetic
+from .plan_evidence import conversion_args
+from .plan_requirements import long_form, requirements, routing_text, set_bullets, web_intent
+from .plan_comparison import Adjustment, adjustment, comparison
+from .plan_output import exact_output
+from .plan_roles import label_target
+from .verification import arithmetic, arithmetic_expression, percentage_target
 
 
 _INSTRUCTIONS = (
@@ -108,16 +112,16 @@ def choose_mode(messages, mode, files=False, review=False):
         return mode
     text = routing_text(request_text(messages))
     simple = "standard" if review else "fast"
-    if re.search(r"\b(?:long[- ]form|long (?:answer|article|story|essay|report)|detailed (?:guide|tutorial|report)|"
-                 r"bài viết dài|hướng dẫn chi tiết|(?:\d{3,}|\d{1,3}(?:[,.]\d{3})+)[ -]?(?:words?|từ)|"
-                 r"(?:[2-9]|\d{2,})[ -]?(?:paragraphs?|chapters?|đoạn văn|chương))\b", text):
+    if long_form(text):
         simple = "standard"
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):
             return simple
+    if adjustment(request_text(messages)) or comparison(request_text(messages), allow_json=True):
+        return "standard"
     if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
         return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
-    if arithmetic(text) is not None:
+    if arithmetic(text) is not None or percentage_target(text) is not None:
         return "standard"
     requested = requirements(text)
     if (re.search(r"\b(research|cross.check|investigate|comprehensive|audit|in.depth|step.by.step|"
@@ -204,6 +208,22 @@ def output_labels(requested, vi):
                 (f"Identify the {n} requested parts", f"Address all {n} parts", f"Check coverage of all {n} parts"))
 
 
+_COPY = re.compile(
+    r"(?:(?:please )?(?:(?:reply|respond) with|return|output|give) exactly (?:the code )?|"
+    r"chỉ (?:trả lời|ghi|trả về) đúng (?:mã )?)"
+    r"((?a:[a-z0-9][\w-]{0,63}))(?: and nothing else|, không thêm gì khác)?[.!]?", re.I)
+
+
+@dataclass(frozen=True)
+class LocalPlan:
+    """A writer-only request, a deterministic answer or a literal call to a bundled tool."""
+    tool: str = ""
+    args: dict | None = None
+    answer: str = ""
+    copy_code: bool = False
+    offset: Adjustment | None = None
+
+
 @dataclass
 class PlanOptions:
     mode: str
@@ -223,14 +243,43 @@ class PlanOptions:
     infer_json_object: bool = True
     local_simple: bool = False
 
-    def automatic_output(self, offer):
+    def automatic(self):
         return (self.auto and self.mode == "standard" and self.verify
-                and not (offer or self.preview or self.approved or self.checkpoint and self.checkpoint.resume))
+                and not (self.preview or self.approved or self.checkpoint and self.checkpoint.resume))
+
+    def automatic_output(self, offer):
+        return not offer and self.automatic()
 
     def local_json_plan(self, text, offer):
         return self.local_json and self.automatic_output(offer) and requirements(text).json_output
 
-    def normalize(self, steps, tools, question, calculator=False, gap=False):
+    def standalone(self, text, tools):
+        """A single explicit computation, a tool-free output, or None to leave routing to the model."""
+        if len(text) > 1500 or "```" in text:
+            return None
+        if "calculator" in tools and (result := arithmetic(text)) and re.fullmatch(r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?", result):
+            expr = arithmetic_expression(text)
+            # A dot can group thousands, and dates can look like division or subtraction.
+            if not (re.search(r"(?<![\d.])[1-9]\d{0,2}\.\d{3}(?![\d.])", expr)
+                    or re.fullmatch(r"\d{1,2}[-/]\d{1,2}[-/]\d{4}", expr)):
+                return LocalPlan("calculator", {"expression": expr})
+        if "convert_units" in tools and (args := conversion_args(text)):
+            return LocalPlan("convert_units", args)
+        if "convert_units" in tools and "calculator" in tools and (offset := adjustment(text)):
+            return LocalPlan("convert_units", conversion_args(offset.conversion), offset=offset)
+        if not self.specialists and (value := label_target(text) or comparison(text, self.local_json and self.infer_json_object)):
+            return LocalPlan(answer=value)
+        if value := exact_output(text, self.local_json and self.infer_json_object):
+            return LocalPlan(answer=value)
+        if match := _COPY.fullmatch(text):
+            # A code is supplied verbatim. Avoid treating an ordinary noun as a value to copy.
+            if match[1].isupper() or any(ch.isdigit() for ch in match[1]):
+                return LocalPlan(answer=match[1], copy_code=True)
+        if (self.local_json and self.infer_json_object and requirements(text).literal_only
+                or percentage_target(text) or self.specialists and label_target(text)):
+            return LocalPlan()
+
+    def normalize(self, steps, tools, question, calculator=False, gap=False, direct=None):
         """Bind display actions only to tools actually offered this round."""
         vi = bool(re.search(r"[đăâêôơưạ-ỹ]|\b(tính|hãy|dịch|và|là|cho|của)\b", question.casefold()))
         text = question.casefold()
@@ -257,7 +306,8 @@ class PlanOptions:
             names = {s.partition("]")[0][1:] for s in actions}
             # Recover useful steps if a small model omits an explicit lookup or export.
             if ("search_documents" in tools and not any(about(n).kind == "docs" for n in names) and
-                    re.search(r"\b(?:my documents|our documents|search documents|tài liệu của tôi)\b", text)):
+                    (direct and direct.tool == "search_documents" or
+                     re.search(r"\b(?:my documents|our documents|search documents|tài liệu của tôi)\b", text))):
                 actions.insert(int(bool(actions and actions[0].startswith("[prepare]"))),
                                "[search_documents] " + ("Tìm tài liệu liên quan" if vi else "Find relevant passages"))
             if ("web_search" in tools and "web_search" not in names and
@@ -269,6 +319,15 @@ class PlanOptions:
                               r"(?:pptx|powerpoint|docx|xlsx|excel file|slide deck|word document|trình chiếu)\b",
                               action_text(text))):
                 actions.append("[make_file] " + ("Tạo tệp để tải xuống" if vi else "Create the downloadable file"))
+        if direct and direct.copy_code:
+            answer = "Sao chép mã" if vi else "Copy the requested code"
+            verify = "Kiểm tra từng ký tự" if vi else "Check every character"
+        if direct and direct.tool == "convert_units" and not gap and "convert_units" in tools:
+            actions = ["[convert_units] " + ("Đổi đơn vị" if vi else "Convert the measurement")]
+            answer = "Trả về kết quả" if vi else "Return the converted value"
+            if direct.offset:
+                actions.append("[calculator] " + ("Tính từ kết quả đổi đơn vị" if vi else "Adjust the converted value"))
+                answer = "Trả về kết quả cuối" if vi else "Report the final measurement"
         # Preserve explicitly distinct lookups while removing redundant steps.
         actions = list(dict.fromkeys(actions))
         if web_intent(text) == "excluded":

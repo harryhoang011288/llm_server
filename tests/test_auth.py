@@ -727,3 +727,28 @@ def test_key_creation_requires_valid_owner_when_supplied(make_server):
     for bad in (member["id"], "stale", None, "", []):
         assert s.post("/api/keys", json={"name": "invalid", "user": bad}).status_code == 400
     assert s.get("/api/keys").json()["keys"] == before
+
+
+def test_a_name_and_a_password_in_vietnamese(make_server):
+    """Windows' Vietnamese keyboard types an accent as a character of its own, a phone doesn't, and "đạt" was not "Đạt"."""
+    import unicodedata
+    s = make_server("--model", "echo")
+    set_password(s, "admin-pass-12")
+    loose = lambda text: unicodedata.normalize("NFD", text)
+    for name, password in (("Đạt", "mật khẩu của Đạt"), (loose("Hiền.Trần"), loose("mật khẩu của Hiền"))):
+        r = s.post("/api/users", json={"username": name, "password": password})
+        assert r.status_code == 200, r.text
+        for typed in (name, loose(name), unicodedata.normalize("NFC", name), name.upper(), name.lower()):
+            assert s.remote().post("/login", json={"username": typed, "password": password}).status_code == 200, typed
+        assert s.remote().post("/login", json={"username": name, "password": unicodedata.normalize("NFC", password)}).status_code == 200
+        assert s.remote().post("/login", json={"username": name, "password": loose(password)}).status_code == 200
+        assert s.post("/api/users", json={"username": name.upper(), "password": password}).json()["detail"] == "That username is taken"
+
+
+def test_a_password_kept_by_an_older_version(tmp_path):
+    import hashlib
+    import unicodedata
+    from llmserver.accounts import verify_password
+    typed = unicodedata.normalize("NFD", "mật khẩu của tôi")
+    kept = "pbkdf2$" + "00" * 16 + "$" + hashlib.pbkdf2_hmac("sha256", typed.encode(), bytes(16), 240_000).hex()
+    assert verify_password(typed, kept) and not verify_password("mật khẩu khác", kept) and not verify_password("\ud800", kept)

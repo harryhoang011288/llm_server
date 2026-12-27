@@ -22,6 +22,7 @@ _ureg_lock = threading.Lock()
 
 # Words people (and small models) use that pint doesn't know, or knows differently.
 _UNIT_ALIASES = {
+    "mét": "meter", "lít": "liter", "giờ": "hour", "phút": "minute", "giây": "second",
     "celsius": "degC", "°c": "degC", "c": "degC", "degrees celsius": "degC", "deg c": "degC",
     "fahrenheit": "degF", "°f": "degF", "f": "degF", "degrees fahrenheit": "degF", "deg f": "degF",
     "kelvin": "kelvin", "k": "kelvin",
@@ -140,7 +141,14 @@ def convert_units(args, ctx):
     except Exception:
         raise ValueError(f"can't convert {args.get('from_unit')} to {args.get('to_unit')}: "
                          "they measure different things")
-    return f"{_fmt(value)} {args.get('from_unit')} = {_fmt(out.magnitude)} {args.get('to_unit')}"
+    magnitude = out.magnitude
+    # Subtracting temperature offsets can leave a floating-point residue at zero.
+    # Check the input against the zero point so genuine tiny measurements survive.
+    if magnitude and abs(magnitude) < 1e-10 and src != dst:
+        temperatures = (ureg.degC, ureg.degF, ureg.kelvin)
+        if src in temperatures and dst in temperatures and value == round(ureg.Quantity(0, dst).to(src).magnitude, 10):
+            magnitude = 0
+    return f"{_fmt(value)} {args.get('from_unit')} = {_fmt(magnitude)} {args.get('to_unit')}"
 
 
 # ---------------------------------------------------------------- currency
