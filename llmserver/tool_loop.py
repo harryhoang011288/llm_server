@@ -19,7 +19,8 @@ from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
 from .plan_calendar import clock_date
-from .plan_choices import label_options
+from .plan_clarify import clarify
+from .plan_choices import compact_value, label_options, retry_prompt, short_limit
 from .plan_redaction import redact
 from .plan_restrictions import copy_target, exclude_tools
 from .plan_units import request as unit_request
@@ -498,6 +499,10 @@ class Reply:
             return LocalPlan(answer=value, copy_code=True)
         if masked := redact(self.question_text):
             return LocalPlan(answer=masked, masked=True)
+        if (not self.plugins and not self.web and not self.withheld_tools and not self.policy.specialists
+                and (response := clarify(self.question_text))
+                and len(response.encode()) <= (self.opts.get("max_tokens") or 4096)):
+            return LocalPlan(answer=response, waiting=response.endswith("?"))
         if reason := limitation(self.question_text, self.plugins, self.web):
             return LocalPlan(answer=reason)
         if time := note_time(self.question_text):
@@ -511,6 +516,8 @@ class Reply:
         self.direct = self.standalone()
         self.adjusted = ""
         if self.direct:
+            if self.direct.waiting and not self.cancel.is_set():
+                return self.direct.answer
             name = self.direct.tool
             self.web = False
             names = (name, "calculator") if self.direct.offset else (name,)
@@ -639,6 +646,14 @@ class Reply:
             check.normalize_bullets = plain_turn(self.messages) and not self.thinking
             if check.normalize_bullets and not self.direct and not self.policy.specialists and self.local_input():
                 check.choices = label_options(self.question_text)
+        self.short = None
+        self.retried = False
+        if (check and policy.continuations is None and not self.direct and not policy.specialists
+                and self.local_input() and plain_turn(self.messages) and not self.own and not self.client_tools
+                and self.messages[-1]["content"].strip() == self.question_text):
+            self.short = short_limit(self.question_text, check.choices)
+            if self.short and (self.opts.get("max_tokens") or 4096) < self.short:
+                self.short = None
         self.roles = None
         if (policy and policy.specialists and not self.preview and not self.client_tools
                 and self.tool_choice in (None, "auto", "none")):
@@ -783,7 +798,7 @@ class Reply:
         # Hold only drafts that may need replacement. Ordinary Standard replies keep streaming.
         # {"draft": ...} shows a held draft as it's written. The checked answer follows as normal text.
         check = self.check
-        hold = bool(check and (self.deep or self.graph.missing() or check.looked or check.expected is not None
+        hold = bool(check and (self.short or self.deep or self.graph.missing() or check.looked or check.expected is not None
                                or check.format_requested()))
         if self.resuming:
             self.steps = [f"[{s.tool}] {s.label}" for s in self.graph.steps if s.state == "pending"]
@@ -906,7 +921,8 @@ class Reply:
     def generate(self, prompt, kw, hold, answering, forced):
         """Streams the model's text. Returns its tool calls and, with a plan, the text."""
         calls, draft, thinking, drafting = None, [], False, False
-        pieces = self.backend.stream(prompt, self.cancel, **kw, **self.opts)
+        options = self.opts if not self.short else {**self.opts, "max_tokens": self.short}
+        pieces = self.backend.stream(prompt, self.cancel, **kw, **options)
         for piece in _without_tool_text(pieces, self.cancel) if answering else pieces:
             if isinstance(piece, dict):
                 if piece.get("tool_calls"):
@@ -933,7 +949,20 @@ class Reply:
     def finish(self, rnd, prompt, draft, hold, schemas):
         """The model wrote its answer: continues one that was cut, and checks one that needs it."""
         policy = self.policy
-        if (policy and self.stats.get("finish_reason") == "length" and not self.client_tools
+        if self.short and self.stats.get("finish_reason") in ("stop", "length"):
+            choices = self.check.choices
+            if self.stats["finish_reason"] == "length" or not compact_value(choices, visible_answer("".join(draft))):
+                # One constrained replacement, never an extension or a second planner.
+                self.retried = True
+                if getattr(self.backend, "remaining", None) != 0:
+                    yield {"stage": "correcting"}
+                    candidate = _generate(self.backend, self.cancel, retry_prompt(prompt, choices), self.short, self.charge)
+                    if value := compact_value(choices, candidate):
+                        draft = [value]
+                        self.stats = {"finish_reason": "stop"}
+                    if self.cancel.is_set():
+                        return STOP
+        elif (policy and self.stats.get("finish_reason") == "length" and not self.client_tools
                 and not self.opts.get("response_format") and policy.continuations != 0):
             self.stats = yield from extend_answer(self.backend, self.cancel, prompt, self.opts, draft, self.stats, hold,
                                                   self.charge, self.continuations, self.question_text)
@@ -1105,7 +1134,7 @@ class Reply:
     def review(self, text, prompt, hold, missing, local=False, unresolved=""):
         """Checks the draft against the results, and yields the answer and what the check found."""
         check, deep = self.check, self.deep and not local
-        escalate = bool(not unresolved and self.policy.auto and hold and not deep and
+        escalate = bool(not self.retried and not unresolved and self.policy.auto and hold and not deep and
                         (missing or check.conflicts() or check.needs_review(text)))
         if escalate:
             yield {"stage": "escalating", "planning_mode": "deep"}
@@ -1115,7 +1144,13 @@ class Reply:
                 return STOP
         text, report = yield from check_answer(
             check, self.backend, self.cancel, text, deep or escalate, prompt, self.opts.get("max_tokens") or 4096,
-            self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved)
+            self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved and not self.retried)
+        if self.retried:
+            report["attempted"] = True
+            report["corrected"] = bool(compact_value(check.choices, visible_answer(text)))
+            if not report["corrected"] and report["state"] == "done":
+                report["state"] = "insufficient"
+                report["notes"].append("The response did not match the requested label or numeric format.")
         if unresolved:
             report["state"] = unresolved
             if unresolved == "waiting":

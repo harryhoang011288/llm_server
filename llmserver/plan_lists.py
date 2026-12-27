@@ -86,10 +86,41 @@ def _intersection(text):
                 return [v for v in (first if m[6] == m[1] else second) if v in overlap]
 
 
+def _filter(text):
+    """Apply one explicit positive status, difference or exclusive union in source order."""
+    if m := re.fullmatch(r"only (\w+) (guests|students|applicants|employees) (?:get|receive) \w+\. "
+                         rf"\2 in (arrival|input|registration) order: {_LIST}\. (?:return|give) eligible names "
+                         r"in \3 order as a json array only", text, re.I):
+        rows = _items(m[4])
+        if not rows or any(len(row.split()) != 2 for row in rows):
+            return
+        pairs = [row.split() for row in rows]
+        if len({name.casefold() for name, _ in pairs}) != len(rows):
+            return
+        if any(state.casefold() == m[1].casefold() for _, state in pairs):
+            return [name for name, state in pairs if state.casefold() == m[1].casefold()]
+    a = re.fullmatch(rf"(?:cần mua|danh sách cần mua gồm) {_LIST}\. (?:trong \w+ )?đã có {_LIST}\. "
+                     rf"{_OUT} (?:các )?món còn thiếu theo thứ tự (?:ban đầu|nhập)", text, re.I)
+    b = re.fullmatch(rf"nhóm (\w+) có {_LIST}\. nhóm (\w+) có {_LIST}\. "
+                     rf"ai (?:chỉ )?tham gia đúng một nhóm\? {_OUT} (?:các )?tên theo thứ tự xuất hiện lần đầu", text, re.I)
+    if a:
+        raw = a[1], a[2]
+    elif b and b[1].casefold() != b[3].casefold():
+        raw = b[2], b[4]
+    else:
+        return
+    first, second = (_items(re.sub(r",? và ", ", ", value, flags=re.I)) for value in raw)
+    if not first or not second or any(len(values) != len(set(values)) for values in (first, second)):
+        return
+    if len({item.casefold() for item in first + second}) != len(set(first + second)):
+        return
+    return [i for i in (first if a else first + second) if (i in first) != (i in second)]
+
+
 def list_answer(text):
     if not isinstance(text, str) or len(text) > 640 or not text.isprintable() or "json" not in text.lower():
         return None
     text = text.strip().removesuffix(".")
-    for project in (_edit, _unique, _intersection):
+    for project in (_edit, _unique, _intersection, _filter):
         if (result := project(text)) is not None:
             return json.dumps(result, ensure_ascii=False)

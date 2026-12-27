@@ -42,3 +42,37 @@ def clean_label(options, draft):
             value = value[len(left):-len(right)]
             break
     return next((name for name in options if name.casefold() == value.casefold()), None)
+
+
+# Only a finite choice or an explicit, small count can bound the entire
+# writer. A word limit, a field inside JSON or a request for units cannot.
+_COUNT_ONLY = re.compile(
+    r"(?:^|[.?!] )(?:(?:(?:give|return|output|answer|reply) (?:only|with only|only with) (?:the |a )?"
+    r"(?:number|count|integer)|number only)|chỉ (?:ghi|trả lời|trả về) (?:một )?số"
+    r"(?: [^\W\d_]{1,20}(?: (?:nhóm |lớp |bạn |tôi |mình )?(?:còn|đang) (?:giữ|trống|lại))?)?)[.!]?$", re.I)
+
+
+def short_limit(text, choices):
+    """An upper bound on one label or count, leaving room for multilingual tokens and EOS."""
+    if (len(text) > 420 or not text.isprintable() or re.search(
+            r"\b(?:json|code|csv|table|essay|repeat|translate|copy|words|list|paragraphs?|explain|long|"
+            r"bảng|bài viết|danh sách|mã|dịch|lặp lại|giải thích|đoạn văn)\b", text, re.I)):
+        return None
+    if choices:
+        return max(32, max(len(value.encode()) for value in choices) + 8)
+    if (_COUNT_ONLY.search(text) and not re.search(r"[+*/^%=]|\d{10}", text)
+            and re.search(r"\b(?:how many|count|bao nhiêu|còn giữ|còn trống|còn lại)\b", text, re.I)):
+        return 48
+
+
+def compact_value(choices, text):
+    if choices:
+        return clean_label(choices, text)
+    return text if re.fullmatch(r"[+-]?[0-9]{1,30}(?:\.[0-9]{1,12})?", text) else None
+
+
+def retry_prompt(prompt, choices):
+    """Retain the request, never feed a repetitive or incomplete generation back as a prefix."""
+    instruction = ("Return exactly one of these labels and nothing else: " + " | ".join(choices)
+                   if choices else "Return the requested count in digits only. No prose or code.")
+    return [*prompt[:-1], {**prompt[-1], "content": prompt[-1]["content"] + "\n\n" + instruction}]

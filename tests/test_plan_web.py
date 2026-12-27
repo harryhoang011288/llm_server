@@ -151,3 +151,64 @@ def test_daily_grounds_and_exhibits_can_have_separate_schedules():
 ])
 def test_leave_other_goals_and_exclusions_to_regular_planning(text):
     assert not web_request(text)
+
+
+def test_coordinated_clock_dates_keep_the_year_weekday_direction_and_subject():
+    ask = "Check online clock changes in Dale in 2024."
+    pair = ("The clocks go forward one hour at 2am on Sunday 10 March 2024 , "
+            "and go back one hour at 2:00 am on Sunday 3 November 2024.")
+    partial = source("In Dale, clocks go forward on March 10, 2024.")
+    answer = lookup(ask, [partial, source(pair, "Dale", 5)])
+    assert answer.text == "Clocks go forward on 10 March 2024 and back on 3 November 2024 [5]."
+    # A conflicting partial calendar cannot be discarded in favor of a convenient complete one.
+    clash = source("Clocks move back on 4 November 2024.", "Dale", 2)
+    assert lookup(ask, [source(pair, "Dale"), clash]).unresolved == "insufficient"
+    for wrong in (pair.replace("Sunday 10", "Friday 10"), pair.replace("March 2024", "March 2020"),
+                  pair.replace("and go", "but the clocks in Nettle change later and go"),
+                  "In Brook, " + pair.lower(), pair.replace("The clocks", "New Dale clocks")):
+        assert lookup(ask, [source(wrong, "Dale")]).unresolved == "insufficient"
+
+
+def test_present_elevation_can_cite_an_earlier_survey():
+    ask = "Look up online the height of Cape Black above sea level in metres."
+    fact = "Cape Black is 2,345 metres above sea level"
+    row = source(fact + " according to survey data confirmed in 2011.", n=7)
+    assert lookup(ask, [row]).text == "2,345 metres [7]."
+    for extra in (" in 2011.", " as of 2019.", " according to survey data confirmed in 2099.",
+                  " according to survey data confirmed in 2011. This number was later corrected."):
+        assert lookup(ask, [source(fact + extra)]).unresolved == "insufficient"
+    assert lookup(ask, [row, source(fact.replace("2,345", "2,351"))]).unresolved == "insufficient"
+
+
+def test_abbreviation_is_scoped_to_the_named_standard_time():
+    ask = "Check online the UTC offset of North Bay."
+    fact = "North Bay Standard Time (NBT) is UTC-04:30."
+    assert lookup(ask, [source(fact)]).text == "UTC-04:30 [1]."
+    for other in ("East " + fact, fact.replace("NBT", "DST"), fact.replace("is", "was")):
+        assert lookup(ask, [source(other, "North Bay")]).unresolved == "insufficient"
+
+
+def test_alternate_names_do_not_license_other_objects_or_duplicate_countries():
+    ask = "Tìm trên web thác Haze nằm trên đường biên giới của hai quốc gia nào."
+    line = ('Haze Falls (French: Brume, "Mist") is a waterfall on the Oak River, '
+            'located on the border between Monte and Orla.')
+    assert lookup(ask, [source(line, n=2)]).text == "Monte và Orla [2]."
+    for other in (line.replace("Falls (", "Falls Bridge ("), line.replace("Haze", "New Haze"),
+                  line.replace("Monte", "Orla"), line.replace("Monte", "Monte Province"),
+                  line.replace("Orla.", "Orla and Ikram.")):
+        assert lookup(ask, [source(other, "Haze Falls")]).unresolved == "insufficient"
+    conflict = source("Haze Falls lies on the border between Orla and Munta.", n=2)
+    assert lookup(ask, [source(line), conflict]).unresolved == "insufficient"
+
+
+def test_journey_year_belongs_to_the_named_achievement():
+    ask = "Tìm trên web tên người đầu tiên đến Đảo Sao và năm thực hiện chuyến đi đó."
+    biography = "Sinh năm 1952, Lê An là người đầu tiên đến Đảo Sao"
+    event = " trong chuyến thám hiểm lịch sử năm 1983."
+    # An unrelated negative in the next sentence does not contradict this specific achievement.
+    row = source(biography + event + " Đoàn không gặp thời tiết xấu.", n=6)
+    assert lookup(ask, [row]).text == "Lê An, 1983 [6]."
+    for wrong in (biography + ".", biography + " trong cuốn sách xuất bản năm 1988.",
+                  biography + event.replace("1983", "2083"), biography.replace("Đảo Sao", "Đảo Xa") + event):
+        assert lookup(ask, [source(wrong, "Đảo Sao")]).unresolved == "insufficient"
+    assert lookup(ask, [row, source("Vũ Anh là người đầu tiên đến Đảo Sao năm 1969.")]).unresolved == "insufficient"

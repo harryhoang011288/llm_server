@@ -137,6 +137,19 @@ def numeric(text):
     return set(re.findall(r"(?<![\w.])[-+]?\d+(?:[.,]\d+)*%?(?!\w)", text))
 
 
+def _claim_context(evidence, terms, figures):
+    """An unrelated sentence may negate something else. Keep all ambiguous mentions together."""
+    if not figures or len(terms) < 2 or re.search(
+            r"\b(?:correction|instead|actually|wrong|disputed|contradict|incorrect|false|not true|not so|đính chính|sai|không đúng)\b",
+            evidence, re.I):
+        return evidence
+    matches = [s for s in re.split(r"(?<=[.!?])\s+|\n+", evidence)
+               if terms & words(s) or figures & numeric(s)]
+    if len(matches) == 1 and terms <= words(matches[0]) and figures <= numeric(matches[0]):
+        return matches[0]
+    return evidence
+
+
 def claims(text, sources):
     """Check each cited statement separately, including conflicting key/value pairs."""
     if not sources:
@@ -166,7 +179,7 @@ def claims(text, sources):
             status = "weak match"
         elif len(terms) >= 2 and (terms & words(evidence)) and (
                 bool(re.search(r"\b(?:not|never|không)\b", body, re.I)) !=
-                bool(re.search(r"\b(?:not|never|không)\b", evidence, re.I))):
+                bool(re.search(r"\b(?:not|never|không)\b", _claim_context(evidence, terms, figures), re.I))):
             status = "possible contradiction"
         else:
             status = "matched" if terms & words(evidence) or figures else "unassessed"

@@ -232,6 +232,7 @@ class LocalPlan:
     offset: Adjustment | None = None
     masked: bool = False
     chain: Chain | None = None
+    waiting: bool = False
 
 
 @dataclass

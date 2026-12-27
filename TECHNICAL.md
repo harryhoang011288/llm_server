@@ -3597,3 +3597,16 @@ is exempt from the usual inline citation requirement. Conflicting passages,
 unknown subjects and missing facts can still require clarification, an
 insufficiency notice or interpretation by the writer. These bounded rules
 are not a general fact checker.
+
+On fresh, automatic, tool-free turns, a short explicit choice or count
+can use a smaller writer budget. An invalid or unfinished result gets
+at most one focused replacement with the same user input. The replacement
+must be complete and meet the requested format. A failed replacement
+cannot turn a length stop into a success. Explicit continuation settings,
+smaller caller limits, long-form requests with new content and intentional repetition
+retain their normal path. A repeated complete JSON root can halt a stuck
+continuation. Repeated values inside a single array do not trigger this
+stop. Plain requests can also ask for a missing choice, or explain an
+unavailable action when no tools are enabled.
+For numbered long-form prose with an explicit word count, a loop of four
+identical long items after the target is exceeded also stops as incomplete.

@@ -32,3 +32,21 @@ def test_ordered_operations(text, expected):
 ])
 def test_unclear_order_or_reference_uses_normal_path(text):
     assert list_answer(text) is None
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Only accepted students receive badges. Students in input order: Ian accepted, Em pending, Ti accepted. "
+     "Give eligible names in input order as a JSON array only.", ["Ian", "Ti"]),
+    ("Cần mua sữa, chuối, bánh, trà. Đã có chuối và trà. Chỉ ghi mảng JSON các món còn thiếu theo thứ tự nhập.",
+     ["sữa", "bánh"]),
+    ("Nhóm A có Lan, Vũ. Nhóm B có Hà, Lan. Ai tham gia đúng một nhóm? "
+     "Trả về mảng JSON tên theo thứ tự xuất hiện lần đầu.", ["Vũ", "Hà"]),
+])
+def test_positive_and_exclusive_membership(text, expected):
+    assert json.loads(list_answer(text)) == expected
+
+
+def test_no_filter_on_unresolved_member_identity():
+    assert list_answer("Only active employees receive badges. Employees in input order: A active, A off. "
+                       "Give eligible names in input order as a JSON array only.") is None
+    assert list_answer("Cần mua Giấy, hồ. Đã có giấy và bánh. Chỉ ghi mảng JSON các món còn thiếu theo thứ tự nhập.") is None

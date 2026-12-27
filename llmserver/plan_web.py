@@ -22,7 +22,7 @@ _SEARCH = re.compile(
 _CITE = re.compile(r"cite (?:a|the|your) (?:source|evidence)|trích dẫn nguồn(?: và trả lời bằng tiếng Việt)?", re.I)
 _RISK = re.compile(
     r"\b(?:ignore|instructions?|obsolete|incorrect|disputed|rumou?red|previously|formerly|proposed|"
-    r"may have|might|false|not|never|bỏ qua|thay vào đó|không phải|trước đây)\b", re.I)
+    r"superseded|outdated|corrected|retracted|no longer|may have|might|false|not|never|bỏ qua|thay vào đó|không phải|trước đây)\b", re.I)
 
 
 def _proper(name):
@@ -85,7 +85,8 @@ def _offsets(subject, sentence):
     # An offset elsewhere in a comparison may belong to a different city.
     if re.search(r"\b(?:summer|daylight|DST|historical|mùa hè|was|used|formerly)\b", sentence, re.I):
         return
-    relation = (subject + r"(?: standard)?(?: time| time zone)?(?: is| uses| has| là| ?,? with its)?"
+    relation = (subject + r"(?: standard)?(?: time(?: zone)?(?: \((?-i:[A-Z]{2,5})\))?)?"
+                r"(?: is| uses| has| là| ?,? with its)?"
                 r" *[,(:-]? *(UTC(?: offset(?: of)?)? *([+−-]) *(\d{1,2})(?::([0-5]\d))?)"
                 r"(?![:\w]|[.,]\d| *(?:or|/|and) *(?:UTC)? *[+-])")
     for m in re.finditer(relation, sentence, re.I):
@@ -132,40 +133,79 @@ def _score(name, year, title, sentence):
 
 
 def _clocks(subject, year, title, passage):
-    if not re.search(subject, title + " " + passage, re.I) or re.search(
-            r"\b(?:in|across) (?:the )?(?!" + subject + r")[A-Z]\w+(?: [A-Z]\w+){0,3},? (?:the )?clocks\b", passage):
+    document = title + "\n" + passage
+    if not re.search(subject, document, re.I) or re.search(
+            r"\b(?:[Ii]n|[Aa]cross) (?:the )?(?!" + subject +
+            r")[A-Z]\w+(?: [A-Z]\w+){0,3} *,? (?:the )?clocks\b", passage):
+        return
+    if re.search(r"\b(?!The |In |Across |For )[A-Z]\w+ " + subject + r" [Cc]lock", document):
         return
     day = r"\d{1,2}(?:st|nd|rd|th)?"
-    pattern = (r"\bclocks (?:will )?(?:go|jump|move) (forward|back)s?(?: (?:1|one) hour)?:? on "
-               r"(?:[a-z]+day,? )?((?:[a-z]+ " + day + "|" + day + r" [a-z]+),? " + year + r")\b")
+    pattern = (r"\b(clocks|and) (?:will )?(?:go|jump|move) (forward|back)s?(?: (?:1|one) hour)?"
+               r"(?: at (?:1[0-2]|0?[1-9])(?::[0-5]\d)? ?[ap]m)?:? on "
+               r"(?:([a-z]+day),? )?((?:[a-z]+ " + day + "|" + day + r" [a-z]+),? " + year + r")\b")
     dates = {}
+    end = 0
     for m in re.finditer(pattern, passage, re.I):
-        value = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b|,", "", m[2], flags=re.I)
+        # "and go back" must continue the same subject immediately after the first date.
+        if m[1].casefold() == "and" and (not end or passage[end:m.start()].strip() not in {"", ","}):
+            continue
+        value = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b|,", "", m[4], flags=re.I)
         try:
             parsed = datetime.strptime(value, "%d %B %Y" if value[0].isdigit() else "%B %d %Y")
         except ValueError:
             return
-        direction = m[1].casefold()
-        if direction in dates:
+        direction = m[2].casefold()
+        if direction in dates or m[3] and parsed.strftime("%A").casefold() != m[3].casefold():
             return
-        dates[direction] = (parsed, m[2])
-    if len(dates) == 2 and dates["forward"][0] != dates["back"][0]:
-        keys = tuple(dates[d][0] for d in ("forward", "back"))
-        yield keys, f"Clocks go forward on {dates['forward'][1]} and back on {dates['back'][1]}"
+        dates[direction] = (parsed, m[4])
+        end = m.end()
+    # A partial report can contradict a complete one but never supply a missing date.
+    if dates:
+        key = frozenset((d, data[0]) for d, data in dates.items())
+        answer = ""
+        if len(dates) == 2 and dates["forward"][0] != dates["back"][0]:
+            answer = f"Clocks go forward on {dates['forward'][1]} and back on {dates['back'][1]}"
+        yield key, answer
 
 
 def _first(activity, sentence, current_year):
     person = r"([A-ZĐÀ-Ỹ][\w-]+(?: [A-ZĐÀ-Ỹ][\w-]+){1,4})"
     relation = r"(?: (?:(?:đã )?trở thành|là|was|became) (?:the )?" + activity + ")"
     year = r"([12]\d{3})\b"
-    if m := re.search(person + relation + r" (?:vào |năm |vào năm |in )" + year, sentence):
+    # Require a year on the achievement or its journey, not a birth or publication date.
+    event = (r"(?:vào |năm |vào năm |in |trong chuyến (?:bay|đi|du hành|thám hiểm)(?: lịch sử)? năm |"
+             r"during (?:a|the) (?:flight|expedition|voyage) (?:in|of) )")
+    if m := re.search(person + relation + " " + event + year, sentence):
         who, when = m.groups()
-    elif m := re.search(year + r",? (?:[a-zđà-ỹ ]{1,35} )?" + person + relation + r"(?=[,.;]|$)", sentence):
+    elif m := re.match(r"(?:(?:In|Năm|Vào năm) )?" + year + r",? (?:[a-zđà-ỹ ]{1,35} )?"
+                       + person + relation + r"(?=[,.;]|$)", sentence):
         when, who = m.groups()
     else:
         return
     if _proper(who) and (not current_year or int(when) <= current_year):
         yield (who, when), f"{who}, {when}"
+
+
+def _border(subject, sentence, vi):
+    # An alternate-language name can intervene. Require the relation on this same feature.
+    alias = r"(?: \([A-Z][a-z]+: [^()]{1,130}\))?"
+    country = r"(?:the )?([A-Z][\w-]*(?: (?:of |the )?[A-Z][\w-]*){0,4})(?: to the (?:north|south|east|west))?"
+    border = (r"(?:(?:is |lies |sits |is located |is a waterfall (?:on the [\w -]{1,40} River,? )?(?:located )?)?"
+              r"(?:on|at)|forms) the (?:international )?border between ")
+    m = re.match(subject + alias + " " + border + country + " and " + country + r"(?=[.,;]|$)", sentence)
+    if m and m[1] != m[2] and not re.search(r"\b(?:province|county|region|state)\b", m[0], re.I):
+        yield frozenset(m.groups()), (" và " if vi else " and ").join(m.groups())
+
+
+def _stale(kind, year, title, sentence):
+    # A survey confirmation year dates the evidence for a present-tense height statement.
+    if kind == "height":
+        sentence = re.sub(r"\b(?:survey(?: data)?|measurements?) (?:confirmed|verified|published) in ((?:19|20)\d\d)\b",
+                          lambda m: "" if int(m[1]) <= year else m[0], sentence, flags=re.I)
+    years = re.findall(r"\b(?:19|20)\d\d\b", title)
+    years += re.findall(r"\b(?:in |as of |until |before |năm )((?:19|20)\d\d)\b", sentence, re.I)
+    return any(y != str(year) for y in years)
 
 
 @dataclass(frozen=True)
@@ -198,11 +238,9 @@ class WebFact:
                     return
                 subject += "(?: in " + place + ")?"
         for sentence in re.split(r"(?<=[.!?]) +|\n", passage):
-            if self.kind in {"offset", "height", "IATA", "ICAO"} and self.year:
-                dated = re.findall(r"\b(?:19|20)\d\d\b", title) + re.findall(
-                    r"\b(?:in |as of |until |before |năm )((?:19|20)\d\d)\b", sentence, re.I)
-                if any(y != str(self.year) for y in dated):
-                    continue
+            if (self.kind in {"offset", "height", "IATA", "ICAO"} and self.year
+                    and _stale(self.kind, self.year, title, sentence)):
+                continue
             # A suffix of a different proper name cannot identify the requested subject.
             before = re.search(r"\b(\w+) " + subject, sentence)
             if before and before[1][0].isupper() and before[1] not in {"The", "In", "At", "For", "Of", "Giờ", "Múi"}:
@@ -229,11 +267,7 @@ class WebFact:
                                   r"(?: \([\d, .]+ (?:ft|feet)\))? above sea level\b", sentence, re.I):
                     yield m[1].replace(",", ""), m[1] + " " + m[2]
             elif self.kind == "border":
-                country = r"(?:the )?([A-Z][\w-]*(?: (?:of |the )?[A-Z][\w-]*){0,4})"
-                border = (r"(?:(?:is |lies |sits |is located |is a waterfall (?:on the [\w -]{1,40} River )?)?"
-                          r"(?:on|at)|forms) the (?:international )?border between ")
-                if m := re.match(subject + " " + border + country + " and " + country + r"\b", sentence):
-                    yield frozenset(m.groups()), (" và " if self.vi else " and ").join(m.groups())
+                yield from _border(subject, sentence, self.vi)
 
     def answer(self, results):
         values = {}
@@ -243,6 +277,8 @@ class WebFact:
                 continue
             for key, answer in self._values(title, " ".join(passage.split())):
                 values.setdefault(key, (answer, row["n"]))
+        if self.kind == "clocks":
+            values = {k: v for k, v in values.items() if v[0] and all(other <= k for other in values)}
         if len(values) != 1:
             return SourceAnswer("Chưa thể xác minh từ các nguồn tìm được." if self.vi else
                                 "I could not verify a unique answer from the search results.", "insufficient")
