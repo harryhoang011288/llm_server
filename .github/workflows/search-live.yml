@@ -1,0 +1,102 @@
+# The server's own web search on real websites: it fills an index for an hour, following each website's
+# rules, then answers the same questions from the index alone, from DuckDuckGo alone, and from both
+# (tools/benchmark_search.py). Started by hand only, because it visits other people's websites: at most
+# 20,000 pages, one every two seconds from a website.
+name: Web search on real websites
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to visit websites
+        default: "60"
+      sites:
+        description: Websites to read in depth, with commas
+        default: docs.python.org/3/,learn.microsoft.com/en-us/sql/t-sql/,vnexpress.net,tuoitre.vn
+  push:
+    branches: [own-web-search]
+    paths: [".github/workflows/search-live.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: search-live
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  visit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+      - name: visit websites
+        env:
+          MINUTES: ${{ inputs.minutes || '60' }}
+          SITES: ${{ inputs.sites || 'docs.python.org/3/,learn.microsoft.com/en-us/sql/t-sql/,vnexpress.net,tuoitre.vn' }}
+        run: mkdir data && python tools/benchmark_search.py visit --folder data --minutes "$MINUTES" --most 20000 --languages vi,en --sites "$SITES"
+      # For the jobs below only. It holds texts of other people's websites, so it isn't an artifact to download.
+      - uses: actions/cache/save@v4
+        with:
+          path: data
+          key: search-live-${{ github.run_id }}
+
+  compare:
+    needs: visit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: search-live-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - run: python tools/benchmark_search.py ask --folder data
+
+  model:
+    needs: visit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [own, backup, both]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: search-live-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: a real model answers four questions of each kind
+        env:
+          WAY: ${{ matrix.way }}
+        run: |
+          mkdir engine
+          curl -fsSL --retry 3 https://github.com/ggml-org/llama.cpp/releases/download/b13559/llama-b13559-bin-ubuntu-x64.tar.gz | tar -xz -C engine --strip-components=1
+          curl -sSfL --retry 5 --retry-all-errors -o model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
+          python tools/benchmark_search.py ask --folder data --llama-server "$PWD/engine/llama-server" --model model.gguf --most 4 --ways "$WAY"

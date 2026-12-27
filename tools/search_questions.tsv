@@ -1,0 +1,61 @@
+# kind	question	what a right answer has: one of these, without accents; "re:" a pattern; "site:" a website among the first three results
+facts	What is the capital of Australia?	canberra
+facts	Who wrote The Selfish Gene?	dawkins
+facts	When did the Berlin Wall fall?	1989
+facts	boiling point of ammonia	-33|−33|–33|minus 33
+facts	How many bones does an adult human have?	206
+facts	Who painted Girl with a Pearl Earring?	vermeer
+facts	What year did the Titanic sink?	1912
+facts	tallest mountain in Africa	kilimanjaro
+facts	half-life of carbon-14	5,730|5730|5,700|5700
+facts	author of One Hundred Years of Solitude	garcia marquez
+facts	Which planet has the most moons?	saturn
+facts	What does HTTP status 429 mean?	too many requests
+facts-vi	Vua đầu tiên của nhà Nguyễn là ai?	gia long
+facts-vi	Đỉnh núi cao nhất Việt Nam	fansipan|phan xi pang|phan-xi-pang
+facts-vi	Chiến thắng Điện Biên Phủ năm nào?	1954
+facts-vi	Tác giả Truyện Kiều là ai?	nguyen du
+facts-vi	Hồ nước ngọt tự nhiên lớn nhất Việt Nam	ba be
+facts-vi	Vịnh Hạ Long thuộc tỉnh nào?	quang ninh
+facts-vi	Việt Nam gia nhập ASEAN năm nào?	1995
+facts-vi	Mức phạt ô tô vượt đèn đỏ theo Nghị định 168	18 trieu|18.000.000|20 trieu|20.000.000|18-20
+facts-vi	Bao nhiêu tuổi được thi bằng lái xe máy A1?	18 tuoi
+facts-vi	Dế Mèn phiêu lưu ký của tác giả nào?	to hoai
+facts-vi	cách nấu phở bò	que|hoi
+facts-vi	triệu chứng sốt xuất huyết	tieu cau|dau dau|phat ban
+docs	python re.sub replace only the first occurrence	count
+docs	python zip raise an error when lengths differ	strict
+docs	python read csv rows as dictionaries	dictreader
+docs	python subprocess run with a timeout	timeoutexpired
+docs	python asyncio run several tasks and cancel the rest when one fails	taskgroup
+docs	T-SQL split a string into rows	string_split
+docs	T-SQL combine rows into one comma separated string	string_agg
+docs	SQL Server number of days between two dates	datediff
+docs	SQL Server error 1205	deadlock
+docs	SQL Server create an index with included columns	include
+docs	Excel XLOOKUP when nothing is found	if_not_found|not found
+docs	Excel count cells that meet a condition	countif
+find	vietcombank	site:vietcombank.com.vn
+find	the gioi di dong	site:thegioididong.com
+find	đăng nhập shopee	site:shopee.vn
+find	github	site:github.com
+find	stack overflow	site:stackoverflow.com
+find	bbc news	site:bbc.com|site:bbc.co.uk
+find	báo tuổi trẻ	site:tuoitre.vn
+find	vietnam airlines	site:vietnamairlines.com
+find	tiki	site:tiki.vn
+find	microsoft learn	site:learn.microsoft.com
+find	vnexpress	site:vnexpress.net
+find	wikipedia tiếng việt	site:vi.wikipedia.org
+now	thời tiết Hà Nội hôm nay	re:\d{2} ?(°|do c|oc|º)
+now	thời tiết TP HCM hôm nay	re:\d{2} ?(°|do c|oc|º)
+now	weather in London today	re:\d{1,2} ?(°|º|degrees|c\b|f\b)
+now	giá vàng SJC hôm nay	re:(sjc|vang).{0,300}\d{2,3}[.,]\d{1,3}
+now	tỷ giá USD Vietcombank hôm nay	re:2[5-9][.,]\d{3}
+now	giá xăng RON 95 hôm nay	re:ron ?95.{0,300}\d{2}[.,]\d{3}
+now	bitcoin price now	re:\$ ?\d{2,3},\d{3}
+now	EUR to USD exchange rate today	re:\b1[.,]\d{2,4}
+latest	latest Python version	re:3\.1[4-9]
+latest	latest version of SQL Server	2025
+latest	newest iPhone model	re:iphone 1[789]
+latest	lịch nghỉ Tết Nguyên đán 2027	re:[4-9][/-]0?2|2027
