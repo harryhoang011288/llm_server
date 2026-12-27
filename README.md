@@ -1259,7 +1259,8 @@ the search goes on to Brave (with a key) or DuckDuckGo, and what the index had c
 2. Under **Websites to read in depth**, add the ones that you often need answers from, such as a newspaper, the documentation of
    your tools or your supplier. Their news is in the index within half an hour if they have a feed. An address with a path, such as
    `docs.python.org/3/`, takes only what is below it.
-3. Choose the disk space and the speed. At a few pages per website the index fills for days or weeks. It answers from the first minutes.
+3. Choose the disk space and the speed. 5 GB hold about 300,000 pages. At the normal speed that is full after about three days,
+   with up to 25 GB of downloads a day. It answers from the first minutes. When it is full, better pages take the place of others.
 
 What to expect:
 

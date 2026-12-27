@@ -16,9 +16,6 @@ on:
       index:
         description: Number of an earlier run whose index to go on with (kept for a week). With 0 minutes it is only asked
         default: ""
-  push:
-    branches: [own-web-search]
-    paths: [".github/workflows/search-live.yml"]
 
 permissions:
   contents: read
@@ -42,18 +39,18 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
-      - if: inputs.index || github.event_name == 'push'
+      - if: inputs.index
         uses: actions/cache/restore@v4
         with:
           path: data
-          key: search-live-${{ inputs.index || '52125377539' }}
+          key: search-live-${{ inputs.index }}
           fail-on-cache-miss: true
       - name: visit websites
-        if: github.event_name == 'push' || inputs.minutes != '0'
+        if: inputs.minutes != '0'
         env:
-          MINUTES: ${{ inputs.minutes || '15' }}
-          SITES: ${{ inputs.sites || 'docs.python.org/3/,learn.microsoft.com/en-us/sql/t-sql/,vnexpress.net,tuoitre.vn' }}
-        run: mkdir -p data && python tools/benchmark_search.py visit --folder data --minutes "$MINUTES" --most 7900 --languages vi,en --sites "$SITES"
+          MINUTES: ${{ inputs.minutes }}
+          SITES: ${{ inputs.sites }}
+        run: mkdir -p data && python tools/benchmark_search.py visit --folder data --minutes "$MINUTES" --most 20000 --languages vi,en --sites "$SITES"
       # For the jobs below only. It holds texts of other people's websites, so it isn't an artifact to download.
       - uses: actions/cache/save@v4
         with:

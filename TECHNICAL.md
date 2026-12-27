@@ -1805,7 +1805,8 @@ without it after three of them.
 up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is. Every fetch goes through
 `safe_get()` (§5.7), so private addresses stay closed, also after a redirect.
 
-**What a page costs.** About 9 KB for a read page and 0.23 KB for a known address. When the disk space from the settings is used up, or
+**What a page costs.** About 10 KB on the disk for a read page and 0.23 KB for a known address (each page brings about 20 new ones), and
+0.1 MB of downloads. When the disk space from the settings is used up, or
 less than 2 GB are free, the least useful known addresses go first, then the wider web's pages. Chosen websites stay.
 
 **Order.** SQLite gives 60 candidates from each of the two word indexes, for any of the words and for pairs of neighbours. The score then
@@ -1829,7 +1830,41 @@ in 90% and 80%. Vietnamese questions of that set often name what they are about 
 alone was a worse sign: pages with 3.4 and more were right in 87% and 57%. A search takes about half a second (four processes at
 the same time on 4 processors).
 
-@@LIVE@@
+**On real websites** (GitHub's machine in the USA, 27 December 2026, `tools/benchmark_search.py`): 71 minutes at the speed "fast" with
+English and Vietnamese, the wider web and four chosen websites (docs.python.org/3, learn.microsoft.com/en-us/sql/t-sql, vnexpress.net,
+tuoitre.vn).
+
+| | |
+|---|---|
+| Websites | 10,366 tried: 4,674 read, 1,882 couldn't be reached or refused, 1,269 have a robots.txt that keeps programs out or can't be read |
+| Pages | 14,082 read, 5,526 left out (other languages, copies, gone, second addresses), 1.3 million more known by their links |
+| Speed | 196 visits a minute with 24 at the same time, 705 with 64. A visit takes 5 to 7 seconds, mostly waiting |
+| Downloads | 112 KB a visit: 25 GB a day at "normal", 110 GB at "fast" |
+| Crawler | a tenth to a third of one processor. Up to 784 MB of memory at "fast"; since then only three pages are taken apart at a time (a third less in a test with pretended websites) |
+| Index | 457 MB |
+
+Then the same 66 questions went to the index alone, to DuckDuckGo alone, and to both as the server uses them. It counts when the text that
+the model gets has the answer (for "a website by its name": when it is among the first three).
+
+| Questions | | Index | DuckDuckGo | Both |
+|---|---|---|---|---|
+| General knowledge, English | 12 | 1 | 11 | 11 |
+| General knowledge, Vietnamese | 12 | 7 | 7 | 10 |
+| Python, T-SQL, Excel | 12 | 10 | 7 | 12 |
+| A website by its name | 12 | 10 | 11 | 10 |
+| Weather, prices, exchange rates | 8 | 8 | 8 | 8 |
+| Newest version, next holidays | 4 | 4 | 4 | 4 |
+| Headlines of that hour | 6 | 6 | 0 | 6 |
+| All | 66 | 46 | 48 | 61 |
+
+- DuckDuckGo asked for a human check 17 times, which it does with the addresses of data centers more than with those at home. The index
+  went on answering. Without these, DuckDuckGo had 48 of 49.
+- The index was asked alone 36 times, and 32 of these were right. The four others would have needed the backup, for example "How many
+  bones does an adult human have?", where many pages have the words and not the number.
+- General knowledge is what a small index lacks. With 350,000 Wikipedia articles in it, the index alone had 18 of these 24, DuckDuckGo
+  23, both 23. Wikipedia only lets programs in that name a contact.
+- Median time for searching and reading: 0.3 s, 1.8 s and 0.5 s.
+@@MODEL@@
 
 **Why its own index and not one of these** (looked up in December 2026):
 

@@ -91,6 +91,7 @@ class Crawler:
         self.same = Counter()   # host -> pages there that were the same without what follows the "?" of their address
         self.refilled = 0
         self.lock = threading.Lock()
+        self.reading = threading.Semaphore(3)   # Python reads one page at a time anyway, and each takes many times its size in memory
 
     @property
     def agent(self):
@@ -321,6 +322,12 @@ class Crawler:
             if str(e) != "None" and not wide:
                 self.index.note(sid, str(e))
             return self.later(pid, state, tries, now)
+        with self.reading:
+            return self.read(site, r, pid, url, state, depth, every, digest, tries, host, asked)
+
+    def read(self, site, r, pid, url, state, depth, every, digest, tries, host, asked):
+        """What a visit brought: the page is stored, or it is left out."""
+        now, sid, front, wide = time.time(), site["id"], url == site["url"], site["url"] == WIDE
         if r.status_code == 304:
             return self.again(pid, min(every * 1.5, 60 * DAY), now)
         if r.status_code in (404, 410):
@@ -432,7 +439,8 @@ class Crawler:
         try:
             r = self.get(site, url, etag, modified)
             if r.status_code == 200:
-                entries, maps = read_list(r.content, url)
+                with self.reading:
+                    entries, maps = read_list(r.content, url)
             elif r.status_code != 304:
                 least = 30 * DAY if r.status_code in (404, 410) else DAY
         except (Refused, BlockedAddress):
@@ -533,11 +541,15 @@ def robots_refused(rules):
 # ---------------------------------------------------------------------- the process
 def _work(folder, control):
     """In the crawler's own process, until the server closes its end of the pipe."""
+    import ctypes
     if os.name == "nt":
-        import ctypes
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)     # below normal
     else:
         os.nice(10)
+        try:    # glibc gives each thread memory of its own and rarely takes it back
+            ctypes.CDLL(None).mallopt(-8, 2)
+        except (OSError, AttributeError):
+            pass
     stop = threading.Event()
 
     def listen():

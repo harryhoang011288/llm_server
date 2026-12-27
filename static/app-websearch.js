@@ -42,7 +42,7 @@ function showWebIndex(j) {
   if (![...$("webSpace").options].some(o => +o.value === j.max_gb)) $("webSpace").append(new Option(j.max_gb + " GB", j.max_gb));
   $("webSpace").value = String(j.max_gb);
   $("webSpeed").value = j.speed;
-  $("webSpeedText").textContent = "Up to " + { slow: "40,000", normal: "200,000", fast: "1 million" }[j.speed] + " pages a day";
+  $("webSpeedText").textContent = "Up to " + { slow: "40,000 pages and 5 GB", normal: "200,000 pages and 25 GB", fast: "1 million pages and 110 GB" }[j.speed] + " of downloads a day";
   $("webSites").replaceChildren(...j.sites.map(webSite));
 }
 const webSizes = { small: "Small, 300 pages", medium: "Medium, 3,000 pages", large: "Large, 30,000 pages" };

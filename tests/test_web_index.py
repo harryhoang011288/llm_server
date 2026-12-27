@@ -106,7 +106,9 @@ def test_words_in_an_address():
     assert web_pages.words_of("https://a.vn/kinh-te/gia-vang-hom-nay-4829312.html") == "gia vang hom nay"
     assert web_pages.words_of("https://vi.wikipedia.org/wiki/%C4%90%C3%A0_N%E1%BA%B5ng") == "Đà Nẵng"
     assert web_pages.host_words("www.minhngoc.net.vn") == "minhngoc" and web_pages.host_words("docs.python.org") == "docs python"
-    assert web_pages.adult_host("www.xvideos.com") and not web_pages.adult_host("www.essex.ac.uk")
+    assert all(map(web_pages.adult_host, ("www.xvideos.com", "x-x-x.tube", "sexy.vn:8080")))
+    assert not any(map(web_pages.adult_host, ("www.essex.ac.uk", "middlesexcounty.com", "youtube.com", "kinhtexaydung.vn")))
+    assert web_pages.read_page("<title>Free sex videos</title>", "https://a.org/").adult and not web_pages.read_page("<title>Sex education in schools</title>", "https://a.org/").adult
 
 
 @pytest.mark.parametrize("text,seconds", [("2026-12-24", 1798070400), ("2026-12-24T07:00:00+07:00", 1798070400), ("Thu, 24 Dec 2026 00:00:00 GMT", 1798070400),
