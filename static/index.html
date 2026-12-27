@@ -426,14 +426,15 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
               <label class="row"><span>Include the wider web<small id="webWideText">The most visited websites, a few pages of each</small></span><input type="checkbox" class="switch" id="webWide"></label>
               <label class="row"><span>Languages<small>Of the wider web. Empty means all.</small></span><input id="webLanguages" placeholder="vi, en" maxlength="80" autocapitalize="off" spellcheck="false"></label>
               <label class="row"><span>Disk space</span><select id="webSpace"><option value="1">1 GB</option><option value="2">2 GB</option><option value="5">5 GB</option><option value="10">10 GB</option><option value="20">20 GB</option><option value="50">50 GB</option><option value="100">100 GB</option><option value="200">200 GB</option></select></label>
-              <label class="row"><span>Speed</span><select id="webSpeed"><option value="slow">Slow, 40,000 pages a day</option><option value="normal">Normal, 200,000 pages a day</option><option value="fast">Fast, 1 million pages a day</option></select></label>
-              <label class="row"><span>Contact for websites<small>Wikipedia and some others only let programs in that name an e-mail or web address. Every visited website can read it.</small></span><input id="webContact" placeholder="Optional" maxlength="150" autocapitalize="off" spellcheck="false"></label>
+              <label class="row"><span>Speed<small id="webSpeedText"></small></span><select id="webSpeed"><option value="slow">Slow</option><option value="normal">Normal</option><option value="fast">Fast</option></select></label>
+              <label class="row stack"><span>Contact for websites</span><input id="webContact" placeholder="Optional" maxlength="150" autocapitalize="off" spellcheck="false" aria-describedby="webContactHint"></label>
             </section>
+            <p class="note" id="webContactHint">Wikipedia and some others only let programs in that name an e-mail or web address. Every visited website can read it.</p>
             <h3>Websites to read in depth</h3>
             <div class="cells" id="webSites"></div>
             <section class="cells"><button id="webAdd" class="row action" type="button">Add a website</button></section>
-            <h3>When the index finds too little</h3>
           </div>
+          <h3 id="webBackupTitle">Search engine</h3>
           <section class="cells">
             <label class="row" id="webBackupRow"><span>Ask <span id="webBackupName">DuckDuckGo</span><small>Off means that no search leaves this server.</small></span><input type="checkbox" class="switch" id="webBackup"></label>
             <label class="row stack"><span>Brave Search API key</span>

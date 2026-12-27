@@ -494,7 +494,7 @@ kbd { color: var(--muted); font-size: .875rem; white-space: nowrap; }
 .cells > input { display: block; width: 100%; min-height: max(var(--hit), 42px); padding: 8px 16px; border-radius: 14px; background: none; }
 details.more { margin-top: 20px; }
 details.more > summary { width: fit-content; padding: 6px 16px; text-wrap: pretty; color: var(--accent); font-size: .9375rem; font-weight: 500; }
-details.more > summary + * { margin-top: 8px; }
+details.more > summary + *, #webIndex { margin-top: 8px; }
 #settings details.more > summary { min-height: var(--hit); align-content: center; }
 #webSearch { margin-top: 0; }
 #webSearch > summary { width: 100%; background: var(--cell); border-radius: 14px; color: var(--text); }
