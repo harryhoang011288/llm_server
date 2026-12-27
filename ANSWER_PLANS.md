@@ -70,6 +70,50 @@ Score `passed: null` rows against their rubric and the recorded evidence. Check 
 
 For repeatable timing comparisons, add `--record-web search.json` to the live web command. Use `--replay-web search.json` with a different output file for each subsequent run. This replaces the search provider response for the same case and exact queries. Planning, dispatch, citation checks and other tools still run. A new query fails the replay. Keep the capture local since it contains search queries and page excerpts. Time fresh searches separately. To compare revisions, keep the model, seed, threads, time budget and input order fixed and alternate which revision runs first over at least three pairs.
 
+### 1,000 additional Answer Plan On scenarios
+
+`tools.plan_challenge` exercises new requests in English, Vietnamese and mixed language. Each case supplies an independent expected value or a review rubric. The inventory rejects duplicate names and prompts after normalizing Unicode, whitespace and case, including matches to the 200 earlier prompts. Related prompts can still share a task or dataset. This is a development benchmark.
+
+| Suite | Cases | Examples |
+| --- | ---: | --- |
+| math | 180 | Signed arithmetic, conversions, prices, remainders and rounding up |
+| comparison | 100 | Ranking, ties, strict and inclusive bounds, rates and two totals |
+| formats | 140 | Identifier fidelity, nested JSON, escaping, CSV and TSV |
+| workflow | 60 | Independent reads, ordered calculations, corrections and tool restrictions |
+| conversation | 200 | Decisions, summaries, translation, multi-turn state and missing context |
+| tables | 180 | CSV and Excel, ordered groups, ranges, competing sources and follow-ups |
+| documents | 120 | Numeric settings, stale and conflicting records, references and missing facts |
+| web | 20 | Public fact checks, cited calculations, ambiguous places and explicit exclusions |
+
+Run the offline checks and export the complete challenge without starting a model.
+
+```sh
+python -m pytest -q tests/test_plan_challenge.py
+python -m tools.plan_challenge --export cases.jsonl
+```
+
+Set `ENGINE` and `MODEL` as above, then run each suite on an idle server host. The last command enables live public search. For an offline run omit that command and specify the other seven suites when scoring.
+
+```sh
+mkdir -p raw
+for suite in math comparison formats workflow conversation tables documents
+do
+  python -m tools.plan_challenge --engine "$ENGINE" --model "$MODEL" \
+    --suites "$suite" --output "raw/$suite.jsonl" --resume || exit 1
+done
+python -m tools.plan_challenge --engine "$ENGINE" --model "$MODEL" \
+  --suites web --live-web --output raw/web.jsonl --resume
+python -m tools.plan_challenge.score raw --out graded.json
+```
+
+The runner uses four CPU threads, seed 42, temperature zero, 8,192 tokens of context, 256 tokens per output segment and a 90-second request budget. It records each turn immediately. Resume checks the engine settings and input fingerprint. Use a separate directory for each model or server revision. File fixtures are base64-encoded in the export. Each document case gets a separate synthetic collection.
+
+Review rows where `label` is null against the prompt, history, source data, tool trace and answer. Never infer success from the server's own assessment. Save judgments in a JSON object keyed by case name. Each entry needs the row's `digest`, a `label` and a brief `reason`. Run `python -m tools.plan_challenge.score raw --reviews reviews.json --out graded.json` to validate the observations and report the final counts. An altered response invalidates its judgment.
+
+- `pass` requires the correct content, output contract and evidence, including any restrictions on tool use.
+- `format` and `citation` count toward core accuracy only. The intended content must be clear and correct. A changed identifier, incorrect source claim or contradictory answer fails both measures.
+- Use `wrong`, `partial`, `scope`, `unsupported` or `tool` for substantive misses. Incomplete generations and execution errors count as `truncated` and `error`.
+
 ### Tool-free JSON requests
 
 With Answer plan On, the server builds plan labels locally for an explicit JSON request when it selects a standard review with verification enabled and no tools. The legacy Auto API strategy also uses this optimization. Previews, approvals and resumes keep their existing paths. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.

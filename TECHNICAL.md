@@ -1349,6 +1349,12 @@ five-word sequences before asking the writer to continue. It preserves the
 partial text, usage and length finish reason. The existing segment-cycle,
 context, cancellation and budget checks still apply to long answers.
 
+The [1,000-case challenge](ANSWER_PLANS.md#1000-additional-answer-plan-on-scenarios)
+in `tools/plan_challenge` uses the same first-turn On policy and dispatch counter
+as `tools/benchmark_plan_on.py`. It defers grading until after the timed request.
+The challenge compares input fingerprints and matches tool evidence, operand
+order for dependent calculations, typed output and numbered passages.
+
 To review a plan, first send the same request with `stream: false` and `plan_preview: true`.
 This bounded generation runs no tools and counts against the extra request and token limits.
 It returns `plan`, `plan_tools`, `available`, `mode` and usage. Send a new streaming request
