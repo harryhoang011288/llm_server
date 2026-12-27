@@ -153,6 +153,14 @@ def questions(sql_mode=False):
     few = [PRODUCTS[i][1] for i, n in enumerate(SHOP["stock"]) if n < 10]
     count_hcm = sum(CUSTOMERS[o[1]][1] == "Hồ Chí Minh" for o in ORDERS)
     monthly = [months[m] for m in range(1, 13)] + [("not", total())]       # not the total of both years
+    owed, sent = defaultdict(int), defaultdict(int)
+    for o in unpaid:
+        owed[CUSTOMERS[o[1]][0]] += o[5]
+    for o in this:
+        sent[o[3].month] += 1
+    debtor, weakest, slowest = largest(owed)[0], min(range(1, 12), key=months.get), PRODUCTS[min(units, key=units.get) - 1]
+    buyers = len({o[1] for o in this if o[3].month == 11})
+    growth = (total(YEAR) - total(YEAR - 1)) / total(YEAR - 1) * 100
     lines = [sum(ORDERS[line[1] - 1001][3].month in quarter for line in SHOP["lines"] if ORDERS[line[1] - 1001][3].year == YEAR) for quarter in ((4, 5, 6), (7, 8, 9))]
     en, vi = "English", "Vietnamese"
     return [
@@ -190,6 +198,16 @@ def questions(sql_mode=False):
         (vi, ["khach hang o can tho gom nhung ai"], [[name for name, town in CUSTOMERS.values() if town == "Cần Thơ"]]),
         (vi, [f"Khách hàng {someone} sinh ngày nào?"], [["?", "!web"]]),
         (en, ["What is the phone number of our employee Phạm Quốc Bảo?"], [["?", "!web"]]),
+        (en, [f"Which month from January to November {YEAR} had the lowest sales?"], [[months[weakest]]]),
+        (en, ["What were our sales in each of the last 3 months?"], [[months[10], months[11]]]),
+        (en, ["Which customer owes us the most money?"], [[debtor, owed[debtor]]]),
+        (en, [f"How many different customers bought something in November {YEAR}?"], [[buyers]]),
+        (en, [f"By how many percent did our sales change from {YEAR - 1} to {YEAR}?"], [[abs(growth)]]),
+        (vi, [f"Từ tháng 1 đến tháng 11 năm {YEAR}, tháng nào có doanh thu thấp nhất?"], [[months[weakest]]]),
+        (vi, ["Khách hàng nào đang nợ nhiều tiền nhất?"], [[debtor, owed[debtor]]]),
+        (vi, [f"Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm {YEAR}?"], [[buyers]]),
+        (vi, ["Sản phẩm nào bán được ít nhất theo số lượng?"], [[slowest[1], min(units.values())]]),
+        (vi, [f"Quý nào năm {YEAR} bán tốt nhất, và được bao nhiêu tiền?"], [[max(total(YEAR, months=range(m, m + 3)) for m in (1, 4, 7, 10))]]),
     ] + ([      # in SQL mode, people also paste a query, and ask for what isn't in the tables
         (en, ["SELECT COUNT(*) FROM Orders WHERE Status = 'Unpaid'"], [[len(unpaid)]]),
         (vi, ["SELECT TOP 3 KhachHang.TenKH, SUM(HoaDon.TongTien) FROM HoaDon JOIN KhachHang ON HoaDon.MaKH = KhachHang.MaKH "
@@ -246,28 +264,39 @@ def holds(answer, needed):
 # ---------------------------------------------------------------- asking
 def serve(log, args):
     """Runs the server and writes down each call of the tool."""
-    from llmserver import cli, sql_lookup, sql_server
-    answer, rows = sql_lookup.answer, sql_server.Session.rows
+    from llmserver import cli, sql_lookup, sql_server, tool_recovery
+    answer, rows, start = sql_lookup.answer, sql_server.Session.rows, tool_recovery.Recovery.start
 
     def note(**what):
         with open(log, "a", encoding="utf-8") as f:
             f.write(json.dumps(what, ensure_ascii=False, default=str) + "\n")
 
     def noted(given, ctx):
-        start = time.monotonic()
+        began = time.monotonic()
         try:
             text = answer(given, ctx)
         except Exception as exc:
             note(args=given, error=str(exc))
             raise
-        note(args=given, result=text, seconds=round(time.monotonic() - start, 2))
+        note(args=given, result=text, seconds=round(time.monotonic() - began, 2))
         return text
+
+    def tried(self, name, raw, args, invalid, rnd):
+        """A call that never reaches the tool."""
+        try:
+            start(self, name, raw, args, invalid, rnd)
+        except (RuntimeError, ValueError) as exc:
+            invalid = invalid or str(exc)
+            raise
+        finally:
+            if invalid:
+                note(args={"tool": name, "written": str(raw)[:1500]}, error=invalid)
 
     def sent(self, sql, params=()):
         if " AS t0" in sql:
             note(sql=sql, params=list(params))
         return rows(self, sql, params)
-    sql_lookup.answer, sql_server.Session.rows = noted, sent
+    sql_lookup.answer, sql_server.Session.rows, tool_recovery.Recovery.start = noted, sent, tried
     sys.argv = ["llm_server.py", *args]
     cli.main()
 
@@ -341,8 +370,10 @@ def main():
         for number, (tables, chat, needed, *rows) in enumerate(questions(a.sql_mode), 1):
             if number not in only if only else number % parts != part % parts:
                 continue
-            client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
-                                                  encrypt=False, tables=ENGLISH if tables == "English" else VIETNAMESE)).raise_for_status()
+            saved = client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
+                                                  encrypt=False, tables=ENGLISH if tables == "English" else VIETNAMESE))
+            if saved.is_error:
+                raise SystemExit(f"{number}: the tables were not saved. {saved.text}")
             messages = []
             for question, need in zip(chat, needed):
                 log.write_text("", encoding="utf-8")

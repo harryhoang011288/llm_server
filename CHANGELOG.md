@@ -7,6 +7,27 @@
 - **General** now holds Voice, local OCR for attachments and keyboard shortcuts. Expand **Other shortcuts** to see the fixed keys.
 - **Tools and web search** shows the search provider and manages the Brave key. The optional browser key moved to **Account → Advanced**, where you can replace it or clear it even if it has expired.
 
+- Name the best product, customer or month by its total, in SQL Server tables and in Excel and CSV files. “Which product sold the most?” came back with the one with the largest single line, and the weakest month was often the newest one.
+- Leave paid and cancelled bills out of what is overdue or owed, and count an order once when a question goes through its lines. Revenue of a month could come out several times too large.
+- Keep two customers with the same name apart in a ranking of SQL Server tables. They were added together.
+- Read the conditions of a pasted SQL query: `N'Đã thanh toán'`, `[Total]`, `NOT`, `BETWEEN`, `LIKE`, `OR` between two values, `YEAR(…)`, `GETDATE()` and short names such as `c.Name`. `N'…'` found no row at all, and `NOT Status = 'Paid'` found the paid ones.
+- Compare quarters without a wrong period: a filter with the months of another quarter is put right, and the answer says so.
+- Wait up to seven seconds for a SQL Server Express whose database is asleep. A question gave up after one second with “The company database can't be asked right now”, and **Connect** and **Save** in Settings at once.
+- Say that a column such as 2026 or “Order ID” is missing. The answer came from the closest name, 2025 or “Order date”.
+- Tell “chưa” (not yet) from “chứa” (contains) in filters of Excel files. “Lọc các đơn chưa thanh toán” could keep the paid ones as well.
+- Do what “Drop the rows where …”, “Remove the cancelled orders” and “Export the 5 largest orders” ask, with the rows of the attached file. The first was read as “never mind”, and for the others the model typed the table again. A request with two parts, such as “filter … and remove …”, asks which rows to keep when only one of them is clear.
+- Filter Excel and CSV files by a value of several words, such as “Thành phố là Hà Nội” or “Status is On hold”. These requests were refused with “Please quote the complete filter value”.
+- Work on requests about cancelled, unpaid or undelivered rows, such as “Lọc các đơn đã hủy”, “các đơn chưa được giao” and “the customers who did not pay”. These words were taken for “never mind”, and the file was left alone.
+- Save the right rows at once for requests like “Export the unpaid orders from Huế”, without the model. It could take minutes to type the table again, keep just the rows that should go, or use one of two conditions.
+- Keep both conditions of a request like “Filter the paid orders over 5000”. The file had the unpaid ones over 5000 as well, like the file for “Export the paid orders sorted by amount”. For a chart or a PDF of some rows, the server asks you to save those rows first.
+- Tell “or” from “and” between conditions, as in “the unpaid orders or the ones over 5 million”.
+- Read “5 triệu”, “500k” and “5 million” in filters of Excel and CSV files. The request came back with “Write the amount with all its digits”.
+- Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
+- Answer “So sánh doanh thu quý 2 và quý 3” when the model writes the quarter in the wrong field, or makes the same mistake for both. The reply was “I wanted to use another tool, but this reply can't make more calls”.
+- Finish a comparison after one failed question to the tables. One try was left after an error, so the figure of the second quarter was missing.
+- Answer everybody who connects in the moment before an update takes over. A request that was still on its way got cut off.
+- Keep the **SQL** button on while the server starts again after an update.
+
 ## [1.1.0](https://github.com/harryhoang011288/llm_server/releases/tag/v1.1.0) — 2026-12-26
 
 **[Back up before upgrading from v1.0.0](INSTALL.md#updates-and-recovery).** This release uses data format 2. Restoring an older application alone cannot undo the chat conversion.

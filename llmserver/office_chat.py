@@ -5,12 +5,13 @@ Keep artifact IDs, authorization and dependency bindings out of the model's hand
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 import json
 import re
 from time import perf_counter
 
 from . import (office_actions, office_cells, office_drafts, office_excel, office_inputs, office_menu, office_plan, office_scope,
-               office_workflows, state as shared)
+               office_values, office_workflows, state as shared)
 from .admission import estimate_tokens
 from .backends import text_only
 from .tool_files import FileStore
@@ -48,16 +49,26 @@ _SAVES = re.compile(r"\b(?:save|export|download|create|make|generate|build|prepa
                     r"lưu|xuất(?! hiện)|tải (?:về|xuống)|tạo|(?<!thành )lập|(?:file|tệp|báo cáo) (?:mới|excel|word))\b", re.I)
 
 
+def _files_in(messages):
+    """(name, text) of each file in the conversation, in order."""
+    text = "\n".join(str(m.get("content") or "") for m in text_only([m for m in messages if m.get("role") == "user"]))
+    for part in text.split("</file>")[:-1]:  # A pattern for whole files is very slow when many have no end.
+        if start := re.search(r'<file name="([^"\n]+)">\n', part):
+            yield FileStore.clean_name(start[1]), part[start.end():].strip()
+
+
 def shown_files(messages):
     """Files whose text is in the conversation, and whether that includes every row. A cut document is left out."""
-    text = "\n".join(str(m.get("content") or "") for m in text_only([m for m in messages if m.get("role") == "user"]))
-    shown = {}
-    for part in text.split("</file>")[:-1]:  # A pattern for whole files is very slow when many have no end.
-        start = re.search(r'<file name="([^"\n]+)">\n', part)
-        body = part[start.end():].strip() if start else ""
-        if body and not body.endswith("[Preview only]"):
-            shown[FileStore.clean_name(start[1])] = not re.search(r"^\.\.\. \([^\n]*more rows", body, re.M)
-    return shown
+    return {name: not re.search(r"^\.\.\. \([^\n]*more rows", body, re.M) for name, body in _files_in(messages)
+            if body and not body.endswith("[Preview only]")}
+
+
+def attached_tables(messages, files):
+    """[(name, text in the chat)] of the attached workbooks and CSV files."""
+    tables = {f["name"]: f.get("preview") or "" for f in files if ext(f) in ("xlsx", "csv", "tsv")}
+    if tables:
+        tables.update((name, body) for name, body in _files_in(messages) if name in tables)
+    return list(tables.items())
 
 
 class OfficePlan(ExecutionPlan):
@@ -77,8 +88,9 @@ class OfficeChat:
     fallback = False  # Normal chat can take over when a step fails.
     blocked = False
     clarify = False
-    advanced = None
-    chosen = ""
+    advanced = condition = None
+    chosen = unclear = told = ""
+    tables = named = ()  # What the attached tables show, and the values of them that the request names
     menu = rule = action = sheets = None  # No rule fits: the model picks from the menu, or the rule's reading step runs.
     spent = None  # Tokens another choice already used
     stages = ()  # A direct single-tool selection can run without a compiled plan.
@@ -102,12 +114,13 @@ class OfficeChat:
             return None
         scope = office_cells.source_text(request_parts(text)[1])
         files = [f for f in files if mentions_file(scope, f["name"])] or files
-        menu = office_menu.offered(files, tools)
+        menu = office_menu.offered(files, tools, text)
         if not menu:
             return None
         instance = cls()
         instance.menu, instance.rule, instance.files, instance.tools = menu, rule, files, tools
         instance.use(user, messages, attached)
+        instance.tables = attached_tables(messages, files)
         return instance
 
     def use(self, user, messages, attached):
@@ -142,6 +155,9 @@ class OfficeChat:
             else:
                 instance.fallback = not instance.clarify and instance.chat_can(
                     messages, helper_names, {f["id"] for f in uploads})
+            # "Give me a file with the 5 lowest prices": no rule knows the rows, and an answer that asks for "the exact action" helps nobody.
+            if instance.requested == {"data_analyze"} and not (instance.advanced or instance.blocked or instance.clarify):
+                instance.fallback = instance.chat_can(messages, helper_names, {f["id"] for f in uploads})
             if instance.fallback and (instance.blocked or instance.only_asks()):
                 return None
             # What goes into the new file may be in the database, and only normal chat can look there.
@@ -170,6 +186,29 @@ class OfficeChat:
                 return False
         return True
 
+    def half_done(self, name, table):
+        """These steps take one condition or none, and dropped the rest without a word: "the paid orders over 5000", "the paid orders sorted
+        by amount", "a chart of the paid orders". Binds the one, or says to ask in two steps. False if the menu can do it."""
+        text = mask_literals(self.question)
+        found, rest = office_values.conditions(office_values.scaled(text if name == "chart_create" else self.question, table), table)
+        if name != "data_filter":
+            if found and len({f["column"] for f in found}) == len(found):      # Paid and Unpaid in a chart are what it compares
+                self.unclear = "Ask for this in two steps: first save the rows you want as a new Excel file, then ask for the rest with that file."
+        elif any(f["column"] for f in found) and re.search(r"\b(?:sort(?:ed)?|sắp xếp)\b", text, re.I):
+            drop = office_values.leaves_out(text)
+            if len(found) == 1 and (not drop or found[0]["operator"] == "eq"):
+                self.condition = {**found[0], "operator": "ne"} if drop else found[0]
+                self.told = office_values.said([self.condition])
+            else:
+                self.unclear = "Ask for this in two steps: first the rows to keep, then their order."
+        elif found and re.search(r"\b(?:tính tổng|calculate|compute|sum up|add up|the (?:total|sum) of)\b", text, re.I):
+            self.unclear = "Ask for this in two steps: first the rows to keep, then their total."
+        elif len(found) > 1 or found and any(       # a name that the shown rows don't have
+                name[0].isupper() and name in rest.split() for name in re.findall(r"(?<!\w)(?i:of|from|for|by|in|của|từ|ở|tại|cho) (\w+)", text)):
+            with suppress(ValueError):      # it asks by itself
+                return not row_comparison(self.question)
+        return True
+
     def only_asks(self):
         """A question about a whole file or table, or about no file. Not a request for a file or an exact part."""
         if not self.files:
@@ -188,7 +227,8 @@ class OfficeChat:
     @classmethod
     def from_inputs(cls, messages, tools, files, web):
         """Compile the same stages for in-process chat and a remote MCP session."""
-        text = _latest(messages)
+        tables = attached_tables(messages, files)
+        text = office_values.quoted(office_values.scaled(_latest(messages), tables), tables)
         follow = None
         if any(ext(f) == "xlsx" for f in files):
             from .office_excel_followup import resolve
@@ -210,7 +250,9 @@ class OfficeChat:
                 files = []
         named = [f for f in files if mentions_file(scope, f["name"])]
         # Workflows can refer to one file by name and several others by format.
-        stages = [(follow[0],)] if follow else route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
+        one = attached_tables(messages, named or files) if len(named or files) == 1 else []
+        rows = None if follow or not one else office_values.rows(office_values.scaled(request_parts(request_text(messages))[1], one), one)
+        stages = [(follow[0],)] if follow else [("data_filter",)] if rows else route(text, {ext(f) for f in named or files}, {ext(f) for f in files})
         if not stages:
             return None
         # Never substitute a different action for an unavailable requested operation.
@@ -226,20 +268,25 @@ class OfficeChat:
         instance.tools = tools
         instance.requested = frozenset(n for group in stages for n in group)
         instance.stages = [tuple(n for n in group if n in tools) for group in stages]
-        question = request_text(messages)
+        question = office_values.quoted(office_values.scaled(request_text(messages), tables), tables)
         # The request selects the steps and their inputs. The model still sees the facts stated before it.
         instance.background, instance.question = request_parts(question)
-        if (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
-                and (advanced := follow or office_excel.parse(
+        if isinstance(rows, str):
+            instance.unclear = rows
+        elif (len(stages) == 1 and stages[0][0] in ("excel_batch", "excel_inspect", "data_analyze", "data_filter")
+                and (advanced := follow or rows or office_excel.parse(
                     instance.question, xlsx=any(ext(f) == "xlsx" for f in instance.files)))
                 and advanced[0] == stages[0][0]):
             instance.advanced = advanced
+            instance.told = office_values.said(**rows[1]["query"]) if rows else ""
             if advanced[1].get("query", {}).get("kind") in ("pivot", "aggregate"):
                 instance.blocked |= "data_aggregate" not in tools
             if advanced[1].get("query", {}).get("kind") == "result":
                 instance.blocked |= "data_analyze" not in tools
             if advanced[1].get("detail", {}).get("header_row", 1) != 1:
                 instance.blocked |= "excel_read" not in tools
+        elif one and stages in ([("data_filter",)], [("chart_create",)], [("file_convert",)]) and not instance.half_done(stages[0][0], one):
+            return None         # the menu takes several conditions
         instance.correction = quoted_correction(history, current) if history and stages == [("excel_write",)] else None
         if history and stages == [("office_search_content",)]:
             instance.prior_query = prior_phrase(instance.background, instance.question)
@@ -304,7 +351,8 @@ class OfficeChat:
 
     def choose(self, backend, messages, cancel, charge):
         """The model's pick from the menu becomes the only step. False if none fits."""
-        name = office_menu.pick(backend, messages, self.question, self.files, self.menu, cancel, charge)
+        name = office_menu.plain_choice(self.question, self.menu) if office_values.only_rows(office_values.scaled(self.question, self.tables), self.tables) else None
+        name = name or office_menu.pick(backend, messages, self.question, self.files, self.menu, cancel, charge)
         if not name:
             return False
         self.action = self.menu[name]
@@ -328,6 +376,8 @@ class OfficeChat:
                 self.sheets = [{"sheet": "", "first_30_headers": headers}]
         schema, bound = office_menu.spec(self.action, self.sheets, self.question)
         bound["file_id"] = file["id"]
+        if "conditions" in schema["properties"]:
+            self.named = office_values.named(self.question, self.tables, [h for s in self.sheets for h in s.get("first_30_headers", [])])[0]
         if not schema["properties"]:
             args, bound = self.build_action({}, bound)
             bound.update(args)
@@ -337,7 +387,17 @@ class OfficeChat:
     def build_action(self, args, bound):
         """The operation's arguments: from the action's fields, and the rest."""
         known = {k: v for k, v in bound.items() if k == "sheet" or k in self.action.fields}
-        return (office_menu.build(self.action, {**args, **known}, self.sheets),
+        for header in {h for h, _ in self.named}:       # half of what was asked would look like all of it
+            if sum(h == header for h, _ in self.named) > sum(c["column"] == header for c in {**args, **known}.get("conditions", ())):
+                raise ValueError("Give one condition for each part of the request, for example: " + " and ".join(f"{h} is {v}" for h, v in self.named) + ".")
+        given = office_menu.build(self.action, {**args, **known}, self.sheets)
+        if "conditions" in args and (missing := set(office_values.amounts(self.question, self.tables)) - {
+                re.sub(r"[.,\s]", "", f["value"]) for f in given["query"]["filters"]}):
+            raise ValueError(f"Give one condition for each part of the request. {', '.join(sorted(missing))} is missing.")
+        if "conditions" in args and len(given["query"]["filters"]) > 1 and given["query"]["match"] == "all" and (
+                office_values.together(given["query"]["filters"], mask_literals(self.question)) != "all"):
+            raise ValueError("Give one condition only. This action can't do one or the other.")
+        return (given,
                 {k: v for k, v in bound.items() if k not in known})
 
     def spec(self, name):
@@ -542,6 +602,7 @@ class OfficeChat:
         notes = [office_workflows.text(n) for n in dict.fromkeys(d.get("note") for d in self.results.values()) if n]
         if self.action and not notes:  # The model chose, so say what: the person can check it at a glance.
             notes = ["Chosen action: " + office_workflows.text(self.action.label + self.chosen) + "."]
+        notes = [self.told, *notes] if self.told else notes
         if any(STEPS[n].rules == "office_workflows" for n in self.results):
             lines = [office_actions.readout(n, data) for n, data in self.results.items()
                      if STEPS[n].rules == "office_actions" and not self.tools[n].writes]

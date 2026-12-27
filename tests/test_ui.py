@@ -747,6 +747,13 @@ def test_sql_mode(browser, make_server):
     ready(pg)
     pg.wait_for_selector(".ranSql summary")
     pg.wait_for_selector("#sqlMode[aria-pressed=true]")
+    pg.clock.install()
+    pg.route("**/api/tools", lambda route: route.fulfill(status=502), times=1)  # an update: the server is away for a moment
+    pg.evaluate("loadTools()")
+    pg.clock.run_for(1000)
+    assert pg.get_attribute("#sqlMode", "aria-pressed") == "true"
+    with pg.expect_response(lambda r: r.url.endswith("/api/tools") and r.ok):
+        pg.clock.run_for(15000)                                                # and the page asks again by itself
     pg.click("#sqlMode")
     with pg.expect_request("**/chat/completions") as asked:
         send(pg, "Hello")

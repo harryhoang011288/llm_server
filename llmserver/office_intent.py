@@ -3,6 +3,7 @@ import re
 from typing import NamedTuple
 
 from . import office_scope
+from .office_comparisons import PARTS, without_states
 
 
 ANALYZE_ONLY = "analyze spreadsheet only"
@@ -219,7 +220,7 @@ def cell_edit(question):
 _WITHDRAWAL = re.compile(
     r"(?:^|[.,;!?]\s+)(?:(?:actually|on second thought|no|please|wait|thôi|à|à khoan|nghĩ lại thì thôi|"
     r"i|we|vui lòng|bên mình|mình|tôi)[, ]+){0,3}"
-    r"(?:cancel|withdraw|forget|drop|scratch that|skip (?:the(?! (?:records|data rows)\b)|both|it)|never mind|"
+    rf"(?:cancel|withdraw|forget|drop(?! {PARTS})|scratch that|skip (?!{PARTS})(?:the|both|it)|never mind|"
     r"bỏ (?:qua )?(?:yêu cầu|kế hoạch|ý định|đề nghị|việc|phần|biểu đồ|cả)|hủy|huỷ|rút lại|"
     r"khỏi (?:vẽ|tạo|sửa|đổi|làm|đọc|tóm tắt)|"
     r"(?:do not|don['’]t|no need to) (?:edit|write|change|modify|draw|update|create)|"
@@ -280,7 +281,7 @@ _DECLINED = re.compile(
     r"won['’]t(?! need )|will not(?! need )|not until|(?:chưa|không) (?:cần |được )?(?:mở|đụng (?:đến|vào)|chạm vào|dùng|xử lý) "
     r"(?:các |hai |cả hai )?(?:tệp|file|tài liệu)|để (?:các |hai )?(?:tệp|file) (?:đóng|yên))\b|"
     r"\b(?:take back (?:the|my|that) request|scratch that|forget (?:it|that|my request)|changed (?:my|our) mind|never mind|nevermind|not now|"
-    r"ignore (?:that|the|my|our|this|previous)|please wait|do nothing|đừng làm gì|để sau|thôi[, ]+để nguyên|"
+    rf"ignore (?!{PARTS})(?:that|the|my|our|this|previous)|please wait|do nothing|đừng làm gì|để sau|thôi[, ]+để nguyên|"
     r"à thôi|thôi[, ]+(?:mình|tôi) (?:đã )?(?:tìm thấy|tìm được|có đủ|xong)|"
     r"bỏ (?:qua )?(?:yêu cầu|kế hoạch|ý định|đề nghị|việc)|để nguyên (?:đi|thôi|nhé)|"
     r"bỏ (?:đi|qua) nhé|không làm nữa|no need for you to)\b|"
@@ -288,7 +289,7 @@ _DECLINED = re.compile(
     r"cancel|call off|withdraw (?:my |the )?request|not ready to|hold off|put off|postpone|"
     r"(?:will|['’]ll) (?:let you know when to (?:start|proceed)|approve (?:it|this|that) later)|"
     r"sẽ (?:báo khi nào (?:bắt đầu|làm)|phê duyệt sau)|"
-    r"wait (?:before|until|for)|skip (?:\w+ing|the)|not yet|"
+    rf"wait (?:before|until|for)|skip (?!{PARTS})(?:\w+ing|the)|not yet|"
     r"without (?:creating|making|writing|saving|editing|changing|updating|exporting)|"
     r"(?:(?<!nội )(?<!noi )dung|khong|chua|khoi) (?:can |duoc |voi |nen )?(?:sua|doi|chuyen|xuat|luu(?! gi ca)|them|chen|ghi|dien|tach|"
     r"loc|in dam|dinh dang|di chuyen|thay|gop|tao|cap nhat|doc|mo|kiem tra|phan tich|tinh tong)|"
@@ -492,7 +493,7 @@ def action_text(text):
                 r"\b(?:create|export|save|write|change|edit|update|insert|put|set|enter|fill|"
                 r"tạo|lưu|xuất|ghi|nhập|viết|điền|đổi|thay|đặt|sửa|chèn|cập nhật)\b", lookup):
             text = lookup
-    if _DECLINED.search(text):
+    if _DECLINED.search(without_states(text)):
         return ""
     if re.search(r"%|\b(?:percent|phần trăm|phan tram|formula[s]?|công thức|cong thuc)\b", text):
         from .office_excel_language import conversational
@@ -515,7 +516,7 @@ def action_text(text):
         if workbook_question(text):
             return ANALYZE_ONLY
     text = office_scope.directive(text)
-    if not text or _INACTIVE.search(text):
+    if not text or _INACTIVE.search(without_states(text)):
         return ""
     if read_request(text) or re.search(r"\btrích nguyên văn\b", text):
         text = re.sub(r"\b(?:that was used to|which was used to|đã dùng để)\b[^.,;!?]*", " ", text)
@@ -585,7 +586,7 @@ def allow_writers(prompt):
         return False
     if _CANCELLED.search(text):
         return False
-    text = _NO_FILE.sub(" ", text).strip()
+    text = _NO_FILE.sub(" ", without_states(text)).strip()
     if _HOW_TO.match(text) or office_scope._LOOKUP.match(text):
         # "Explain X and put it in a Word file" still asks for one.
         return any(office_scope._CHANGE.search(part) for part in _THEN.split(text)[1:])

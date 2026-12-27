@@ -352,8 +352,9 @@ operation. The language, style and filter parsers use normalized English or Viet
 cues and retain original identifiers and values. A formula assignment needs an explicit
 destination. Grouped calculations and exports share the typed predicate parser in
 `office_excel_filters.py`, with the words for a comparison and for rows to leave out from
-`office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. A plain group total or mean on a fully shown upload can
-still use normal chat’s table helper. Filtered groups stay in the Office planner.
+`office_comparisons.py`. A CSV file takes the same filters. The words for an order come from `office_sorting.py`. Values and
+headers of several words get their quotation marks from the attached table (`office_values.py`: Thành phố là Hà Nội), and “trên 5 triệu” is read as 5000000. A plain
+group total or mean on a fully shown upload can still use normal chat’s table helper. Filtered groups stay in the Office planner.
 Single-sheet calculations can evaluate supported arithmetic with the bounded Excel
 reader. Direct MCP clients still opt in to arithmetic explicitly.
 `office_excel_router.py` can identify an operation before every input is known. A batch edit
@@ -1497,7 +1498,7 @@ problem). Each can be switched off in Manage tools and limited per member like a
 | Tool | File | What it does | Needs |
 |---|---|---|---|
 | `make_file` | `make_file.py` | `format` docx / xlsx / pptx, `title`, `content` (Markdown), `file_name`, `totals` (Excel). Word: headings, paragraphs, bullet/numbered lists (nested), bold/italic/code, links as "text (url)", tables, code blocks. Excel: one sheet per Markdown table (sheet named after the `##` heading above it), else CSV/TSV text; numbers, money, percents and ISO dates become real values with formats (codes with a leading zero, `+` phone numbers and numbers of 16+ digits stay text); bold header, frozen first row, filter, widths; `totals` adds a Total row of `=SUM()` for columns that are mostly numbers (not percents), and a total row that the model wrote gets real sums too. PowerPoint 16:9: title slide, one slide per `#`/`##` heading ("Slide 2:" prefixes dropped), 14 lines per slide (then "(cont.)"), tables on their own slide, `Notes: …` → speaker notes. Result to the model: "Saved X (size, summary). The user now sees a download button…". | python-docx, openpyxl, python-pptx; `ctx.save_file` |
-| `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; no `or`), `order`, `limit` (≤100), `columns`, `file`, `sheet`. Header row found among the first 10 rows; column names matched loosely ("amount" → "Amount (USD)"); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). `range` (`B3:F90`, with its header) and `header_rows` (1 to 3) pick one table of a sheet. Formula cells without a saved result and errors block a total, saved results are called possibly stale, repeated headers are left out, and rows that look like totals ask for a smaller range. Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
+| `analyze_table` | `analyze_table.py` | `operation` describe / total / group / top / rows; `column`, `function` (sum, average, count, min, max, median, count_distinct), `by`, `period` (day…year for a date column), `across` (pivot, ≤12 columns), `where` (`Region = North and Amount > 1000`; `>= <= != > < = contains, not contains, starts with, in A, B, is empty`; a date covers its whole day, month or year, `> 2026-03` = after March; empty and non-number cells never match `<`/`>`; unclear dates and text compared with numbers are errors; also as SQL writes it: `not`, `between`, `like`, `is null`, `N'…'`, `[Name]`; `or` only between values of one column), `order`, `limit` (≤100), `columns`, `file`, `sheet`. Header row found among the first 10 rows; column names matched loosely ("amount" → "Amount (USD)", but never 2025 for 2026); text numbers parsed per column (`1,234.5`, `1.234,5` or `25.000` when the table shows that style, see "What a dot marks" below, `$`, `₫`, `%`, `(5)`). Reads `ctx.files` (kept originals: whole file) or, without them, the `<file name=…>` text the web client put in the chat (Excel: first 5,000 rows per sheet, and the result says so). `range` (`B3:F90`, with its header) and `header_rows` (1 to 3) pick one table of a sheet. Formula cells without a saved result and errors block a total, saved results are called possibly stale, repeated headers are left out, and rows that look like totals ask for a smaller range. Caps: 30 MB, 500,000 rows, 5,000,000 cells. Read-only. | openpyxl |
 | `convert_units` | `convert.py` | `value`, `from_unit`, `to_unit`; pint plus aliases (°C/°F, sq ft, m2, kph, mph, L/100km ↔ mpg, GB…). Takes only the powers that units have (`_plain_powers()`), because pint works out any. `Mb`/`Gb` are bits, `MB`/`GB` and all-lowercase `mb`/`gb` bytes. | pint |
 | `convert_currency` | `convert.py` | `amount`, `from_currency`, `to_currency` (codes or common names: dollar, euro, yen, dong…). Rates from open.er-api.com, then the jsDelivr currency-api as fallback (both free, no key), via `ctx.fetch` (public addresses only), cached 6 h per base currency; the answer names the rate date and source and that banks add a margin. If no feed answers, the error tells the model not to give a rate from memory. `REQUIRES = "web"`. | web access |
 
@@ -1612,12 +1613,22 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 - **What a small model needs** (measured, §24): the description lists the few values of a column, such as `Status (Paid/Unpaid)`, when the
   newest 2,000 rows hold at most six short ones (`Session.described()`, read when tables are picked, when their columns change and in the
   self-check), and ends with an example from the picked tables. An amount or a group that stands in the wrong place or is missing is filled
-  in where only one fits (`Lookup.amount()`, `grouping()`), and `top` with a `by` is a group: the best product, not the largest line.
+  in where only one fits (`Lookup.amount()`, `grouping()`).
   `CustomerId in (select … from Customers where City = …)` is read as `Customers.City = …` (`linked()`). A key comes with the name behind
   it, `Lê Thu Hà (2)` (`Source.name_of()`). Rows without an order show the newest first. A Vietnamese question gets 344.568.000
   (`Lookup.say()`), since the 4B made amounts a thousand times larger when it changed the commas itself. When not every group is shown,
   those that are get a total of their own. Notes under a result say what goes wrong otherwise: a quarter that the filter cuts off, bills
   counted without a look at their status, the way from a customer to the orders.
+- **The question decides where the call contradicts it** (`office_tools/_question.py`, the same for `analyze_table`): asked for the best
+  product, the 4B asks for the largest line, and for the weakest month in the order of the newest. `top` becomes a group when the
+  question asks which product, customer or month (`which()`, `period()`), and stays with single rows for “the largest order”. `arrange()`
+  puts the groups in the order asked for. The result says what was changed and how to get the other one.
+- **Nothing is counted twice:** an order's total that a call adds up for the order's lines is asked from the table of the orders, or refused
+  with a hint when the filter needs the lines (`Lookup.once()`). Two people with one name are two groups, told apart by their key
+  (`namesakes()`, `apart()`). Other months than those of the quarter that the question names are put right, or refused when only the model can tell (`right_quarter()`).
+- **Conditions of a pasted query:** `analyze_table`'s `parse_where()` reads `N'…'`, brackets, `NOT`, `BETWEEN`, `LIKE` and `OR` between
+  values of one column. `Lookup.dates()` turns `YEAR(…)`, `MONTH(…)`, `GETDATE()`, `DATEADD` and `CAST` into periods, and `Source.plain()`
+  the short names of its tables (`c.Name`) into real ones.
 - **Names stay inside:** the 4B searched the web for an employee's salary, often before it looked in the tables. So `WebSearch.known()`
   (`lookups.py`) asks the database first (`SqlServer.knows()`): one `SELECT` over the columns that name people and companies (`people()`,
   by the names of tables and columns), whether a full name of two words or more is in the search or the question. SQL Server compares
@@ -1627,8 +1638,8 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
   within `NAME_SECONDS`; it isn't asked again for `QUIET` seconds then, so that a server that is off doesn't slow down every search. For
   somebody who may not ask the database nothing is checked, since a search held back would tell them that the name is in it.
 - **Close values:** when no row fits a value that differs from one in the column only by accents or capitals, `Lookup.nothing()` asks once
-  more with that one. A question about what is overdue or owed gets a figure for each status in place of one for all bills
-  (`Lookup.owed`, `careful`). From a query that somebody pastes, `unjoined()` drops the join of two linked tables.
+  more with that one. A question about what is overdue or owed leaves the paid and the cancelled bills out when the values of the status tell them apart
+  (`Lookup.settle()`), and otherwise gets a figure for each status (`Lookup.owed`, `careful`). From a query that somebody pastes, `unjoined()` drops the join of two linked tables.
 - **SQL mode** (`database_only`, the SQL button of the message box in `app-database.js`): `prepare()` in `chat_service.py` leaves only
   `SQL_MODE_TOOLS`, and the system message gets `SQL_MODE` in place of the usual line about tools. `Lookup.told()` keeps the statement that
   the figures come from, with its values, and the event of the call carries it as `sql`. The page shows it under the reply, and it is saved
@@ -1636,7 +1647,8 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
-- **A second try:** a connection that can't be made for a question is tried once more after a second, though not with a wrong password (`SqlServer.open()`).
+- **A second try:** a connection that is refused is tried again for up to seven seconds, since SQL Server Express closes a database that
+  nobody uses. If nothing answers at all, a question tries once more and the settings page doesn't. A wrong password is never tried twice (`SqlServer.open()`).
 - **Values** come back as in the other tables: dates as YYYY-MM-DD, exact decimals, `bit` as yes and no. Vietnamese in `varchar` columns with
   code page 1258 keeps its marks in two characters, so a filter looks for both spellings.
 - **Errors:** the member reads one plain sentence. The address, the login and SQL Server's own words are only for the admin, in Settings and
@@ -2664,7 +2676,7 @@ notes and the recent unsummarized turns are unchanged.
    creates its own socket helper under its virtual account. The installer monitors cancellation
    through an authenticated loopback connection, so Winsock never has to transfer a listener to
    the administrator. Desktop mode uses a private pipe or Unix socket.
-   `Door.pause` finishes pending accepts. The server retires keep-alives and checks requests through final
+   `Door.pause` finishes pending accepts. The server retires keep-alives, waits up to a second for the first request of a new connection, and checks requests through final
    delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
    acknowledgement, release the helper and keep the existing server. See [update limits](INSTALL.md#live-upgrade-limits).
    New connections wait in the OS backlog. The replacement inherits the listeners but does not accept until
@@ -2905,7 +2917,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_report_tables.py` | Reports with titles, total rows and formulas: sums count nothing twice, dates keep their look, words sort in Vietnamese order, new files get real sums |
 | `test_real_excel.py` | Edits of workbooks as Excel and LibreOffice save them, and the saved results of their formulas |
 | `test_typed_tables.py` | Dates and amounts that a table holds as text: the same totals, groups, filters and order in the table tool and the Office steps |
-| `test_office_comparisons.py`, `test_office_sorting.py` | Every way to say a comparison, an order or rows to leave out, in both languages |
+| `test_office_comparisons.py`, `test_office_sorting.py`, `test_office_values.py` | Every way to say a comparison, an order or rows to leave out, in both languages; values of several words |
 | `test_install_settings.py` | What an update keeps in `config.json`: the rules, and each installer's own step |
 | `test_docs.py` | The areas in CLAUDE.md, sections and links in the documents, and that every file says what it is |
 | `test_vision_file.py` | Which vision file belongs to a model, switching to a text-only model, and what both installers do with it on an update |
@@ -2928,6 +2940,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_api_*.py`, `test_app_runs.py`, `test_key_usage.py`, `test_quota.py`, `test_usage_batch.py`, `test_settings.py` | What apps and the page send and get, background runs, keys, daily limits and their accounting, the table of settings |
 | `test_durability.py`, `test_reliability.py`, `test_robustness.py`, `test_handover.py`, `test_takeover.py`, `test_releases.py` | Faults, restarts and hostile pages; updates that keep the port open and the model loaded, and go back when they fail |
 | `test_performance.py`, `test_peak_load.py`, `test_peak_storage.py`, `test_quality.py`, `test_workflow_benchmark.py` | Speed limits with the test engine, the load driver, storage under load, and the benchmarks' own scoring |
+| `test_question.py` | What a question asks for when the model's call says something else: the best product by its total, the weakest month, a single row |
 | `test_sql_server.py`, `test_sql_server_real.py` | The connection, its login and who may ask, with a stand-in for the driver (`tests/fakes/driver`); every operation, filter and type, and what a login can't do, on SQL Server LocalDB (Windows only, `sql-server.yml`). `tools/benchmark_database.py` asks a real model there (§24) |
 
 Commands: `python tools/check.py` is the one check (ruff, PowerShell rules, both installer builds, `bash -n` + shellcheck,
@@ -3244,6 +3257,8 @@ questions. An answer is right when it holds the known figures and names, and non
 | 7 | 32 of 34 | The web searched for the employee before the tables. Once the database didn't answer; a connection is tried twice since then |
 | 8, names looked up first | 33 of 36 | The largest single line for the product that sold most, overdue bills with the paid ones, a comparison of quarters given up after a wrong filter |
 | 9, in SQL mode | 34 of 36 | Overdue bills with the paid ones, no customers in “can tho” because of the missing accents |
+| 10, the 13 hardest on five machines | 60 of 65 | The comparison of quarters three times: wrong months, a date added up, given up after an error. The product that sold least twice |
+| 11, in SQL mode, four of them on seven machines | 25 of 28 | The same comparison given up twice after an error; the server puts the months right since then. A database that was still opening, now waited for |
 
 - **Names and the web:** in rounds 1, 3, 6 and 7 the web was searched for the employee whose salary was asked. Since names are looked up first
   and the model is told where people are, no answer of round 8 did, nor any of 24 more about an employee's or a customer's details.
@@ -3253,6 +3268,8 @@ questions. An answer is right when it holds the known figures and names, and non
 - **Rounds:** the temperature is 0.7, so the same questions go another way each time: expect a wrong answer now and then, and check
   a figure that matters. Questions that a round didn't reach aren't counted.
 - **Time:** one to four minutes for an answer on this processor, about two and a half on average.
+- **Rows of an attached workbook:** in 43 requests for some rows of a table of 60, such as “Remove the cancelled orders and save to Excel”, 35 files
+  were right. Of the others, two had wrong rows (“or” read as “and”, put right since then) and six requests got no file. Most took less than a second.
 - **Not measured:** a 9B model, more than five tables at once, and tables with names that say nothing.
 
 ---

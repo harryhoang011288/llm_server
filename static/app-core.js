@@ -359,7 +359,7 @@ async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: headers() });
   needSignIn(r);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.detail || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.detail || r.statusText), { status: r.status });
   return j;
 }
 

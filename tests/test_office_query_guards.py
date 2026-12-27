@@ -26,14 +26,22 @@ HEADERS = ("Region", "Sales", "Price", "Status")
     "Filter Sales above 1 000.",
     "Lọc Sales trên 1 000.",
     "Lọc Sales ít nhất 2,5.",
-    "Filter Sales above 2 million.",
-    "Lọc Sales trên 2 triệu.",
 ])
 def test_do_not_dispatch_partial_query(prompt):
     chat = plan(prompt, csv=",".join(HEADERS) + "\nWest,12,4,OK\n")
     assert chat.stages[0][0] in ("data_filter", "data_aggregate")
     with pytest.raises(ValueError):
         chat.spec(chat.stages[0][0])
+
+
+@pytest.mark.parametrize("prompt", ["Filter Sales above 2 million.", "Lọc Sales trên 2 triệu."])
+def test_amounts_in_words(prompt):
+    chat = plan(prompt, csv=",".join(HEADERS) + "\nWest,12,4,OK\n")
+    step = chat.spec("data_filter")[1]
+    assert (step["column"], step["operation"], step["value"]) == ("Sales", "gt", "2000000")
+    chat = plan(prompt, csv="Region,Sales (million),Price\nWest,12,4\n")       # its own unit: ask
+    with pytest.raises(ValueError):
+        chat.spec("data_filter")
 
 
 def test_longest_matching_header_is_still_supported():
