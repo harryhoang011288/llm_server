@@ -101,8 +101,8 @@ async function saveBraveKey(key) {
   try {
     const result = await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: key }) });
     input.value = "";
-    showBraveKey(result.brave_key_set);
     await loadWebIndex();
+    showBraveKey(result.brave_key_set);
   } catch (e) { say(e.message); }
   finally { input.disabled = false; updateKeyActions(); }
 }

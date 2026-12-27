@@ -136,7 +136,7 @@ def put(index, url, title, text="", age=None, about="", links=0, site=1):
     pid, = index.reader().execute("SELECT id FROM pages WHERE url=?", (url,)).fetchone()
     if text:
         index.store(pid, Page(title, about, text, published), DAY)
-    with index.db:
+    with index.lock, index.db:
         index.db.execute("UPDATE pages SET links=? WHERE id=?", (links, pid))
     return pid
 
@@ -166,6 +166,15 @@ def test_vietnamese_with_and_without_accents(index):
     assert found(index, "tỉnh Hòa Bình") == ["hoa"]         # the accent stands on the other letter
     assert web_ranking.read_query("bảng giá vàng hôm nay là bao nhiêu").words == ("bang", "gia", "vang")
     assert web_ranking.read_query("giá vàng hôm nay").recent and not web_ranking.read_query("giá vàng").recent
+
+
+@pytest.mark.parametrize("query, words", [
+    ("Vịnh Hạ Long thuộc tỉnh nào", "vinh ha long thuoc tinh"), ("Hội An", "hoi an"), ("du lịch Mỹ", "du lich my"),      # words that English has too
+    ("can tho", "can tho"), ("What can I do in Hoi An?", "hoi an"), ("What is the population of Can Tho?", "population can tho"),
+    ("How do I reset my phone", "reset phone"), ("Who is the king of Norway?", "king norway"), ("The Who", "the who"),
+])
+def test_words_that_do_not_matter_are_left_out(query, words):
+    assert " ".join(web_ranking.read_query(query).words) == words
 
 
 def test_numbers_must_be_on_the_page(index):
@@ -480,6 +489,13 @@ def test_a_page_is_read_as_it_is_now(own, index, web):
     site.pages["/robots.txt"] = "User-agent: *\nDisallow: /"
     index.set_rules(site.host, robots.parse(site.pages["/robots.txt"]))
     assert own.text({"url": site.url + "/gold", "title": "Gold"}) == ""             # not allowed any more
+
+
+def test_a_page_that_does_not_open_is_not_enough(own, index, web):
+    site = web({"/gold": (403, {}, "no")})
+    index.add_known(1, [Entry(site.url + "/gold", "Gold price today in dong")], 1)
+    assert own.find("gold price dong", 6).enough
+    assert [r["source"] for r in websearch.web_search("gold price dong")] == ["duckduckgo"] and own.asked == ["gold price dong"]
 
 
 def test_the_index_learns_from_the_backup(own, index):

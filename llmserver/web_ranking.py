@@ -18,7 +18,10 @@ from .web_pages import when
 _COMMON = frozenset(
     "a an the of to in on at for from by with and or is are was were be been do doe did does how what when where who whom whose which why "
     "it its this that these those there can could will would should i you we they he she my your our me us about into than then "
-    "have ha has had not vs versus please tell find show give much many long".split())
+    "have has had not vs versus please tell find show give much many".split())
+# Those that are Vietnamese words too, as in Hội An, Cần Thơ, Mỹ and Đồ Sơn. They stay in a query that has no other word of these,
+# and with a capital letter inside a sentence: "What can I do in Hoi An?"
+_BOTH = frozenset("an be can do i me my so to us".split())
 _COMMON_VI = frozenset("là gì nào ở của có và cho bao nhiêu các những một thì được bị với từ đến tại trong khi nếu như này đó do ai "
                        "hay hoặc tôi bạn mình về ra vào sẽ đã đang rồi mà rằng".split())
 # Typed without accents, only those that can't be taken for another word: "ban" can be "bán", or English.
@@ -100,8 +103,12 @@ def read_query(text: str) -> Query:
         for word in written:
             letters, marks = _marked(word)
             accented.setdefault(letters, set()).add(marks)
-    common = _COMMON | (frozenset(unaccented(w) for w in written & _COMMON_VI) if accented else _COMMON_PLAIN)
     found = list(dict.fromkeys(tokens(plain)))
+    if accented:
+        common = frozenset(unaccented(w) for w in written & _COMMON_VI)
+    else:
+        names = {w.lower() for w in re.findall(r"(?<=\w )(?!I\b)[A-Z][a-z]*", text)}
+        common = _COMMON_PLAIN | _COMMON - (_BOTH & names if any(w in _COMMON - _BOTH for w in found) else _BOTH)
     recent = recent or any(w in _NEW for w in found)
     words = [w for w in found if w not in _NEW and w not in common]
     if not words and not recent:

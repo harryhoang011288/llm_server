@@ -419,6 +419,11 @@ def search_backup(query: str, **region) -> List[dict]:
     return results
 
 
+def search_dated(query: str, plain: str = "", **region) -> List[dict]:
+    """The backup, and once more without the added month and year if nothing has them."""
+    return search_backup(query, **region) or (search_backup(plain, **region) if plain and plain != query else [])
+
+
 def search_one(query: str, plain: str = "", **region) -> List[dict]:
     """[{title, url, snippet, source}]: from the own index, or from the backup too if that finds too little.
     `plain`: the query without an added month and year, for the own index, which knows the dates of its pages."""
@@ -432,9 +437,7 @@ def search_one(query: str, plain: str = "", **region) -> List[dict]:
             raise NothingToSearch(found.problem if found else "there is no web index, and the backup search engine is turned off")
         return found.results
     try:
-        others = search_backup(query, **region)
-        if not others and plain != query:
-            others = search_backup(plain, **region)
+        others = search_dated(query, plain, **region)
     except Exception as e:
         if not (found and found.results):
             raise
@@ -455,12 +458,12 @@ def web_search(queries) -> List[dict]:
     if not plan:
         return []
 
-    def run(i_p):
+    def run(i_p, search=search_one):
         i, p = i_p
         if i:
             time.sleep(0.3 * i)  # two requests at the same instant look more like a bot
         try:
-            found = search_one(p["q"], **({"plain": p["plain"]} if p["plain"] != p["q"] else {}))
+            found = search(p["q"], **({"plain": p["plain"]} if p["plain"] != p["q"] else {}))
             # Stable within each query. No extra requests or historical context.
             exact = patterns(identifiers(normalize(p.get("plain") or p["q"])))
             if exact:
@@ -473,18 +476,33 @@ def web_search(queries) -> List[dict]:
         except Exception as e:
             return [], e
 
-    with ThreadPoolExecutor(len(plan)) as pool:
-        done = list(pool.map(run, enumerate(plan)))
-    errors = [e for _, e in done if e is not None]
-    if len(errors) == len(done):
-        raise errors[0]
-    results, seen = [], set()
-    for i in range(max(len(f) for f, _ in done)):
-        for f, _ in done:
-            if i < len(f) and f[i]["url"] not in seen and len(results) < MAX_RESULTS:
-                seen.add(f[i]["url"])
-                results.append(f[i])
-    for i, text in read_pages(results, any(p["q"] != p["plain"] for p in plan)).items():
+    def together(search):
+        with ThreadPoolExecutor(len(plan)) as pool:
+            done = list(pool.map(lambda i_p: run(i_p, search), enumerate(plan)))
+        errors = [e for _, e in done if e is not None]
+        if len(errors) == len(done):
+            raise errors[0]
+        results, seen = [], set()
+        for i in range(max(len(f) for f, _ in done)):
+            for f, _ in done:
+                if i < len(f) and f[i]["url"] not in seen and len(results) < MAX_RESULTS:
+                    seen.add(f[i]["url"])
+                    results.append(f[i])
+        return results
+    results, recent = together(search_one), any(p["q"] != p["plain"] for p in plan)
+    texts = read_pages(results, recent)
+    if results and 0 not in texts and results[0].get("source") == "index" and shared.SETTINGS.get("search_backup", True):
+        # The index knew its best page only by a link, and the page can't be opened: it wasn't enough after all.
+        for i, text in texts.items():
+            results[i].update(page=text, fetched=time.time())
+        try:
+            others = together(search_dated)
+            there = {r["url"].rstrip("/") for r in others}
+            results = (others + [results[i] for i in texts if results[i]["url"].rstrip("/") not in there])[:MAX_RESULTS]
+            texts = read_pages(results, recent)
+        except Exception as e:
+            print("The backup search failed:", e)
+    for i, text in texts.items():
         results[i]["text"] = text
         if results[i].get("source") == "index":
             results[i]["snippet"] = ""      # these are parts of the text
