@@ -36,6 +36,40 @@ def test_global_replacement(question):
     assert (args["file_id"], args["find"], args["replacement"]) == ("source001", "June", "Tháng 7")
 
 
+@pytest.mark.parametrize("question, text", [
+    ("Thêm vào cuối hợp đồng câu: Hợp đồng có hiệu lực từ ngày ký.", "Hợp đồng có hiệu lực từ ngày ký."), ("Add this sentence at the end: The contract starts on signing.", "The contract starts on signing."),
+    ('Thêm đoạn "Cảm ơn quý khách." vào cuối file', "Cảm ơn quý khách."), ('Append a paragraph at the end saying "Thank you."', "Thank you.")])
+def test_text_at_the_end(question, text):
+    """The 4B put a comment on the first paragraph instead."""
+    args = binding(plan(question, "Contract.docx"), "word_edit")
+    assert (args["target"], args.get("text")) == ("end", text)
+
+
+@pytest.mark.parametrize("question", ["Add a comment at the end of the contract: check this", "Add a table at the end", "Thêm câu này vào cuối đoạn 2: Cảm ơn"])
+def test_other_things_at_the_end(question):
+    chat = plan(question, "Contract.docx")
+    assert not chat or "word_edit" not in chat.requested or binding(chat, "word_edit").get("target") != "end"
+    schema, bound = plan("Viết thêm một điều khoản bảo mật vào cuối tài liệu", "Contract.docx").spec("word_edit")
+    assert bound["target"] == "end" and list(schema["function"]["parameters"]["properties"]) == ["text"]       # the model writes it
+
+
+def test_the_end_of_a_document(tmp_path):
+    import io
+    from docx import Document
+    from llmserver.office_verify import run
+    from llmserver.tool_files import FileStore
+    from office_tools._mcp_files import Store
+    from office_tools._mcp_word import word_edit
+    store, doc, out = Store(FileStore(str(tmp_path)), "owner"), Document(), io.BytesIO()
+    doc.add_heading("Hợp đồng", 1)
+    doc.add_paragraph("Giao hàng trong 10 ngày.").alignment = 3
+    doc.save(out)
+    file_id = store.files.save("owner", "A.docx", out.getvalue(), kind="upload")["id"]
+    saved = run(word_edit, store, dict(file_id=file_id, text="Điều 2\nThanh toán trong 30 ngày.", paragraph=0, section="", target="end"), True)
+    found = Document(io.BytesIO(store.read(saved["file_id"], {"docx"}))).paragraphs
+    assert [p.text for p in found] == ["Hợp đồng", "Giao hàng trong 10 ngày.", "Điều 2", "Thanh toán trong 30 ngày."] and found[3].alignment == 3 and found[3].style.name == "Normal"
+
+
 @pytest.mark.parametrize("question,source,target", [
     ("Move slide 4 to the very front of the presentation.", 4, 1),
     ("Move the fifth slide into third place, please.", 5, 3),

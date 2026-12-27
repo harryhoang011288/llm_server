@@ -1,5 +1,6 @@
 """PDF forms with Vietnamese values, and what a redacted PDF really hides (office_tools/_mcp_pdf.py)."""
 import io
+import re
 import unicodedata
 
 import pytest
@@ -137,10 +138,11 @@ def test_a_table_is_found_without_its_page(store):
     assert chat.spec("pdf_extract_tables")[1]["page_number"] == 0
 
 
-def plan(request, name="Report.pdf"):
+def plan(request, name="Report.pdf", text=""):
     from llmserver.office_chat import OfficeChat
     from llmserver.office_mcp import operations
-    return OfficeChat.from_inputs([{"role": "user", "content": request}], operations(), [{"name": name, "id": "a"}], False)
+    shown = f'<file name="{name}">\n{text}\n</file>\n\n' if text else ""
+    return OfficeChat.from_inputs([{"role": "user", "content": shown + request}], operations(), [{"name": name, "id": "a"}], False)
 
 
 @pytest.mark.parametrize("request_, chosen, one", [
@@ -151,6 +153,58 @@ def test_which_pages_and_how_many_files(request_, chosen, one):
     """A single page came as a ZIP, and for "each page" the answer was "Specify one ordered page list"."""
     _, bound = plan(request_).spec("pdf_split")
     assert (bound["pages"], bound["single_pdf"]) == (chosen, one)
+
+
+@pytest.mark.parametrize("request_, chosen, save", [
+    ("Xóa trang 3", [3], "others"), ("Remove page 3 from the PDF", [3], "others"), ("Delete the last page", [-1], "others"), ("Xóa 2 trang cuối", [-2, -1], "others"),
+    ("Bỏ trang 1 và 3 đi", [1, 3], "others"), ("Delete pages 2-4", [2, 3, 4], "others"), ("Remove the first page and keep the rest", [1], "others"), ("xoa trang 3", [3], "others"),
+    ("Save all pages except page 3 to a new PDF", [3], "others"), ("Lưu tất cả các trang trừ trang 2 thành file mới", [2], "others"), ("Save the last page as a new PDF", [-1], None)])
+def test_pages_that_should_go(request_, chosen, save):
+    """"Xóa trang 3" saved a PDF with page 3 alone, and "Remove page 3" ended in "List only the pages to export"."""
+    _, bound = plan(request_).spec("pdf_split")
+    assert (bound["pages"], bound.get("save"), bound["single_pdf"]) == (chosen, save, True)
+
+
+@pytest.mark.parametrize("request_, chosen, save, angle", [
+    ("Xoay trang 1 sang phải", [1], "all", 90), ("Rotate page 2 90 degrees", [2], "all", 90), ("Rotate the last page to the left", [-1], "all", 270), ("Xoay file PDF này 180 độ", [], "all", 180),
+    ("Rotate all pages 90 degrees clockwise", [], "all", 90), ("Rotate this PDF by 90 degrees counterclockwise", [], "all", 270), ("Extract page 2 and rotate it 90 degrees", [2], None, 90)])
+def test_pages_to_rotate(request_, chosen, save, angle):
+    """Many of these had no answer, and those with one saved the rotated page alone."""
+    _, bound = plan(request_).spec("pdf_split")
+    assert (bound["pages"], bound.get("save"), bound["rotate"], bound["single_pdf"]) == (chosen, save, angle, True)
+
+
+@pytest.mark.parametrize("request_", ["Don't delete page 3", "Remove the page numbers", "Remove the table on page 2", "Why is page 3 rotated?"])
+def test_no_pages_are_taken_out(request_):
+    assert not plan(request_) or "pdf_split" not in plan(request_).requested
+
+
+def test_the_other_pages_stay(store):
+    from pypdf import PdfReader
+    from llmserver.office_verify import run
+    file_id = pages(store, 4)
+
+    def split(chosen, **more):
+        saved = run(pdf_split, store, dict(file_id=file_id, pages=chosen, single_pdf=True, **more), True)
+        return [(re.search(r"\d+", p.extract_text())[0], p.rotation) for p in PdfReader(io.BytesIO(store.read(saved["file_id"], {"pdf"}))).pages]
+    assert split([3], save="others") == split([-2], save="others") == [("1", 0), ("2", 0), ("4", 0)] and split([-1]) == [("4", 0)]
+    assert split([2], save="all", rotate=90) == [("1", 0), ("2", 90), ("3", 0), ("4", 0)] and split([1, 4], save="others", rotate=180) == [("2", 180), ("3", 180)]
+    for wrong in ([1, 2, 3, 4], [5], [4, -1]):
+        with pytest.raises(OfficeError, match="every page|distinct pages"):
+            split(wrong, save="others")
+
+
+def test_phone_numbers_and_addresses_to_hide():
+    """The 4B looked for the words "phone number" in the PDF, and the answer was "Not all terms were found"."""
+    text = "Ký ngày 05/03/2026, gọi 090 123 4567 hoặc +84 24 3825 1234, a.b@x.vn. Số tiền 1.200.000.000, tài khoản 12345678901."
+
+    def terms(request, text=text):
+        return plan(request, text=text).spec("pdf_redact")[1].get("terms")
+    assert terms("Black out the phone numbers") == terms("Che số điện thoại trong file này") == ["+84 24 3825 1234", "090 123 4567"]
+    assert terms("Che số điện thoại và email") == ["+84 24 3825 1234", "090 123 4567", "a.b@x.vn"] and terms("Che số điện thoại 0901234567") == ["0901234567"]
+    for shown in ("Nothing here", text + "\n[Preview only]"):
+        with pytest.raises(ValueError, match="Write what to hide in quotation marks"):
+            terms("Black out the phone number", shown)
 
 
 def test_all_pages(store):

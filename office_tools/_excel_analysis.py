@@ -11,7 +11,7 @@ from . import _dates, _excel_quality
 from ._excel_arithmetic import read_rectangle
 from ._excel_columns import BLANK, MAX_TEXT, Columns, check_cells, condition, load_source, numeric, plain, typed
 from ._numbers import number
-from ._order import groups as same_names, letters
+from ._order import groups as same_names, letters, one_name
 from ._tables import MAX_CELLS, create, index, missing, noted, saved_rows, table_bounds, workbook, worksheet
 
 _STATS = ("sum", "mean", "min", "max", "median", "count", "distinct")
@@ -419,10 +419,15 @@ def _analysis(headers, rows, columns, q):
     return {**result, "value": _stat(values, kind, _styles(q, kind, columns), totals)}
 
 
-def _keyed(rows, pos):
+def _spelling(*columns):
+    """How to tell the keys of these columns apart: "hn01 " is HN01, as for a lookup in Excel, unless one column has both."""
+    return str if any(len(set(map(one_name, keys))) < len(set(map(str, keys))) for keys in columns) else one_name
+
+
+def _keyed(rows, pos, spell):
     keyed = {}
     for row in rows:
-        key = str(row[pos])
+        key = spell(row[pos])
         require(row[pos] not in BLANK and key.strip() and key not in keyed, "Choose a unique, nonblank key.")
         keyed[key] = row
     return keyed
@@ -438,7 +443,8 @@ def _combine(left, right, q):
         return headers, rows + [[r[i] for i in order] for r in records]
     key = index(headers, q["key"])
     foreign = index(other, q.get("other_key", q["key"]))
-    right_rows = _keyed(records, foreign)
+    spell = _spelling([r[foreign] for r in records], *([] if kind == "join" else [[r[key] for r in rows]]))
+    right_rows = _keyed(records, foreign, spell)
     out = []
     if kind == "join":
         positions = [i for i in range(len(other)) if i != foreign]
@@ -446,13 +452,13 @@ def _combine(left, right, q):
         require(len(columns) <= 100, "Join exceeds 100 columns.")
         for row in rows:
             require(row[key] not in BLANK and str(row[key]).strip(), "Join requires a nonblank key.")
-            partner = right_rows.get(str(row[key]))
+            partner = right_rows.get(spell(row[key]))
             if partner or q.get("how") == "left":
                 require((len(out) + 2) * len(columns) <= MAX_CELLS, "Join has too many cells.")
                 out.append(row + [partner[i] if partner else None for i in positions])
         return columns, out
 
-    left_rows = _keyed(rows, key)
+    left_rows = _keyed(rows, key, spell)
     if kind == "compare":
         names = [h for h in headers if h != q["key"]]
         require(set(names) == {h for i, h in enumerate(other) if i != foreign}, "Compare requires matching columns.")
@@ -463,8 +469,9 @@ def _combine(left, right, q):
         b = index(other, q.get("other_column", q["column"]))
         styles = columns_left.style(headers[a]), columns_right.style(other[b])
         columns = ["Key", "Status", "Left", "Right", "Difference"]
-    for label in dict.fromkeys((*left_rows, *right_rows)):
-        before, after = left_rows.get(label), right_rows.get(label)
+    for same in dict.fromkeys((*left_rows, *right_rows)):
+        before, after = left_rows.get(same), right_rows.get(same)
+        label = str(before[key] if before else after[foreign])
         status = "Added" if not before else "Removed" if not after else ""
         if kind == "compare":
             if status:

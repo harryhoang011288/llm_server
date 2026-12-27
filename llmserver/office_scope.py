@@ -233,7 +233,7 @@ _EDIT_CUES = {
     "web_extract_table": r"extract|export|download|save|copy|trích|xuất|lưu",
     "web_monitor_changes": r"monitor|watch|snapshot|check|changed|theo dõi|thay đổi",
     "web_save_sources": r"save|archive|export|spreadsheet of|lưu|xuất|ghi lại",
-    "word_edit": r"put|make|thay|ghi|"
+    "word_edit": r"put|make|thay|ghi|add|append|insert|write|thêm|chèn|viết|bổ sung|them|chen|"
                  r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi|đặt|cập nhật",
     "word_add_comments": r"add|insert|leave|attach|thêm|để lại|chèn",
     "word_find_replace": r"đổi|doi|"
@@ -261,10 +261,10 @@ _EDIT_CUES = {
                    r"điền|nhập|gõ|ghi|dán|sửa|đổi|cập nhật|đặt",
     "pdf_fill_form": r"fill|complete|populate|set|điền",
     "pdf_merge": r"merge|combine|join|concatenate|gộp|ghép|nối",
-    "pdf_split": r"save|export|take|pull|keep|lưu|xuất|lấy|giữ|"
+    "pdf_split": r"save|export|take|pull|keep|lưu|xuất|lấy|giữ|remove|delete|drop|get rid|cut|leave|xóa|xoá|bỏ|loại|xoa|rotate|xoay|"
                  r"split|separate|extract|tách|pull pages?|trích (?:các )?trang",
     "pdf_redact": r"redact|mask|black out|che|bôi đen|ẩn",
-    "ppt_edit_slide": r"put|reposition|bring|đưa|dời|kéo|dua|doi|keo|chuyen|"
+    "ppt_edit_slide": r"remove|delete|drop|get rid|cut|take|xóa|xoá|bỏ|loại|xoa|put|reposition|bring|đưa|dời|kéo|dua|doi|keo|chuyen|"
                       r"edit|rename|retitle|set|change|update|make|use|give|sửa|đổi|move|chuyển",
     "ppt_speaker_notes": r"use|dùng|leave|ghi|sửa|sua|"
                          r"add|set|write|update|replace|insert|put|change|thêm|chèn|viết|đặt|cập nhật|ghi vào|đổi|thay",

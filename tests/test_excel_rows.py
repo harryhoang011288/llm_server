@@ -111,6 +111,7 @@ def test_a_calculated_column_is_added():
     saved, result = change(book(), kind="add_column", name="Profit", left="Revenue", operator="-", right="Cost")
     assert [c.value for c in saved["Sales"]["E"]] == ["Profit", "=C2-D2", None, "=C4-D4", "=C5-D5", "=C6-D6", None]
     assert result["changes"][0]["column"] == "E"
+    assert [c.value for c in change(book(), kind="add_column", name="VAT", left="Revenue", operator="*", right=0.1)[0]["Sales"]["E"]][:2] == ["VAT", "=C2*0.1"]
     assert "exists already" in refused(book(), kind="add_column", name="cost", left="Revenue", operator="-", right="Cost")
     assert "holds text" in refused(book(), kind="add_column", name="X", left="City", operator="-", right="Cost")
 

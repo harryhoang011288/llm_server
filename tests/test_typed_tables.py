@@ -142,6 +142,8 @@ def test_a_timeline_and_checks_read_typed_dates():
     plan = "Task,Start,End\nA,25/1/2026,3/2/2026\nB,1/2/2026,5/2/2026\n"
     info, _ = saved(plan, "project_timeline")
     assert info["summary"] == "2 tasks over 3 weeks."
+    vietnamese, rows = saved(plan.replace("Task,Start,End", "Công việc,Ngày bắt đầu,Ngày kết thúc,Người phụ trách").replace("2026\n", "2026,Lan\n"), "project_timeline")
+    assert vietnamese["summary"] == info["summary"] and rows[0][:2] == ["A", "Lan"]
     _, rows = saved("ID,Date\n1,25/1/2026\n2,3/2/2026\n", query=dict(kind="clean", dates=["Date"]))
     assert [row[1] for row in rows] == ["2026-01-25", "2026-02-03"]
     _, rows = saved("ID,Date\n1,25/1/2026\n2,31/2/2026\n", query=dict(kind="validate", dates=["Date"]))

@@ -15,6 +15,7 @@ from ._fields import FileId
 from ._mcp_pdf import recognize_page
 from ._mcp_reports import pdf
 from ._mcp_review import sources
+from ._order import one_name
 from ._tables import create, data_rows, noted, put, save_book, table
 
 
@@ -138,6 +139,16 @@ def ledger(store, fid, split_payments=False):
     return grouped, ". ".join(filter(None, (unclear, left_out)))
 
 
+def references(*ledgers):
+    """[(a reference, its rows in each table)]. "inv-1 " is INV-1."""
+    found = {}
+    for n, grouped in enumerate(ledgers):
+        for code, rows in grouped.items():
+            entry = found.setdefault(one_name(code), [code, *([] for _ in ledgers)])
+            entry[n + 1] += rows
+    return found.values()
+
+
 @tool(writes=True)
 def expense_reconcile(store, expense_file_id: FileId, payment_file_id: FileId, filename: str = "Reconciliation.xlsx",
                       split_payments: bool = False):
@@ -148,8 +159,7 @@ def expense_reconcile(store, expense_file_id: FileId, payment_file_id: FileId, f
     rows = [["Reference", "Expense", "Payment", "Expense currency", "Payment currency", "Status", "Difference"]]
     if split_payments:
         rows[0].append("Payment count")
-    for key in dict.fromkeys([*left, *right]):
-        a, b = left[key], right[key]
+    for written, a, b in references(left, right):
         x, spent, u, note = a[0] if a else (None, None, "", "")
         y, paid, v, warning = b[0] if b else (None, None, "", "")
         delta = None
@@ -173,7 +183,7 @@ def expense_reconcile(store, expense_file_id: FileId, payment_file_id: FileId, f
         else:
             delta = paid-spent
             status = "Matched" if delta == 0 else "Amount mismatch"
-        rows.append([key, x, y, u, v, status, str(delta) if delta is not None else None])
+        rows.append([written, x, y, u, v, status, str(delta) if delta is not None else None])
         if split_payments:
             rows[-1].append(len(b))
     count = sum(row[5] != "Matched" for row in rows[1:])
@@ -188,9 +198,11 @@ def project_timeline(store, file_id: FileId, filename: str = "Timeline.xlsx"):
     from openpyxl.styles import PatternFill, Font
     from openpyxl.utils import get_column_letter
     headers, records = table(store, file_id)
-    names = [h.casefold() for h in headers]
+    known = {"cong viec": "task", "nhiem vu": "task", "hang muc": "task", "bat dau": "start", "ngay bat dau": "start", "tu ngay": "start", "ket thuc": "end", "ngay ket thuc": "end", "den ngay": "end",
+             "han": "end", "nguoi phu trach": "owner", "phu trach": "owner", "nguoi thuc hien": "owner", "start date": "start", "end date": "end", "due": "end", "due date": "end", "finish": "end"}
+    names = [known.get(name := " ".join(fold(h).split()), name) for h in headers]
     order, notes = _dates.Order(headers, records), []
-    require({"task", "start", "end"} <= set(names) and 1 <= len(records) <= 300,
+    require(all(names.count(k) == 1 for k in ("task", "start", "end")) and 1 <= len(records) <= 300,
             "Provide Task, Start, End and optionally Owner for 1–300 tasks.")
     first_day = {}
     for k in ("start", "end"):

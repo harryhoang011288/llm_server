@@ -83,6 +83,60 @@ def ordered_pages(instruction):
     return numbers
 
 
+_PAGE = rf"(?:(?:{'|'.join(_ORDINAL)}|last|final|\d+(?:st|nd|rd|th)) )?(?:(?:\d+|{'|'.join(_CARDINAL + _VI_NUMBER[1:])}|bốn) )?(?:từ )?(?:pages?(?! (?:numbers?|breaks?|headers?|footers?))|trang(?! (?:trí|chiếu|tính)))\b"
+_REMOVES = re.compile(r"\b(?:remove|delete|drop|get rid of|take out|cut out|cut|leave out|(?:xóa|xoá|loại)(?: bỏ| đi)?|bỏ(?: đi| ra| qua)?|xoa(?: bo)?) (?:(?:the|these|from|các|những|hết) )*(?=" + _PAGE + ")")
+_ALL_BUT = re.compile(r"\b(?:all|every|everything|whole|rest|tất cả|toàn bộ|mọi)\b[^\d]{0,40}?\b(?:except(?: for)?|excluding|but(?: not)?|without|other than|apart from|ngoại trừ|trừ(?: ra)?|không (?:lấy|gồm|bao gồm)) (?:the )?(?=" + _PAGE + ")")
+_LEFT = re.compile(r"\b(?:left|counter-?clockwise|anti-?clockwise|trái|ngược chiều(?: kim đồng hồ)?)\b")
+_TURNS = re.compile(r"\b(?:rotated?|xoay)\b")
+_TAKES = re.compile(r"\b(?:split|separate|extract|keep|take|pull|tách|trích|lấy|giữ|(?:save|export|lưu|xuất) (?:just |only |the |các )*(?:pages?|trang))\b")
+
+
+_TO_THE_END = re.compile(
+    r"\b(?:add|append|insert|put|write|thêm|chèn|viết|ghi|bổ sung|them|chen)\b(?!.*\b(?:comments?|notes?|nhận xét|bình luận|ghi chú|tables?|bảng|rows?|columns?|cột|charts?|biểu đồ|images?|pictures?|ảnh|hình|page (?:number|break)s?|số trang)\b)"
+    r".*\b(?:(?:at|to) the (?:very )?(?:end|bottom)(?! of (?:the )?(?:\w+ )?(?:pages?|paragraphs?|sections?|lines?|sentences?|tables?|cells?))|(?:vào|ở|phần|vao|o)? ?(?:cuối|cuoi)(?! (?:trang|đoạn|mục|dòng|câu|bảng|ô|tuần|tháng|năm|cùng của)))\b")
+
+
+_DELETES = re.compile(r"\b(?:remove|delete|drop|get rid of|take out|cut out|cut|(?:xóa|xoá|loại)(?: bỏ| đi)?|bỏ(?: đi| ra| qua)?|xoa(?: bo)?) (?:(?:the|these|from|các|những|hết) )*"
+                      + "(?=" + _PAGE.replace("pages?", "slides?").replace("trang(?! (?:trí|chiếu|tính))", "trang chiếu") + ")")
+
+
+def deletes_slides(text):
+    """What stands behind "delete", if that is a slide."""
+    found = _DELETES.search(text)
+    return re.sub(r"\b(?:slides?|trang chiếu)(?= (?:cuối|đầu))", "trang", re.sub(r"\b(?:slides?|trang chiếu)(?! (?:cuối|đầu))\b", "page", text[found.end():])) if found else ""
+
+
+def turns_pages(text):
+    """Whether pages are to be rotated where they are, not taken out."""
+    return bool(_TURNS.search(text)) and not _TAKES.search(text)
+
+
+def removes_pages(text):
+    """What stands behind "remove" or "all pages except", if that is a page."""
+    found = _REMOVES.search(text) or _ALL_BUT.search(text)
+    return text[found.end():] if found else ""
+
+
+def named_pages(text):
+    """The pages of a request. The last one is -1."""
+    last = re.search(rf"\b(?:the )?(?:last|final) (?:(\d{{1,2}}|{'|'.join(_CARDINAL)}) )?pages?\b|\b(?:(\d{{1,2}}|{'|'.join(_VI_NUMBER[1:])}|bốn) )?trang cuối(?: cùng)?\b", text)
+    if not last or re.search(r"\d|\b(?:pages?|trang)\b", text[:last.start()] + " " + text[last.end():]):
+        return ordered_pages(text)
+    count = last[1] or last[2] or "1"
+    return list(range(-(int(count) if count.isdecimal() else _NUMBERS[count]), 0))
+
+
+def _angle(text):
+    """(quarter turns clockwise in degrees, the text without them)."""
+    found = re.search(r"(?:\bby )?\b(90|180|270)\b ?(?:°|degrees?\b|độ\b)", text) or re.search(r"\b(?:rotate|xoay|by) (?:them |it |các trang )?(?:by )?(90|180|270)\b", text)
+    turned = re.sub(r"\b(?:to the |sang |bên |về |theo |in (?:the |a )?)*(?:counter-?clockwise|anti-?clockwise|clockwise|right|left|phải|trái|(?:ngược )?chiều kim đồng hồ|ngược chiều|upside down|lộn ngược)\b", " ",
+                    text[:found.start()] + " " + text[found.end():] if found else text)
+    if not found and turned == text:
+        raise ValueError("Say how far to rotate the pages, such as 90 degrees clockwise.")
+    angle = int(found[1]) if found else 180 if re.search("upside down|lộn ngược", text) else 90
+    return 360 - angle if _LEFT.search(text) else angle, turned
+
+
 def export_requested(text):
     """An explicit export of a Word result, including a translation or a filled template."""
     return bool(re.search(
@@ -187,6 +241,8 @@ def actions(text, extensions, *, literal=False):
                 r"đổi thành (?:ở )?(?:mọi|toàn)")
             if replace and not paragraph and not has(r"template|biểu mẫu"):
                 steps.append("word_find_replace")
+            if not steps and _TO_THE_END.search(text.partition(":")[0]):
+                steps.append("word_edit")
             if not steps and (paragraph or has(
                     r"edit|update|rewrite|change|set|replace|sửa|viết lại|đổi đoạn|cập nhật đoạn") and has(
                     r"paragraph|section|đoạn|mục")):
@@ -209,7 +265,8 @@ def actions(text, extensions, *, literal=False):
             steps.append("pdf_fill_form")
         # A quoted target and a masking instruction are both required for
         # Vietnamese paraphrases. A question about an earlier edit is read-only.
-        if has(r"redact|black out|che thông tin") or (literal and (
+        if has(r"redact|black out|che thông tin|(?:hide|mask|blur|che|ẩn|bôi đen)(?: đi| hết| the| all| every| any| các| tất cả| mọi| những)* (?:phones?|telephone|mobile|e-?mails?|số điện thoại|số đt|sđt)"
+               ) or (literal and (
                 re.match(r"^(?:(?:please|can you|could you|would you) )*mask\b", text) or
                 has(r"che|bôi đen|ẩn") and not has(r"(?<!bản )đã|chưa|còn|xem|kiểm tra") and
                 has(r"cụm|nội dung|dòng chữ|vị trí|thông tin|mã|để (?:che|xóa)|mọi chỗ|tất cả"))):
@@ -219,7 +276,7 @@ def actions(text, extensions, *, literal=False):
         page_request = pages and not steps and not has(r"tables?|bảng|fields?|trường")
         output = has(r"(?:new|separate|own|single|one) (?:pdfs?|files?)|(?:as|into|to) a pdf|"
                      r"(?:một )?(?:file|tệp|bản|pdf) (?:pdf )?(?:mới|riêng)|(?:ra|thành) (?:một )?(?:bản )?pdf")
-        if (has(r"split|tách") and (pages or has(r"pdf"))) or (
+        if (has(r"split|tách") and (pages or has(r"pdf"))) or page_request and removes_pages(text) or not steps and turns_pages(text) and (pages or has(r"pdf|file|tệp")) or (
                 page_request and not reading and (
                     has(r"extract (?:just |only )?(?:the )?pages?|(?:pull|take) (?:out )?(?:just |only )?(?:the )?pages?|"
                         r"trích (?:xuất )?(?:các )?trang|separate (?:the )?(?:pages?|pdfs|files)|as a separate pdf")
@@ -236,7 +293,7 @@ def actions(text, extensions, *, literal=False):
            r"lấy ra|(?:lấy|xin) (?:giá trị|thông tin)") and has(r"fields?|labels?|labelled|labeled|trường|nhãn|giá trị sau"):
         steps.append("office_extract_fields")
     if "pptx" in extensions:
-        if _slide_move(text):
+        if _slide_move(text) or deletes_slides(text):
             return [("ppt_edit_slide",)]
         if has(r"apply|use|áp dụng|dùng") and (has(r"template|theme|master|mẫu") or text.count(".pptx") == 2):
             steps.append("ppt_apply_template")
@@ -496,6 +553,10 @@ def _edit_word(step):
         target = {"đầu trang": "header", "chân trang": "footer"}.get(struct[1], struct[1])
         step.bound.update(target=target or "table:" + ",".join(struct.groups()[1:]), paragraph=0, section="", text=quoted[0])
         return
+    if _TO_THE_END.search(text.partition(":")[0]):
+        added = quoted[0] if len(quoted) == 1 else "" if quoted else step.chat.question.partition(":")[2].strip()
+        step.bound.update(target="end", paragraph=0, section="", **({"text": added} if added else {}))
+        return
     if re.search(r"\b(?:header|footer|đầu trang|chân trang|table|bảng)\b", text):
         raise ValueError("Specify one Word target and one quoted text.")
     text, indices = _paragraphs(text)
@@ -514,6 +575,8 @@ def _edit_word(step):
         step.bound.update(paragraph=int(indices[0]), section="")
         if quoted:
             step.bound["text"] = quoted[0]
+        elif written := re.search(r"\b(?:thành|bằng|to|with|by)(?: (?:this|sau|như sau))?\s*:\s*(\S[^\n]*)$", step.chat.question.strip(), re.I):
+            step.bound["text"] = written[1]
 
 
 def _comment(step):
@@ -546,15 +609,21 @@ def _split_pdf(step):
         if re.search(r"\b(?:single pdf|chung một|duy nhất)\b", text):
             raise ValueError("Choose either one combined PDF or one file per page.")
         step.bound["single_pdf"] = False
-    rotation = re.search(r"\b(?:rotate|xoay)(?: them| các trang)?(?: by)? (90|180|270)\b(?:°| degrees| độ)?", text)
-    if re.search(r"\b(?:rotate|xoay)\b", text):
-        if (not rotation or len(re.findall(r"\b(?:rotate|xoay)\b", text)) != 1
-                or re.search(r"\b(?:counter|anti|left|ngược|trái)", text)):
-            raise ValueError("Specify a clockwise rotation of 90, 180 or 270 degrees.")
-        step.bound["rotate"] = int(rotation[1])
-        text = text[:rotation.start()] + text[rotation.end():]
-    step.bound["pages"] = [] if apart and not re.search(r"\d", text) and not positions(text, "page") and not EXCLUSION.search(text) else ordered_pages(text)
-    if len(step.bound["pages"]) == 1 and not re.search(r"\bzip\b", text):
+    turns, some = turns_pages(text), True
+    if found := _TURNS.findall(text):
+        if len(found) != 1:
+            raise ValueError("Ask for one rotation at a time.")
+        step.bound["rotate"], text = _angle(text)
+    if removed := removes_pages(text):
+        step.bound["save"] = "others"
+        text = re.sub(r"\b(?:and |và )?(?:keep|leave|giữ)(?: lại)? (?:the |all |các |tất cả )*(?:rest|others?|remaining|phần|trang)?(?: pages?)?(?: còn lại| khác)?\b", " ", removed)
+    elif turns:
+        step.bound["save"] = "all"
+        some = bool(re.search(r"\d|\b(?:last|trang (?:cuối|đầu))\b", text) or positions(text, "page"))
+    elif apart:
+        some = bool(re.search(r"\d", text) or positions(text, "page") or EXCLUSION.search(text))
+    step.bound["pages"] = named_pages(text) if some else []
+    if not re.search(r"\bzip\b", text) and (len(step.bound["pages"]) == 1 or (removed or turns) and not apart):
         step.bound["single_pdf"] = True
 
 
@@ -593,6 +662,22 @@ def _redact(step):
     step.bound["file_id"] = step.one({"pdf"})
     if step.quoted:
         step.bound["terms"] = step.quoted
+    elif kinds := [(what, pattern) for asked, what, pattern in _PRIVATE if asked.search(step.instruction)]:
+        if written := [m[0].strip() for _, pattern in kinds for m in pattern.finditer(step.chat.question)]:
+            step.bound["terms"] = written
+            return
+        text = step.chat.texts.get(next(f["name"] for f in step.chat.files if f["id"] == step.bound["file_id"]), "")
+        found = [" ".join(m[0].split()) for _, pattern in kinds for m in pattern.finditer(text)]
+        if not found or len(set(found)) > 30 or text.endswith("[Preview only]"):
+            raise ValueError(f"I can't tell every {' or '.join(what for what, _ in kinds)} in this PDF. Write what to hide in quotation marks.")
+        step.bound["terms"] = sorted(set(found), key=len, reverse=True)
+
+
+# "Black out the phone numbers": the 4B looked for the words "phone number" in the PDF.
+_PRIVATE = [(re.compile(asked, re.I), what, re.compile(pattern)) for asked, what, pattern in (
+    (r"\b(?:phones?|telephone|mobile)\b|\b(?:số điện thoại|số đt|sđt|sdt|so dien thoai)\b", "phone number",
+     r"(?<![\w.,/-])(?:\+\d{1,3}[\s.-]?|\(\d{2,4}\)[\s.-]?|0)\d(?:[\s.-]?\d){6,11}(?![\w/]|[.,]\d)|(?<![\w.,/-])\d{3}[.-]\d{3}[.-]\d{4}(?!\w)"),
+    (r"\be-?mails?\b", "email address", r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"))]
 
 
 def _fill_form(step):
@@ -639,6 +724,9 @@ def _edit_slide(step):
         if step.quoted:
             raise ValueError("Move one slide without a separate text change.")
         step.bound.update(slide=move[0], move_to=move[1], title="", body="")
+        return
+    if gone := deletes_slides(text):
+        step.bound.update(slide=1, delete=named_pages(gone), title="", body="")
         return
     step.bound["slide"], quoted = _slide_text(step, text)
     if quoted and re.search(r"\b(title|heading|rename|tiêu đề)\b", text):

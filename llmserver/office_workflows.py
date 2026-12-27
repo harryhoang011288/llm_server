@@ -1,6 +1,7 @@
 """Select research and professional workflows. Models never choose file IDs or arbitrary links."""
 import re
 
+from office_tools import _numbers
 from .office_actions import DOCUMENTS, export_requested, extension, package_requested
 from .office_intent import LINK, LITERAL, mask_literals, named_files
 from .office_scope import request_for
@@ -321,9 +322,9 @@ def translate_segments(parts, args, backend, cancel, opts, charge):
                 elif isinstance(piece, str):
                     output.append(piece)
             cache[text] = "".join(output).strip()
-            if cache[text] and re.findall(r"\d+", cache[text]) == re.findall(r"\d+", text):
+            if cache[text] and _numbers.kept(text, cache[text]):
                 break
-            prompt[0]["content"] += " Keep every number exactly as written, in order. Provide a nonempty translation."
+            prompt[0]["content"] += " Keep every number of the text. Provide a nonempty translation."
         else:
             raise ValueError("Translation missing or changed numbers. Review the source text.")
     args["translations"] = [cache[text] for text in parts]

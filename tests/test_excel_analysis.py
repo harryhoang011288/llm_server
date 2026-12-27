@@ -42,6 +42,7 @@ def sales(tmp_path):
 
 
 def export(store, fid, query, sheet="Sales", other=""):
+    sheet = "" if store.get(fid)["name"].endswith(".csv") else sheet
     result = transform(store, fid, sheet, "Report.xlsx", query, other)
     raw = store.read(result["file_id"], {"xlsx"})
     args = dict(file_id=fid, sheet=sheet, query=query, other_file_id=other)
@@ -127,6 +128,19 @@ def test_compare_and_consolidate_align_headers(sales):
     assert result[1:] == [("02", "Changed", "Cost", "20", "=2+2"), ("03", "Removed", None, None, None),
                           ("04", "Added", None, None, None)]
     assert export(store, a, dict(kind="consolidate"), "", b)[-1] == ("04", "32")
+
+
+def test_keys_in_several_spellings(sales):
+    """As for a lookup in Excel: "hà nội " found no region, and invoice inv-1 was both missing and new."""
+    store, _ = sales
+    a = upload(store, "A.csv", "Code,City,Cost\nINV-1,Hà Nội,10\nINV-2,hà nội ,20\n".encode())
+    zones = upload(store, "Zones.csv", "Town,Zone\nHÀ NỘI,North\n".encode())
+    assert [r[-1] for r in export(store, a, dict(kind="join", key="City", other_key="Town", how="left"), other=zones)] == ["Zone", "North", "North"]
+    b = upload(store, "B.csv", "Code,City,Cost\ninv-1,Hà Nội,10\nInv-2 ,hà nội ,25\nINV-3,Huế,1\n".encode())
+    assert export(store, a, dict(kind="compare", key="Code"), other=b)[1:] == [("INV-2", "Changed", "Cost", "20", "25"), ("INV-3", "Added", None, None, None)]
+    assert [r[:2] for r in export(store, a, dict(kind="reconcile", key="Code", column="Cost"), other=b)[1:]] == [("INV-1", "Matched"), ("INV-2", "Mismatch"), ("INV-3", "Added")]
+    both = upload(store, "Both.csv", b"Code,City,Cost\nINV-1,Hue,10\ninv-1,Hue,11\n")        # codes that differ in nothing else
+    assert export(store, both, dict(kind="compare", key="Code"), other=upload(store, "C.csv", b"Code,City,Cost\nINV-1,Hue,10\ninv-1,Hue,12\n"))[1:] == [("inv-1", "Changed", "Cost", "11", "12")]
 
 
 def test_one_of_several_values(sales):

@@ -124,7 +124,13 @@ unit, such as “(million)”. A month without a year is of the year in that col
 only one. The reply lists the conditions. A mix that one filter can't do, such as “paid over 5
 million and unpaid over 1 million”, takes two requests. With any other word the model fills in
 up to four conditions. Each value that the request takes from the table and each amount has to
-be among them.
+be among them. The last word of a name finds everybody with it in a column of people: “the
+orders of An” are those of Trần Văn An and Nguyễn Văn An.
+
+One cell that a workbook request names by its row, “Mark 1003 as paid” or “Đổi số tiền của D003
+thành 2,5 triệu”, needs no model either (`office_change.py`), nor does a new column with a part
+of another one, “Add a VAT column that is 10% of Amount”. The name or number of the row has to
+stand in one row only.
 
 ### Selecting spreadsheet actions
 
@@ -816,13 +822,13 @@ For read-only formula diagnostics use `profile_data` with `"mode":"analyze"` and
 
 | Tools | Behavior |
 |---|---|
-| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. Alternatively, select one simple `target` with `text`, such as `header`, `footer` (single section) or `table:1,2,3` (table, row, column from 1). Tracked changes are unsupported. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
+| `edit_word (edit)`, `edit_word (replace)` | Replace a 1-based body paragraph, update the paragraphs under a unique named heading (one line per existing paragraph), or replace literal text across body runs and tables. Alternatively, select one simple `target` with `text`, such as `end` to add text at the end, `header`, `footer` (single section) or `table:1,2,3` (table, row, column from 1). Tracked changes are unsupported. The copy keeps paragraph formatting and uses the first affected run's style for the new text. Embedded objects and fields are unsupported edit targets. |
 | `compare_documents`, `edit_word (comment)` | Compare body and table text as a unified diff or add a native review comment to a nonempty numbered paragraph. Paragraph numbers include headings and exclude table cells. |
 | `fill_word_template (mail_merge)` | Merge 1–100 CSV, TSV or XLSX records into a DOCX template. Match `{{Name}}` and similar body/table fields to exact column names. The ZIP contains a numbered letter for each row. Nothing is sent. |
-| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 distinct pages in order as a ZIP or with `single_pdf=true` as one PDF. An empty list of `pages` takes all of them. Optional clockwise `rotate` takes 90, 180 or 270. For ruled, selectable-text tables set `page_number` and inclusive `end_page` for up to 20 consecutive pages with identical headers. Page and table numbers start at 1. `page_number` 0 looks for the table in the first 50 pages. |
+| `organize_pdf (split)`, `extract_pdf_tables` | Export up to 50 distinct pages in order as a ZIP or with `single_pdf=true` as one PDF. An empty list of `pages` takes all of them. Optional clockwise `rotate` takes 90, 180 or 270. `save` is `these` for the listed pages, `others` to remove them, or `all` to keep every page and rotate only the listed ones. Page -1 is the last. For ruled, selectable-text tables set `page_number` and inclusive `end_page` for up to 20 consecutive pages with identical headers. Page and table numbers start at 1. `page_number` 0 looks for the table in the first 50 pages. |
 | `read_file (ocr)`, `fill_pdf_form` | Recognize a PDF page, PNG or JPEG locally, or fill editable PDF text fields by their exact AcroForm names. Forms stay editable. |
 | `redact_pdf` | Remove literal, searchable phrases, also where one goes on in the next line, by covering matched characters and rendering all pages to a fresh image-only PDF. Up to 20 unrotated pages with selectable text and no interactive fields. All requested phrases must match. |
-| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables, the numbers of charts, SmartArt and notes, edit a title, a single body placeholder and notes together, or set `move_to` to the final slide number. Notes require notes permission. Slide numbers start at 1. |
+| `read_file (slides)`, `edit_slides (edit)`, `edit_slides (notes)` | Read slide text, tables, the numbers of charts, SmartArt and notes, edit a title, a single body placeholder and notes together, or set `move_to` to the final slide number. `delete` takes the numbers of slides to take out, with their notes. Notes require notes permission. Slide numbers start at 1. |
 | `apply_slide_template`, `edit_slides (chart)` | Attach a PPTX master, theme and matching named layouts from a same-size, single-master template or place a chart PNG on a blank or title-only slide. A two-column CSV, TSV or XLSX with 1–20 data rows creates a native editable chart and requires chart permission. Explicit styling on individual shapes can override the theme. |
 | `search_content`, `extract_fields` | Search selected documents for a literal phrase with source locations, or extract labelled lines such as `City: Dublin` or `City = Dublin` and named PDF form values. Missing fields are null. |
 | `review_document (numbers)` | Compare up to 50 labelled report rows against a spreadsheet with unique labels in column one. Put each label and its numbers on one line or Word table row in spreadsheet order. Only matched rows are verified. Figures can be written as `1,234.50` or `1.234,50`. |
@@ -912,14 +918,15 @@ Review publication dates, excerpts and conflicting figures before relying on an 
 | `extract_invoices` | Process 1–10 PDFs, PNGs or JPEGs with one invoice per file and English or Vietnamese labels. Use labelled Invoice, Vendor, Date and Total fields. Textless pages use local OCR, up to five per batch. Review all flagged rows. |
 | `reconcile_expenses` | Match two CSV, TSV or XLSX tables by Invoice or Receipt and Total or Amount. Currency values must agree. Flag duplicate, missing, ambiguous or mismatched entries. Use `split_payments=true` only with unique Payment ID or Transaction ID values. The default treats duplicate payments as ambiguous. |
 | `translate_document` | Translate short DOCX body paragraphs and table cells or PPTX slide text and table cells. Retain layout and the first run’s styling. Excludes notes, headers and images. Check translation quality and overflow. |
-| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
+| `create_project_timeline` | Create a weekly Excel Gantt chart from Task, Start, End and optional Owner, or Công việc, Bắt đầu, Kết thúc and Người phụ trách. Use ISO dates. Equal start and end dates mark milestones. Limit 300 rows and 104 weeks. |
 | `create_report (executive)` | Combine up to eight documents or tables and five research excerpts into a Word briefing. Check the short previews and numeric totals. Use a single currency per input. |
 
 For translation, chat uses the active model for each distinct paragraph, with limits of
 40 paragraphs and 3,000 source characters per request. Native MCP clients first call
 `translate_document` with `file_id` and `language` to obtain the ordered segments.
 Translate these in the client model, then call again with the same arguments and a
-`translations` array. The server validates segment counts and digit sequences before saving.
+`translations` array. The server checks the number of segments, and that each has the numbers of its paragraph, before saving.
+“Ngày 5 tháng 3” may become “March 5”.
 All edits create copies. Review time commitments, financial amounts and translated text.
 
 ## Test the integration
