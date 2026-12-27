@@ -35,6 +35,7 @@
 - Add a column with a part of another one, such as “Thêm cột VAT bằng 10% của Số tiền”, or an empty one, such as “Thêm cột Ghi chú”.
 - Delete columns of a workbook, or all but the named ones: “Xóa cột Ngày”, “Keep only the Code and Amount columns”. The Office steps could only hide columns, and for “Xóa cột Ngày” a small model hid all the others.
 - Read amounts in words: “under a million”, “dưới nửa triệu”. “Export orders with an amount under a million that were paid” saved every paid order.
+- Keep both conditions of “Lọc mấy đơn của chị Giang trong tháng 6”, and read “khách còn nợ”, “chưa trả tiền” and “customers who still owe us” as the unpaid ones. The file could have the orders of other months.
 - Hide the phone numbers or email addresses of a PDF without naming each. The server looked for the words “phone number” in the file.
 - Find the partner of a row in another table, or an invoice in a list of payments, when its name or number has other capitals or spaces there, as Excel does.
 - Hide all of a text in a redacted PDF. A number or a word that a hyphen divides at the end of a line stayed readable, and so did names whose accents are characters of their own.
