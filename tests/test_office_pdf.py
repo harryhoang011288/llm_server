@@ -174,9 +174,17 @@ def test_pages_to_rotate(request_, chosen, save, angle):
     assert (bound["pages"], bound.get("save"), bound["rotate"], bound["single_pdf"]) == (chosen, save, angle, True)
 
 
-@pytest.mark.parametrize("request_", ["Don't delete page 3", "Remove the page numbers", "Remove the table on page 2", "Why is page 3 rotated?"])
+@pytest.mark.parametrize("request_", ["Don't delete page 3", "Remove the page numbers", "Remove the table on page 2", "Why is page 3 rotated?", "Bỏ qua trang 1, tóm tắt phần còn lại", "Has page 3 been removed?"])
 def test_no_pages_are_taken_out(request_):
     assert not plan(request_) or "pdf_split" not in plan(request_).requested
+
+
+@pytest.mark.parametrize("name, request_", [
+    ("A.pdf", "Skip page 1 and summarize the rest"), ("A.pdf", "Bỏ qua trang 1, tóm tắt phần còn lại"), ("A.pdf", "Read the PDF except page 2"), ("A.pptx", "Summarize all slides except slide 2"),
+    ("A.pptx", "Skip slide 1 and read the rest"), ("A.pptx", "Tóm tắt các slide trừ slide 2")])
+def test_a_page_to_leave_out_is_not_the_one_to_read(name, request_):
+    """"Summarize all slides except slide 2" was answered with slide 2 alone. Normal chat has the text of the whole file."""
+    assert plan(request_, name) is None
 
 
 def test_the_other_pages_stay(store):

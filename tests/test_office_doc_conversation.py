@@ -45,7 +45,8 @@ def test_text_at_the_end(question, text):
     assert (args["target"], args.get("text")) == ("end", text)
 
 
-@pytest.mark.parametrize("question", ["Add a comment at the end of the contract: check this", "Add a table at the end", "Thêm câu này vào cuối đoạn 2: Cảm ơn"])
+@pytest.mark.parametrize("question", ["Add a comment at the end of the contract: check this", "Add a table at the end", "Thêm câu này vào cuối đoạn 2: Cảm ơn",
+                                      "Summarize it and add your opinion at the end", "Did they write anything at the end?", "Tóm tắt rồi ghi nguồn ở cuối"])
 def test_other_things_at_the_end(question):
     chat = plan(question, "Contract.docx")
     assert not chat or "word_edit" not in chat.requested or binding(chat, "word_edit").get("target") != "end"
