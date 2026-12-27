@@ -212,8 +212,8 @@ def _plain(text):
             rf"(?:write|format|viết) ([0-9]{{1,64}}) (?:as exactly|dưới dạng đúng) ({_NUMERIC_WIDTH}) "
             r"(?:digits, (?:padding|pad) on the left with zeros|chữ số, thêm số 0 bên trái)"
             r"(?:\. (?:no other text|không ghi gì thêm))?", text, re.I):
-        width = int(m[2]) if m[2].isdigit() else _WIDTHS[m[2].casefold()]
-        if len(m[1]) <= width <= 64:
+        width = int(m[2]) if m[2].isdigit() else _WIDTHS.get(m[2].casefold())
+        if width is not None and len(m[1]) <= width <= 64:
             return m[1].zfill(width)
     if m := re.fullmatch(
             rf"(.+)\. {_ONLY}(?:value of |giá trị (?:của )?)?({_KEY})(?:\. preserve trailing zeros|"

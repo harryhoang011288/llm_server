@@ -3,10 +3,18 @@ import re
 
 from .office_intent import mask_literals
 
-_BAN = (r"(?:without (?:using |calling )?(?:any )?tools?|no tools?(?: allowed)?|"
-        r"(?:do not|don['’]t|never) (?:use|call|invoke) (?:any )?tools?|"
-        r"không (?:được )?(?:dùng|sử dụng|gọi) (?:bất kỳ )?công cụ(?: nào)?)")
-_EXCLUDE = re.compile(rf"\b{_BAN}\b(?=[\s.,!?]|$)", re.I)
+_DIRECT = (r"(?:without (?:using|calling|invoking) (?:any )?tools?|"
+           r"(?:do not|don['’]t|never) (?:use|call|invoke) (?:any )?tools?|"
+           r"không (?:được )?(?:dùng|sử dụng|gọi) (?:bất kỳ )?công cụ(?: nào)?)")
+_SHORT = r"(?:without (?:any )?tools?|no tools?(?: allowed)?)"
+_BAN = rf"(?:{_DIRECT}|{_SHORT})"
+# A product description such as "requires no tools for assembly" is data.
+# Require a directive boundary or a response verb for the abbreviated ban.
+_EXCLUDE = re.compile(
+    rf"\b{_DIRECT}\b|(?<=[0-9)]) without (?:any )?tools?\b|"
+    r"(?:^\s*|[.,;:!?\n]\s*|\b(?:answer|respond|reply|solve|calculate|explain)"
+    rf"(?: (?:this|it|the question))? )(?:please )?{_SHORT}\b"
+    r"(?=\s*(?:$|[.,;:!?]|\n)| (?:please|answer|respond|reply|solve|calculate|explain|copy|return)\b)", re.I)
 _NO_MATH = re.compile(r"\b(?:(?:do not|don['’]t|never) (?:calculate|evaluate|compute)|"
                       r"without (?:calculating|evaluating)|không (?:được )?tính)(?: it)?[.!]?$", re.I)
 _CODE = re.compile(

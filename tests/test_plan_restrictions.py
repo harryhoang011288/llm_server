@@ -80,3 +80,24 @@ def test_masked_input_stays_out_of_the_answer_even_when_output_is_capped(tools):
     assert "lee@example.org" not in str(frames)
     limited = run(tools, prompt, max_tokens=2)
     assert not response(limited) and limited[-1]["finish_reason"] == "length"
+
+
+@pytest.mark.parametrize("prompt", [
+    "No tools. Just explain it.", "Could you answer this without tools?", "Please solve it without any tools.",
+    "How much is (13 + 27) without tools?", "No tools allowed, thanks.", "Without tools, give the result.", "Explain this. Please don't use any tools.",
+])
+def test_abbreviated_prohibitions_in_a_directive(prompt):
+    assert exclude_tools(prompt)
+
+
+@pytest.mark.parametrize("prompt", [
+    "Search the web for a desk that requires no tools for assembly.",
+    "Use the database to see which technicians have no tools assigned.",
+    "Find a shelf that can be assembled without tools.",
+    "No tools are required for this desk. Check online prices.",
+])
+def test_descriptions_of_equipment_do_not_remove_server_tools(tools, prompt):
+    assert not exclude_tools(prompt)
+    backend = Script("OK", "[]", "OK", "[]")
+    run(tools[:1], prompt, backend=backend, web=True)
+    assert any(s["function"]["name"] == "web_search" for _, opts in backend.calls for s in opts.get("tools", ()))

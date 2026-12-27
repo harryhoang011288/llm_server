@@ -109,3 +109,10 @@ def test_exact_serialization(prompt, expected):
 ])
 def test_unknown_fields_conflicts_and_extra_steps_defer(prompt):
     assert render_fields(prompt, True) is None
+
+
+def test_unknown_unicode_width_spelling_falls_back_in_auto_mode():
+    from llmserver.planning import choose_mode
+    text = "WRITE 8 AS EXACTLY SİX DIGITS, PADDING ON THE LEFT WITH ZEROS."
+    assert render_fields(text, True) is None
+    assert choose_mode([{"role": "user", "content": text}], "auto") == "fast"
