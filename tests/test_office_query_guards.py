@@ -22,7 +22,6 @@ HEADERS = ("Region", "Sales", "Price", "Status")
     'Filter rows whose Region is "North" and "East".',
     "Filter rows where Region is North and East.",
     "Lọc các hàng có Region là “Bắc” và “Đông”.",
-    "Filter Sales > 100 and Price between 20 and 50.",
     "Filter Sales above 1 000.",
     "Lọc Sales trên 1 000.",
     "Lọc Sales ít nhất 2,5.",
@@ -38,10 +37,16 @@ def test_do_not_dispatch_partial_query(prompt):
 def test_amounts_in_words(prompt):
     chat = plan(prompt, csv=",".join(HEADERS) + "\nWest,12,4,OK\n")
     step = chat.spec("data_filter")[1]
-    assert (step["column"], step["operation"], step["value"]) == ("Sales", "gt", "2000000")
+    step = step["query"]["filters"][0] if "query" in step else step
+    assert (step["column"], step.get("operator") or step["operation"], step["value"]) == ("Sales", "gt", "2000000")
     chat = plan(prompt, csv="Region,Sales (million),Price\nWest,12,4\n")       # its own unit: ask
     with pytest.raises(ValueError):
         chat.spec("data_filter")
+
+
+def test_a_range_beside_another_condition():
+    chat = plan("Filter Sales > 100 and Price between 20 and 50.", csv=",".join(HEADERS) + "\nWest,12,4,OK\n")
+    assert [(f["column"], f["operator"], f["value"]) for f in chat.spec("data_filter")[1]["query"]["filters"]] == [("Sales", "gt", "100"), ("Price", "gte", "20"), ("Price", "lte", "50")]
 
 
 def test_longest_matching_header_is_still_supported():

@@ -91,6 +91,10 @@ def condition(clause, locale, columns=None):
         require(len(clause) == 2, "Blank checks take only column and operator.")
         return lambda v: (v in BLANK) == (op == "blank")
     literal = clause.get("value")
+    if op in ("in", "not_in"):
+        require(isinstance(literal, list) and 1 <= len(literal) <= 50 and "type" not in clause, "Use in or not_in with a list of one to fifty values.")
+        tests = [condition({**clause, "operator": "eq", "value": v}, locale, columns) for v in literal]
+        return lambda v: any(test(v) for test in tests) == (op == "in")
     require(type(literal) in (str, int, float) and literal != "" and isinstance(op, str)
             and (op in COMPARISONS or op == "contains"), "Supply a supported operator and filter value.")
     if not isinstance(literal, str):
@@ -126,6 +130,9 @@ def condition(clause, locale, columns=None):
 
 def _hits(clause, q, columns, rows):
     """For each row whether it meets the clause."""
+    if clause["operator"] in ("in", "not_in"):      # without its status, an order isn't a cancelled one
+        found = [_hits({**clause, "operator": "eq", "value": v}, q, columns, rows) for v in clause["value"]]
+        return [any(hits) == (clause["operator"] == "in") for hits in zip(*found)]
     test, pos = condition(clause, q.get("locale"), columns), index(columns.headers, clause["column"])
     if clause["operator"] in ("eq", "ne") and "type" not in clause and not q.get("locale"):
         # Without a type or a locale, the column shows how to read it.
@@ -154,7 +161,7 @@ def load_source(store, file_id, sheet, q, prefix="", *, resolve_headers=False):
         options["arithmetic"] = True
     headers, rows = table(store, file_id, sheet, **options)
     check_cells(rows, headers)
-    rows, left_out = details(headers, rows, *(c.get("value") for c in q.get("filters", ())))
+    rows, left_out = details(headers, rows, *(v for c in q.get("filters", ()) for v in (c["value"] if isinstance(c.get("value"), list) else [c.get("value")])))
     columns = Columns(headers, rows, q.get("locale", ""), q.get("vietnamese", False))
     columns.notes.append(left_out)
     if resolve_headers:

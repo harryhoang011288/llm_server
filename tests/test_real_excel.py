@@ -78,6 +78,11 @@ def test_files_saved_by_excel_can_be_edited(book, change):
         assert ws.print_area.endswith("$A$1:$D$5")
 
 
+def test_a_column_is_removed_from_a_file_of_excel(book):
+    ws = openpyxl.load_workbook(BytesIO(edit(as_excel(book), kind="remove_columns", columns=["Hàng"])[1])).active
+    assert [c.value for c in ws["C"]][:4] == ["Tiền", "=A2*B2", "=A3*B3", "=SUM(C2:C3)"] and ws.print_area.endswith("$A$1:$C$4")
+
+
 def test_a_change_of_the_looks_keeps_the_results(book):
     """A phone or a mail preview shows only saved results."""
     for change in (dict(kind="style", range="A1:D1", bold=True), dict(kind="mark_cells", column="Tiền", operator="gt", value=49000, color="red"),

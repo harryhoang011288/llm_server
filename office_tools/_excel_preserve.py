@@ -66,7 +66,7 @@ def inspect(parts, changes):
         require(not any(SHEET_RELS.fullmatch(k) for k in parts), "Unsupported worksheet links.")
         return None
     require(len(objects) <= 200, "Too many drawing or table parts.")
-    require(all(c["kind"] not in ("remove_rows", "sort_rows", "rename_sheet", "add_column", "chart", "dashboard")
+    require(all(c["kind"] not in ("remove_rows", "remove_columns", "sort_rows", "rename_sheet", "add_column", "chart", "dashboard")
                 for c in changes), "Keep existing drawings, chart sources and table ranges fixed.")
     for name, raw in objects.items():
         if name.startswith("xl/drawings/drawing"):

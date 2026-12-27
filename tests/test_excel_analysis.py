@@ -42,6 +42,7 @@ def sales(tmp_path):
 
 
 def export(store, fid, query, sheet="Sales", other=""):
+    sheet = "" if store.get(fid)["name"].endswith(".csv") else sheet
     result = transform(store, fid, sheet, "Report.xlsx", query, other)
     raw = store.read(result["file_id"], {"xlsx"})
     args = dict(file_id=fid, sheet=sheet, query=query, other_file_id=other)
@@ -129,6 +130,28 @@ def test_compare_and_consolidate_align_headers(sales):
     assert export(store, a, dict(kind="consolidate"), "", b)[-1] == ("04", "32")
 
 
+def test_keys_in_several_spellings(sales):
+    """As for a lookup in Excel: "hà nội " found no region, and invoice inv-1 was both missing and new."""
+    store, _ = sales
+    a = upload(store, "A.csv", "Code,City,Cost\nINV-1,Hà Nội,10\nINV-2,hà nội ,20\n".encode())
+    zones = upload(store, "Zones.csv", "Town,Zone\nHÀ NỘI,North\n".encode())
+    assert [r[-1] for r in export(store, a, dict(kind="join", key="City", other_key="Town", how="left"), other=zones)] == ["Zone", "North", "North"]
+    b = upload(store, "B.csv", "Code,City,Cost\ninv-1,Hà Nội,10\nInv-2 ,hà nội ,25\nINV-3,Huế,1\n".encode())
+    assert export(store, a, dict(kind="compare", key="Code"), other=b)[1:] == [("INV-2", "Changed", "Cost", "20", "25"), ("INV-3", "Added", None, None, None)]
+    assert [r[:2] for r in export(store, a, dict(kind="reconcile", key="Code", column="Cost"), other=b)[1:]] == [("INV-1", "Matched"), ("INV-2", "Mismatch"), ("INV-3", "Added")]
+    both = upload(store, "Both.csv", b"Code,City,Cost\nINV-1,Hue,10\ninv-1,Hue,11\n")        # codes that differ in nothing else
+    assert export(store, both, dict(kind="compare", key="Code"), other=upload(store, "C.csv", b"Code,City,Cost\nINV-1,Hue,10\ninv-1,Hue,12\n"))[1:] == [("inv-1", "Changed", "Cost", "11", "12")]
+
+
+def test_one_of_several_values(sales):
+    """Beside another condition, "from Huế or Hà Nội" had to be two requests."""
+    store, fid = sales
+    where = lambda *filters, **more: [row[0] for row in export(store, fid, dict(kind="filter", filters=[dict(column=c, operator=o, value=v) for c, o, v in filters], **more))[1:]]
+    assert where(("Agent", "in", ["an", "Linh"]), ("Paid", "gt", 100)) == ["02", "03"] and where(("Agent", "not_in", ["An"])) == ["03", "04"]
+    assert where(("Paid", "in", ["100", "200"])) == ["01", "03"] and where(("Paid", "not_in", ["100", "200"])) == ["02", "04"]       # an empty cell is none of them
+    assert where(("Agent", "in", ["An"]), ("City", "in", ["Huế"]), match="any") == ["01", "02", "03"] and where(("Agent", "in", ["An", "Linh"]), exclude=True) == ["04"]
+
+
 def test_reject_corrupt_export_and_missing_right_file(sales):
     store, fid = sales
     q = dict(kind="filter", sort_by="ID")
@@ -150,6 +173,8 @@ def test_reject_corrupt_export_and_missing_right_file(sales):
     {"kind": "filter", "filters": [{"column": "Cost", "operator": "gt", "value": "1,000"}]},
     {"kind": "filter", "filters": [{"column": "Cost", "operator": "nonblank"}] * 9},
     {"kind": "filter", "filters": [{"column": "Cost", "operator": "contains", "value": []}]},
+    {"kind": "filter", "filters": [{"column": "Cost", "operator": "in", "value": []}]}, {"kind": "filter", "filters": [{"column": "Cost", "operator": "in", "value": "A"}]},
+    {"kind": "filter", "filters": [{"column": "Cost", "operator": "not_in"}]}, {"kind": "filter", "filters": [{"column": "Cost", "operator": "in", "value": ["A", ["B"]]}]},
     {"kind": "filter", "filters": [{"column": "Date", "operator": "lt", "value": "2026-02-30", "type": "date"}]},
     {"kind": "pivot", "pivot_by": "X", "group_by": ["X"], "column": "Y"},
     {"kind": "filter", "sort_by": "Cost", "limit": True},

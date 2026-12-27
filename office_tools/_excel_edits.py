@@ -142,15 +142,15 @@ def _load(data, parts, changes):
                 if tag == "cfRule":
                     conditions += 1
                 if tag in ("dataValidations", "conditionalFormatting"):
-                    require(changes[0]["kind"] not in ("sort_rows", "remove_rows", "rename_sheet"),
-                            "Do not move rows or rename sheets containing validation or conditional rules.")
+                    require(changes[0]["kind"] not in ("sort_rows", "remove_rows", "remove_columns", "rename_sheet"),
+                            "Do not move rows or columns or rename sheets containing validation or conditional rules.")
                 lost = _LOST.get(tag)
                 if tag == "extLst" and (path == "xl/workbook.xml" or all("/mac/excel/" in ext.get("uri", "") for ext in node)):
                     lost = ""       # Excel adds these to every file
                 if tag == "f" and node.get("t", "normal") not in ("normal", "shared"):
                     lost = "formulas over several cells"
                 if tag == "definedName" and not node.get("name", "").startswith("_xlnm.") and (
-                        changes[0]["kind"] in ("remove_rows", "add_row", "rename_sheet")):
+                        changes[0]["kind"] in ("remove_rows", "remove_columns", "add_row", "rename_sheet")):
                     lost = "names for its cells"
                 require(not lost, f"This workbook has {lost}, which this change would lose or break. Use a copy without them.")
                 if tag == "c":
