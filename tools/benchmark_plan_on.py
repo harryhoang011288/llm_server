@@ -1,5 +1,6 @@
 """Run synthetic requests through Answer Plan On using a local llama.cpp model."""
 import argparse
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import json
 import re
@@ -9,7 +10,7 @@ import threading
 from time import perf_counter
 from unittest.mock import patch
 
-from llmserver import state, tool_loop
+from llmserver import lookups, state, tool_loop
 from llmserver.knowledge import KnowledgeBase
 from llmserver.backends import LlamaServerBackend
 from llmserver.plan_metrics import Sample
@@ -273,6 +274,28 @@ def measure(case, backend, catalog, continuations=None, seconds=None):
                 assessment=assessment.get("state"), notes=assessment.get("notes", []))
 
 
+@contextmanager
+def web_fixture(name, data, replay):
+    """Freeze only the network response. Query generation, dispatch and verification still run."""
+    live = lookups.web_search
+    missing = []
+
+    def search(queries):
+        key = json.dumps([name, queries], sort_keys=True, ensure_ascii=False)
+        if replay:
+            if key not in data:
+                missing.append(key)
+                raise ValueError("No recorded results for " + key)
+            return data[key]
+        data[key] = live(queries)
+        return data[key]
+
+    with patch.object(lookups, "web_search", search):
+        yield
+    if missing:  # A tool error can be caught by the plan and turn into an ordinary reply.
+        raise ValueError("Unmatched web queries in replay: " + str(missing))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--engine", required=True)
@@ -284,7 +307,14 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--continuations", type=int, help="Limit extra answer segments per request (server default if omitted)")
     p.add_argument("--seconds", type=int, help="Per-request plan time budget in seconds (default unlimited)")
+    web_mode = p.add_mutually_exclusive_group()
+    web_mode.add_argument("--record-web", type=Path, help="Save public search responses for the web suite")
+    web_mode.add_argument("--replay-web", type=Path, help="Replay exact recorded web queries without network access")
     args = p.parse_args()
+    if args.record_web or args.replay_web:
+        if args.suite != "web" or args.output.resolve() == (args.record_web or args.replay_web).resolve():
+            p.error("Web fixtures require --suite web and a separate response file")
+    evidence = json.loads(args.replay_web.read_text(encoding="utf-8")) if args.replay_web else {}
     if args.seconds is not None and not 1 <= args.seconds <= 1800:
         p.error("--seconds must be between 1 and 1800")
     if args.continuations is not None and args.continuations < 0:
@@ -303,13 +333,19 @@ def main():
             data = dict(model=engine.name, build=engine._build(), threads=args.threads, seed=args.seed,
                         planning_mode="on", context=engine.ctx, suite=args.suite,
                         continuations=args.continuations, seconds=args.seconds, rows=[])
+            if args.record_web or args.replay_web:
+                data["web_evidence"] = "replay" if args.replay_web else "live"
             for case in selected:
                 if case.documents:
                     if kb is None:
                         kb = KnowledgeBase(folder, None)
                     index_documents(kb, case)
-                with patch.object(state, "KB", kb):
+                fixture = (web_fixture(case.name, evidence, bool(args.replay_web))
+                           if args.record_web or args.replay_web else nullcontext())
+                with patch.object(state, "KB", kb), fixture:
                     row = measure(case, CountCalls(engine, args.seed), catalog, args.continuations, args.seconds)
+                if args.record_web:
+                    args.record_web.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                 data["rows"].append(row)
                 print(case.name, row["passed"], row["metrics"]["total_ms"], row["model_calls"], row["tool_calls"],
                       row["error"] or repr(row["answer"][:100]), flush=True)

@@ -712,7 +712,12 @@ def _best_of(question, t, rows, args):
         return dict(by=t.header[found], period=period, function=_question.added(args.get("function")))
 
 
+class Computed(str):
+    """Keep typed values for local checks without rounding or parsing untrusted Markdown."""
+
+
 def analyze(args, ctx):
+    computed = None
     op = str(args.get("operation") or "describe").lower().strip()
     t = load_table(ctx, args.get("file"), args.get("sheet"),args.get("range"),int(args.get("header_rows",1)))
     if t.note.startswith("INCOMPLETE"):
@@ -767,6 +772,8 @@ def analyze(args, ctx):
         read.append(col)
         vals = [r[col] for r in rows] if col is not None else [1 for _ in rows]
         res = aggregate(vals, func) if col is not None else len(rows)
+        if func == "sum" and col is not None and t.header[col] == args.get("column"):
+            computed = res
         label = f"{func} of {t.header[col]}" if col is not None else "number of rows"
         text = f"{head}\n\n{label}{where_txt}: **{_fmt(res) if res is not None else 'no numbers in that column'}**"
         if col is not None and func not in ("count", "count_distinct"):
@@ -799,6 +806,9 @@ def analyze(args, ctx):
             vname = f"{func} of {t.header[col]}" if col is not None else "rows"
             text = head + "\n\n" + md_table([t.header[by] + (f" ({period})" if period else ""), vname, "rows"],
                                             [[k, _fmt(v), f"{n:,}"] for k, v, n in shown])
+            if (func == "sum" and t.header[col] == args.get("column") and t.header[by] == args.get("by")
+                    and all(str(row[by]).strip() == _text(row[by]) for row in rows)):
+                computed = [(k, v) for k, v, _ in shown]
             if len(res) > len(shown):
                 notes.append(f"showing {len(shown)} of {len(res):,} groups")
             if func in ("sum", "count"):
@@ -841,6 +851,13 @@ def analyze(args, ctx):
         read += cols
         shown = sel[:limit]
         text = head + "\n\n" + md_table([t.header[c] for c in cols], [[_fmt(_num(r[c])) if isinstance(r[c], (int, float)) else _text(r[c]) for c in cols] for r in shown])
+        if (op == "rows" and len(rows) == len(cols) == 1 and args.get("columns") == [t.header[cols[0]]]):
+            computed = _num(shown[0][cols[0]])
+        if (op == "top" and ct == "number" and len(rows) == len(sel) and len(cols) == 2 and not notes
+                and t.header[col] == args.get("column") and args.get("columns") == [t.header[cols[1]]]
+                and desc and (len(sel) <= limit or _num(sel[limit][col]) != _num(sel[limit - 1][col]))):
+            computed = [str(row[cols[1]]).strip() if isinstance(row[cols[1]], str) else _text(row[cols[1]])
+                        for row in shown]
         if len(sel) > len(shown):
             notes.append(f"showing {len(shown)} of {len(sel):,} rows")
         if len(t.header) > len(cols) and not args.get("columns"):
@@ -859,6 +876,13 @@ def analyze(args, ctx):
         text+="\nServer computed over the selected rows. Check exact scope before reporting."
     if notes:
         text += "\nNote: " + "; ".join(notes) + "."
+    if (computed is not None and not t.note and not unclear and (not notes or op == "top")
+            and all(op_ == "=" and all(str(row[c]).strip().casefold() == str(val).casefold() for row in rows)
+                    for c, op_, val in conds)
+            and t.file == args.get("file") and t.sheet == (args.get("sheet") or "")):
+        result = Computed(text)
+        result.arguments, result.values = args, computed
+        return result
     return text
 
 

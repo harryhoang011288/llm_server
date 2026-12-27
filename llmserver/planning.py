@@ -308,7 +308,8 @@ class PlanOptions:
             names = {s.partition("]")[0][1:] for s in actions}
             # Recover useful steps if a small model omits an explicit lookup or export.
             if ("search_documents" in tools and not any(about(n).kind == "docs" for n in names) and
-                    re.search(r"\b(?:my documents|our documents|search documents|tài liệu của tôi)\b", text)):
+                    (direct and direct.tool == "search_documents" or
+                     re.search(r"\b(?:my documents|our documents|search documents|tài liệu của tôi)\b", text))):
                 actions.insert(int(bool(actions and actions[0].startswith("[prepare]"))),
                                "[search_documents] " + ("Tìm tài liệu liên quan" if vi else "Find relevant passages"))
             if ("web_search" in tools and "web_search" not in names and

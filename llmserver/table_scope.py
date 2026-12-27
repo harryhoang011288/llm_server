@@ -97,6 +97,7 @@ class Scope:
     required: set = field(default_factory=set)
     ranges: list = field(default_factory=list)
     header_hint: bool = False
+    headers: list = field(default_factory=list)
 
 
 def resolve(messages, files, metadata):
@@ -159,10 +160,13 @@ def resolve(messages, files, metadata):
         scope.choices["sheet"] = sheets if discovery else selected or sheets
         if multiple or selected:
             scope.required.add("sheet")
-    if discovery or scope.ranges or scope.header_hint or not headers[0] or not all(h == headers[0] for h in headers):
+    if discovery or scope.header_hint or not headers[0] or not all(h == headers[0] for h in headers):
         return scope
 
-    columns = headers[0]
+    columns = scope.headers = headers[0]
+    if scope.ranges:
+        # An arbitrary rectangle may have its own header, so don't constrain the schema.
+        return scope
     scope.choices["column"] = columns
     # A reference to the previous measure is not a second requested measure.
     request = re.split(r"\b(?:instead of|thay cho|thay vì)\b", current, maxsplit=1)[0]

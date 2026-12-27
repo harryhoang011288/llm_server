@@ -1,5 +1,7 @@
 """Exercise Answer Plan On with real local handlers and reproducible model and search responses."""
 
+from dataclasses import replace
+
 import pytest
 
 from llmserver import state
@@ -98,11 +100,10 @@ def test_truncated_answer_matching_the_key_still_fails(catalog):
 
 
 def test_attached_csv_is_actually_read(cases, catalog):
-    row, calls = run(cases["orders"], catalog, '["[analyze_table] Total Amount","[answer] Report"]',
-                     call("analyze_table", operation="total", file="Orders.csv", column="Amount"), "55")
+    row, calls = run(cases["orders"], catalog)
     assert row["tool_calls"] == 1 and row["answer"] == "55"
     assert row["assessment"] == "done" and "55" in row["events"][0]["summary"]
-    assert "55" in calls[-1][0][-1]["content"]
+    assert not calls and row["events"][0]["tool"] == "analyze_table"
 
 
 @pytest.mark.parametrize("name,options", [
@@ -169,6 +170,21 @@ def test_web_permitted_but_excluded_by_request(cases, catalog, name, reply, monk
     assert row["tool_calls"] == 0 and row["answer"] == reply
 
 
+def test_search_replay_requires_matching_case_and_query(monkeypatch):
+    data, query = {}, [{"q": "local hours", "plain": "local hours"}]
+    live = [{"title": "Transit", "snippet": "Open until 16:00."}]
+    monkeypatch.setattr(bench.lookups, "web_search", lambda _: live)
+    with bench.web_fixture("hours", data, False):
+        assert bench.lookups.web_search(query) == live
+    monkeypatch.setattr(bench.lookups, "web_search", lambda _: pytest.fail("replay made a live request"))
+    with bench.web_fixture("hours", data, True):
+        assert bench.lookups.web_search(query) == live
+    for name, changed in [("times", query), ("hours", [{"q": "new time"}])]:
+        with pytest.raises(ValueError, match="Unmatched web queries"):
+            with bench.web_fixture(name, data, True), pytest.raises(ValueError, match="No recorded results"):
+                bench.lookups.web_search(changed)
+
+
 @pytest.mark.parametrize("text,valid", [
     ("7200 [1], 8400 [2]", True), ("7200 [2], 8400 [1]", False), ("7200 [1]", False),
     ("7200 [1], 8400 [3]", False), ("7200, 8400", False), ("[7200] [8400]", False),
@@ -227,9 +243,7 @@ def test_duplicate_attempt_is_not_a_second_execution(cases, catalog, museum):
 
 
 def test_filter_changes_the_evidence(cases, catalog):
-    row, _ = run(cases["filtered"], catalog, '["[analyze_table] Find Hanoi","[answer] Report"]',
-                 call("analyze_table", operation="total", file="Orders.csv", column="Amount", where="City = Hanoi"),
-                 "18")
+    row, _ = run(cases["filtered"], catalog)
     event, = row["events"]
     assert event["tool"] == "analyze_table" and "City = Hanoi" in event["summary"]
     assert "18" in event["summary"] and row["answer"] == "18" and row["assessment"] == "done"
@@ -251,7 +265,14 @@ def test_production_port_comes_from_the_indexed_document(tmp_path, monkeypatch, 
     try:
         case = cases["doc-competing"]
         bench.index_documents(kb, case)
-        row, calls = run(case, catalog, '["[search_documents] Check port","[answer] Report"]',
+        row, calls = run(case, catalog)
+        assert row["passed"] and row["assessment"] == "done"
+        assert not calls and row["tool_calls"] == 1
+        assert row["events"][0]["results"][0]["passage"] == "Juniper101 production port is 7200."
+
+        # A custom system instruction still controls the writer.
+        custom = replace(case, history=(("system", "Preserve the user's exact format."),))
+        row, calls = run(custom, catalog, '["[search_documents] Check port","[answer] Report"]',
                          call("search_documents", query="Juniper101 production port"), "7200 [1]")
         assert row["passed"] and row["assessment"] == "done"
         assert row["events"][0]["results"][0]["passage"] == "Juniper101 production port is 7200."

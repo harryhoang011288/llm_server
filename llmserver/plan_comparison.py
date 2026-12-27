@@ -76,7 +76,7 @@ class Adjustment:
         converted = converted_answer(self.conversion, result)
         if not converted:
             return None
-        value, unit = converted.split()
+        value, _, unit = converted.partition(" ")
         value = value.replace(",", "")
         if unit == self.unit and re.fullmatch(r"-?\d{1,12}(?:\.\d{1,10})?", value):
             return f"{value} {self.operator} {self.amount}"
@@ -103,6 +103,6 @@ def adjustment(text):
     if not m or m[4] in ("K", "kelvin", "celsius", "fahrenheit") or re.fullmatch(r"[1-9]\d{0,2}\.\d{3}", m[3]):
         return None
     args = conversion_args(m[1])
-    if args and args["to_unit"] == m[4] and not m[1].rstrip().endswith((".", "!", "?")):
+    if args and args["to_unit"] == m[4] and m[1].rstrip().endswith(m[4]):
         sign = "+" if m[2].casefold() in ("add", "cộng") else "-"
         return Adjustment(m[1], sign, m[3], m[4])

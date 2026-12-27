@@ -41,6 +41,7 @@ def test_do_not_guess_undefined_fractional_or_reversed_growth(first, second):
 
 @pytest.mark.parametrize("text", ["Convert 3 km to m, then add 5 cm.", "Convert 32 °F to K, then add 40 K.",
                                   "Convert 1.000 km to m, then add 2 m.", "Convert 2 kg to g then add 1.000 g.",
+                                  "Convert 2 km to m, return only the number, then add 5 m.",
                                   "Convert 2 m to mm then add 4 mm and export to XLSX."])
 def test_incompatible_ambiguous_and_additional_steps_are_not_bound(text):
     assert adjustment(text) is None
