@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from typing import List, Optional
 
@@ -26,9 +27,15 @@ LOCKOUT_FAILURES, LOCKOUT_SECONDS = 10, 900   # wrong passwords per address -> l
 
 
 def hash_password(password: str, salt: Optional[str] = None) -> str:
-    salt = salt or secrets.token_hex(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 240_000)
+    if not salt:
+        password, salt = one_spelling(password), secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8", "surrogatepass"), bytes.fromhex(salt), 240_000)
     return f"pbkdf2${salt}${dk.hex()}"
+
+
+def one_spelling(typed: str) -> str:
+    """Windows' own Vietnamese keyboard types an accent as a character after its letter, a phone types both as one."""
+    return unicodedata.normalize("NFC", typed)
 
 
 NO_PASSWORD = f"pbkdf2${'0' * 32}${'0' * 64}"   # fits nothing: checking against it takes as long as a wrong password
@@ -39,7 +46,8 @@ def verify_password(password: str, stored: str) -> bool:
         _, salt, digest = stored.split("$")
     except ValueError:
         return False
-    return hmac.compare_digest(hash_password(password, salt).split("$")[2], digest)
+    # As typed, too: an older version kept a new password that way.
+    return any([hmac.compare_digest(hash_password(p, salt).split("$")[2], digest) for p in {one_spelling(password), password}])
 
 
 _io_counts = dict(retries=0, recovered=0, denied=0)
@@ -224,8 +232,13 @@ class Accounts:
             return self._row(self.db.execute(self.SELECT + " WHERE id = ?", (uid,)).fetchone())
 
     def by_name(self, name: str) -> Optional[dict]:
+        name = one_spelling(name.strip())
         with self.lock:
-            return self._row(self.db.execute(self.SELECT + " WHERE username = ?", (name.strip(),)).fetchone())
+            found = self.db.execute(self.SELECT + " WHERE username = ?", (name,)).fetchone()
+            if not found and not name.isascii():    # SQLite ignores capitals only from A to Z: "đạt" is "Đạt"
+                uid = next((i for i, n in self.db.execute("SELECT id, username FROM users") if n.casefold() == name.casefold()), None)
+                found = uid and self.db.execute(self.SELECT + " WHERE id = ?", (uid,)).fetchone()
+            return self._row(found)
 
     def admin(self) -> dict:
         with self.lock:
@@ -249,7 +262,7 @@ class Accounts:
 
     @staticmethod
     def check_username(name: str) -> str:
-        name = str(name or "").strip()
+        name = one_spelling(str(name or "").strip())
         if not re.fullmatch(r"[\w.\-@]{2,32}", name):
             raise ValueError("Usernames are 2-32 letters, digits, dots, dashes, @ or _")
         return name

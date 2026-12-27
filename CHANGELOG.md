@@ -36,6 +36,8 @@
 - Find the table in a PDF when the request doesn't name its page. Only the first page was read.
 - Split a PDF into all its pages with “Tách từng trang thành file riêng”, and save a single page as a PDF instead of a ZIP.
 - Say which page of a scan was read, and how to get the next one. Asked for the text of a scan, the answer had the first page and said nothing about the others.
+- Sign in with a name or a password that has Vietnamese letters from every keyboard. The one of Windows types an accent as a character of its own, so a password from a phone was wrong there, and a new account with such a name was refused. “đạt” is now also “Đạt”.
+- Change nothing about an account when its new password is too short. The other changes were saved, though the page showed an error.
 - Say what is wrong when a step can't write into merged cells, save a scan as text, or show Vietnamese letters because the Linux server has no font with them.
 - Hand a request such as “Give me a file with the 5 lowest prices” to the chat. The answer was “Specify the exact Excel action and target”.
 - Answer “So sánh doanh thu quý 2 và quý 3” when the model writes the quarter in the wrong field, or makes the same mistake for both. The reply was “I wanted to use another tool, but this reply can't make more calls”.

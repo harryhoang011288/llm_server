@@ -73,6 +73,8 @@ def test_office_steps(store):
 def test_what_the_chat_gets(tmp_path):
     (tmp_path / "input").write_bytes(workbook())
     assert "Đã thanh toán\tHuế\t5" in worker_job.run(tmp_path, {"filename": "a.xlsx", "index": False})["value"]
+    [[(_, _, text)], *_] = worker_job.run(tmp_path, {"filename": "a.xlsx", "index": True})["value"]      # a document of a collection
+    assert "Đã thanh toán" in text and "Huế" in text
 
 
 def test_other_files_stay_as_they_are():

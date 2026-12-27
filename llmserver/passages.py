@@ -7,7 +7,7 @@ from collections import Counter
 from itertools import groupby
 
 from .extract import FileError, MAX_ROWS, PICTURE_EXTS, extract_text, open_word, pdf_pages, sheet_rows
-from .raw_files import TEXT_EXTS, decode_text
+from .raw_files import TEXT_EXTS, composed, decode_text
 
 LAYOUT = 1       # raise it when passages change: documents split by an older version are indexed again at start
 SIZE = 900       # characters in a passage
@@ -557,7 +557,8 @@ def index(filename, data, read=None):
     """(its passages, the numbers of the scanned pages that are not in `read`, what else is left out)"""
     try:
         parts = blocks(filename, data, read)
-        return (split(filename, [p for p in parts if p[0] not in ("scan", "note")]), [number for kind, number in parts if kind == "scan"],
+        found = split(filename, [p for p in parts if p[0] not in ("scan", "note")])
+        return ([(page, composed(headings), composed(text)) for page, headings, text in found], [number for kind, number in parts if kind == "scan"],
                 " ".join(text for kind, text in parts if kind == "note"))
     except FileError:
         raise
