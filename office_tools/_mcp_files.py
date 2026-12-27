@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from llmserver.office_base import OfficeError, tool
-from llmserver.raw_files import TEXT_EXTS, decode_text
+from llmserver.raw_files import TEXT_EXTS, composed_office, decode_text
 from llmserver.tool_files import FileStore
 from ._fields import Chars, FileId, Offset, PageSize
 from ._mcp_ppt import load
@@ -37,7 +37,8 @@ class Store:
         ext = Path(meta["name"]).suffix.lower().lstrip(".")
         if ext not in extensions:
             raise OfficeError("WRONG_FORMAT", "Expected " + ", ".join(sorted(extensions)))
-        return Path(meta["path"]).read_bytes()
+        data = Path(meta["path"]).read_bytes()
+        return composed_office(data) if ext in ("docx", "xlsx", "pptx") else data
 
     def save(self, filename, ext, data):
         name = FileStore.clean_name(filename)

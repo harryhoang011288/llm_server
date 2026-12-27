@@ -19,7 +19,7 @@ import math
 import re
 import statistics
 
-from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, decode_text
+from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, check_zip, composed_office, decode_text
 from office_tools import _area, _dates, _details, _numbers, _question, _xlsx
 from office_tools._order import letters
 
@@ -55,7 +55,7 @@ def _attached(ctx):
             name = getattr(f, "name", "") or ""
             data = f.read() if callable(getattr(f, "read", None)) else getattr(f, "data", None)
         if data is not None:
-            out.append((name, data, None))
+            out.append((name, composed_office(data) if _ext(name) in ("xlsx", "xlsm") else data, None))
     if out:
         return out
     text = getattr(ctx, "user_text", "") or ""

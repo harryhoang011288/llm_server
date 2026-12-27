@@ -7,7 +7,7 @@ import secrets
 import sys
 
 from .extract import extract_text, page_picture, MAX_FILE_CHARS, NoImageText, NoPdfText
-from .raw_files import MAX_FILE_BYTES
+from .raw_files import MAX_FILE_BYTES, composed
 from .workers import MEMORY
 
 
@@ -19,7 +19,7 @@ def run(folder, request):
         if request["index"]:
             from .passages import index
             return {"value": index(request["filename"], data, {int(n): text for n, text in (request.get("read") or {}).items()})}
-        return {"value": extract_text(request["filename"], data)[:MAX_FILE_CHARS + 1]}
+        return {"value": composed(extract_text(request["filename"], data))[:MAX_FILE_CHARS + 1]}
 
     from .tool_registry import load_plugin, format_result
     from .tools import ToolContext
