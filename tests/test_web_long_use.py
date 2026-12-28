@@ -57,7 +57,8 @@ def test_pages_without_the_rare_words_are_not_looked_at(index):
         assert index.search("old castle number 87 summer")[0]["url"] == "https://a.org/87"
         index._readers.db = db
     match = next(a for a in asked if a.startswith("("))
-    assert '"castle"' in match.partition(") AND (")[0] and '"old"' not in match.partition(") AND (")[0]
+    needed, _, rest = match.partition(") AND (")
+    assert '"87"' in needed and '"old"' not in needed and '"old"' in rest
     assert not index.search("castle unicorn zebra")       # most of it is nowhere
 
 
