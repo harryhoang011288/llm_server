@@ -1,7 +1,7 @@
 """The server's own tools that find sources: a web search, passages of documents, whole documents. One class a tool, with
 all that a reply does with it. Its row is in chat_tools.py, the words that the page shows in static/app-tools.js."""
 import re
-from time import monotonic
+from time import gmtime, monotonic, strftime
 from typing import Tuple
 
 from . import state as shared
@@ -139,8 +139,9 @@ class WebSearch(Lookup):
             if not body.strip():
                 continue
             n = self.reply.number()
-            parts.append(f"[{n}] {r['title']}\nURL: {r['url']}\n{body}")
-            results.append({"n": n, "title": r["title"], "url": r["url"],
+            day = f"\nDate: {strftime('%Y-%m-%d', gmtime(r['published']))}" if r.get("published") else ""
+            parts.append(f"[{n}] {r['title']}\nURL: {r['url']}{day}\n{body}")
+            results.append({"n": n, "title": r["title"], "url": r["url"], **({"source": r["source"]} if r.get("source") else {}),
                             **({"passage": body[:PAGES_TEXT + 300]} if self.reply.policy else {})})
         return "\n\n".join(parts) or ("No results found. Say the search provided no evidence. "
                                       "Do not invent a citation."), results

@@ -221,3 +221,13 @@ def test_exact_output_does_not_receive_advisory_headings(prompt):
     assert "Use lowercase letters" in edited[0]["content"]
     lookup = with_plan(original, ["[web_search] Find the author", "[answer] Give initials"])
     assert "Find the author" in lookup[0]["content"]
+
+
+def test_polarity_scope_needs_a_single_unambiguous_sentence():
+    from llmserver.plan_evidence import claims
+    claim = "Atlas opened in 1998 [4]."
+    fact = "Atlas opened in 1998. "
+    assert claims(claim, {4: fact + "No tickets are sold after five. It is not accessible by car."})[0]["status"] == "matched"
+    for sentence in ("Atlas did not open that year.", "That was not true.", "In 1998 it was not ready."):
+        assert claims(claim, {4: fact + sentence})[0]["status"] == "possible contradiction"
+    assert claims(claim, {4: "Atlas was not opened in 1998."})[0]["status"] == "possible contradiction"

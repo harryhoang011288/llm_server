@@ -53,3 +53,14 @@ def test_numbered_bullet_repair_preserves_content_and_rejects_partial_lists():
     row = bench.measure(case, bench.CountCalls(engine, 42), {})
     assert row["answer"] == "- Read\n- Rest" and row["metrics"]["repairs"] == 1
     assert row["model_calls"] == 2 and row["assessment"] == "done"
+
+
+@pytest.mark.parametrize("text,value", [
+    ("Create initials from “Lê Hiền” using the first letter of each word. Uppercase only, no dots or spaces.", "LH"),
+    ("Bỏ dấu tiếng Việt cho “Đỗ Ngọc Ánh”, đổi Đ thành D và giữ nguyên cách viết hoa. Chỉ trả về kết quả.", "Do Ngoc Anh"),
+    ("Replace all pipes in “Oak|Elm|Pine|Ash” with line breaks. Return only the 4 lines.", "Oak\nElm\nPine\nAsh"),
+    ("Replace both pipes in “Oak|Elm|Pine|Ash” with line breaks. Return only the 4 lines.", None),
+    ("Make initials for “Anna-Marie Lee” from the first letter of each word. Uppercase only, no dots or spaces.", None),
+])
+def test_complete_orthographic_edits(text, value):
+    assert exact_output(text, False) == value

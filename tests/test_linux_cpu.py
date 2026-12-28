@@ -296,7 +296,7 @@ def test_keep_data_preserves_nested_and_aliased_folders(tmp_path, layout):
 def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
     """--data-dir and the backup folder may be folders that hold the user's other files."""
     inst, data, backups = tmp_path / "inst", tmp_path / "data", tmp_path / "nas"
-    for d in (inst, data / "models", data / "logs", data / "files", backups):
+    for d in (inst, data / "models", data / "logs", data / "files", data / "search", backups):
         d.mkdir(parents=True)
     shutil.copy(INSTALL_SH.parent.parent / "linux" / "uninstall.sh", inst)
     (inst / "venv" / "bin").mkdir(parents=True)
@@ -315,7 +315,7 @@ def test_linux_uninstall_deletes_only_its_own_files(tmp_path, shared):
                        env={**os.environ, "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "xdg")}, timeout=60)
     assert r.returncode == 0 and not inst.exists(), r.stderr
     if shared:
-        assert sorted(p.name for p in data.iterdir()) == ["files", "logs", "models", "thesis.docx"]
+        assert sorted(p.name for p in data.iterdir()) == ["files", "logs", "models", "search", "thesis.docx"]
         assert (data / "files" / "photo.jpg").exists() and "left for you" in r.stdout
         assert [p.name for p in backups.iterdir()] == ["photos.zip"]
     else:

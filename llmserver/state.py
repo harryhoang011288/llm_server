@@ -5,7 +5,8 @@ Modules import this as `from . import state as shared` and use shared.KB, shared
 
 import os
 
-SETTINGS = {"brave_api_key": os.environ.get("BRAVE_API_KEY", "")}  # filled from the settings file
+SETTINGS = {"brave_api_key": os.environ.get("BRAVE_API_KEY", ""), "search_backup": True}  # filled from the settings file
+OWN_SEARCH = None  # the server's own web index as a search engine (web_answers.OwnSearch), set at startup
 KB = None  # the server's KnowledgeBase, set at startup
 TOOLS = None             # the server's ToolRegistry, set at startup
 FILES = None  # the server's FileStore, set at startup

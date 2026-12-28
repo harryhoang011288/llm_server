@@ -52,11 +52,11 @@ delete_data() {
         n=${p##*/}
         case "$n" in
             config.json|config.json.*|accounts.db|accounts.db-*|before-restore-*) rm -rf "$p" ;;
-            models|knowledge|logs|tools|files|caddy|backups|.cache|.config|.local|.nv|lost+found) ;;
+            models|knowledge|logs|tools|files|search|caddy|backups|.cache|.config|.local|.nv|lost+found) ;;
             *) if [ -e "$p" ] || [ -L "$p" ]; then shared=1; fi ;;
         esac
     done
-    for n in models knowledge logs tools files caddy backups .cache .config .local .nv; do
+    for n in models knowledge logs tools files search caddy backups .cache .config .local .nv; do
         [ -e "$DATA/$n" ] || continue
         if [ -z "$shared" ]; then rm -rf "${DATA:?}/$n"; else left="$left $DATA/$n"; fi
     done

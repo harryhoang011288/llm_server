@@ -320,7 +320,9 @@ const taskProgress = (() => {
         link.target = "_blank";
         link.rel = "noopener noreferrer";
         link.textContent = "[" + source.n + "] " + source.title;
+        const finder = { index: "your web index", duckduckgo: "DuckDuckGo", brave: "Brave" }[source.source];
         lines.push(link);
+        if (finder) lines.push("Found by " + finder);
         if (source.passage) lines.push(shorten(source.passage, 320));
       }
       for (const file of event.files || []) {

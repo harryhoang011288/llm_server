@@ -1,4 +1,5 @@
 """Continue one planned answer without replaying tools."""
+import json
 import re
 
 import httpx
@@ -76,6 +77,41 @@ def _stalled(prefix):
     return len(set(phrases[-92:])) <= 46 and len(set(phrases[-36:]).difference(phrases[:-36])) <= 2
 
 
+def _numbered_loop(question, prefix):
+    """Stop a numbered prose loop only after the explicit word target is already exceeded."""
+    if len(question) > 600 or len(prefix) < 800 or re.search(
+            r"\b(?:repeat|identical|same|copy|translate|template|at least|minimum|lặp|giống|sao chép|dịch|ít nhất)\b",
+            question, re.I):
+        return False
+    targets = re.findall(r"(?<![\d.,])([1-9][0-9]{2,4})[ -](?:words?|từ)\b", question, re.I)
+    if len(targets) != 1 or len(prefix.split(None, int(targets[0]))) <= int(targets[0]):
+        return False
+    tail = prefix[-6000:]
+    if "\x60\x60\x60" in tail or "|" in tail:
+        return False
+    blocks = [" ".join(b.split()) for b in re.split(r"(?m)^[0-9]{1,5}[.)] +", tail)]
+    # Drop only list markers. Every amount and word inside a block must match.
+    return (len(blocks) >= 6 and len(blocks[-2]) >= 120 and len(set(blocks[-5:-1])) == 1
+            and blocks[-2].startswith(blocks[-1]))
+
+
+def _restarted_json(question, prefix):
+    """Detect two identical top-level replies, never repetitions inside a single array or record."""
+    if (len(question) > 640 or len(prefix) > 24000 or not re.search(
+            r"\b(?:only (?:valid )?json|json only|chỉ (?:ghi|trả về) (?:mảng )?json)\b", question, re.I)
+            or long_form(question) or re.search(
+                r"\b(?:lines?|ndjson|jsonl|repeat|stream|sequence|examples?|từng|mỗi|lặp|dòng)\b", question, re.I)):
+        return False
+    text = prefix.lstrip()
+    if not text.startswith(("{", "[")):
+        return False
+    try:
+        _, end = json.JSONDecoder().raw_decode(text)
+    except (ValueError, RecursionError):
+        return False
+    return text[end:].lstrip().startswith(text[:end])
+
+
 def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, attempts, question):
     """Keep the original tool transcript and just one growing assistant prefix.
 
@@ -94,7 +130,8 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
     for attempt in attempts:
         if cancel.is_set() or getattr(backend, "remaining", None) == 0:
             break
-        if short and _stalled(prefix):
+        if ((short and _stalled(prefix)) or _restarted_json(question, prefix)
+                or _numbered_loop(question, prefix)):
             break
         messages = [*prompt, {"role": "assistant", "content": prefix}] if prefix else prompt
         limit = _allowance(backend, messages, stats, opts.get("max_tokens") or 512, prefix)

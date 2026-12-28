@@ -42,7 +42,8 @@ server: `accounts.db` lives next to it.
   (docx/xlsx/pptx from Markdown, download button), `analyze_table` (exact sums/group/pivot over an
   attached xlsx/csv),
   `convert_units` (pint), `convert_currency` (free rates feed, needs web).
-- **Web search** (Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
+- **Web search** (the server's own index of websites that it visits, once an admin starts it; when that finds too little,
+  Brave with a key, else DuckDuckGo) and **knowledge base** (embeddings + FTS5, RRF),
   both as tools the model chooses to call; cited as [n].
 - **Accounts**: the PC is admin without login; members with passwords, private chats, daily limits of their own or from a named role.
 - **APIs**: OpenAI-compatible `/v1/*`, Ollama-compatible `/api/*`; per-app keys owned by a user.
@@ -80,7 +81,8 @@ a change there (names in `llmserver/` stand without the folder):
 | Chat tools | `chat_tools.py`, `lookups.py`, `tool_*.py`, `tools.py`, `builtin_tools.py`, `table_scope.py`, `accents.py`, `office_tools/*.py` | `test_chat_tools.py`, `test_tool*.py`, `test_office_tools.py`, `test_number_styles.py`, `test_loose_accents.py` |
 | SQL Server tables | `sql_server.py` (connection, login, rights), `sql_tool.py` (what the model is offered), `sql_lookup.py` (the answer), `api_database.py` | `test_sql_server.py`, `test_question.py`; `test_sql_server_real.py` needs LocalDB (Windows) |
 | Answer plans | `planning.py`, `plan_*.py` | `test_plan_*.py`, `test_adaptive_plans.py`, `test_task_plan.py`, `test_verification.py` |
-| Web search, knowledge base | `websearch.py`, `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `word_text.py`, `raw_files.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_reading_files.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
+| Web search | `websearch.py` (queries, the backup engines, `safe_get`), `web_answers.py` (what the own index says, and if that is enough), `web_index.py` (the file), `web_crawler.py` (visits), `robots.py`, `web_pages.py` (reads a page), `web_ranking.py`, `web_settings.py`, `api_search.py` | `test_web_index.py`, `test_search_models_kb.py`, `test_units.py`; `tools/benchmark_search.py` asks real websites |
+| Knowledge base | `knowledge.py`, `knowledge_mcp.py`, `library.py`, `passages.py`, `grounding.py`, `folders.py`, `scans.py`, `windows_ocr.py`, `extract.py`, `word_text.py`, `raw_files.py`, `embeddings.py` | `test_search_models_kb.py`, `test_library.py`, `test_passages.py`, `test_folders.py`, `test_scans.py`, `test_reading_files.py`, `test_knowledge_mcp.py`, `test_throughput.py`, `test_robustness.py` |
 | Office steps and `/mcp` | `office_*.py`, `office_tools/_*.py` | `test_office_*.py`, `test_excel_*.py`, `test_workbook.py`, `test_word_steps.py`, `test_long_files.py`, `test_translation.py`, `test_business_steps.py` |
 | Engine and models | `backends.py`, `draft.py`, `tuning.py`, `models.py`, `takeover.py` | `test_ops.py`, `test_linux_cpu.py`, `test_draft_selfcheck.py`, `test_vision_file.py`, `test_takeover.py`, `test_tuning.py` |
 | Keeping it running | `selfcheck.py`, `monitoring.py`, `db_metrics.py`, `backups.py`, `releases.py`, `handover.py`, `windows/supervise.py` (the outer watchdog, on Linux too), `windows/tray.py` | `test_ops.py`, `test_backups.py`, `test_releases.py`, `test_handover.py`, `test_monitoring.py` |
@@ -162,13 +164,15 @@ and Windows Server: weekly, and when installer files change), `newest.yml` and `
   cross-site/same-site (except GET/HEAD navigations). Otherwise it falls through to key/session,
   else `403`. CORS stays `*` without credentials, for key-based browser apps. Keep every GET
   endpoint free of side effects: cross-site navigations still count as local.
-- **Web search page fetches** go through `safe_get()`: http(s) only, every DNS answer must pass
+- **Web search page fetches** go through `safe_get()`, those of the web index too: http(s) only, every DNS answer must pass
   `public_ip()` (no loopback/private/link-local/CGNAT-Tailscale/…, incl. IPv6-wrapped), the
   connection is pinned to the checked IP (Host + SNI kept), redirects followed by hand (≤5) and
   re-checked, no system proxy. Never fetch a URL from the web with plain `httpx.get`.
 - Other env overrides (used by tests): `HF_ENDPOINT`, `BRAVE_ENDPOINT`, `DDG_ENDPOINT`,
   `LLM_TAILSCALE`, `LLM_INSTALL_DIR` (supervise.py), `LLM_GITHUB_API` (tray), `LLM_NEW_PASSWORD`,
-  `LLM_FETCH_ALLOW_PRIVATE` (`ip:port` list that `safe_get` may fetch although private; tests only).
+  `LLM_FETCH_ALLOW_PRIVATE` (`ip:port` list that `safe_get` may fetch although private; tests only),
+  `LLM_CRAWL_PAUSE`, `LLM_TOP_LIST` (the web index).
+- **The web index keeps to each website's robots.txt** and never works around a bot check, a sign-in or a refusal (§9.3).
 
 ## Key decisions (why it is this way)
 

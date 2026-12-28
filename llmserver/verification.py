@@ -8,6 +8,7 @@ import httpx
 
 from .builtin_tools import calculate
 from .office_intent import action_text
+from .plan_choices import clean_label
 from .plan_output import numbered_bullets
 from .plan_evidence import converted_answer, evidence_report
 from .plan_requirements import format_validator, requirements, strict_json, web_intent
@@ -98,6 +99,8 @@ class AnswerCheck:
         self.units = []
         self.unit_number = None
         self.sources = {}
+        self.choices = ()
+        self.projection = None
         self.files = []
         self.normalize_bullets = False
         self.completed_tools = set()
@@ -144,7 +147,7 @@ class AnswerCheck:
                 self.sources[row["n"]] = row.get("passage", "")
 
     def format_requested(self):
-        return (self.response_format or self.ranking is not None or self.percentage is not None
+        return (self.response_format or self.choices or self.ranking is not None or self.percentage is not None
                 or self.units or self.unit_number or self.requirements.parts
                 or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
                              r"cite|trích dẫn|sources?|nguồn|in vietnamese|in english|bằng tiếng)\b", self.prompt, re.I))
@@ -179,6 +182,8 @@ class AnswerCheck:
         if "<think>" in text:
             return []
         notes = []
+        if self.choices and not clean_label(self.choices, text):
+            notes.append("Use just one of the requested labels: " + ", ".join(self.choices) + ".")
         if not self.conforms(text):
             notes.append("Could not verify the requested JSON response format.")
         if self.ranking and re.sub(r"\s*,\s*", ",", text.strip()) != self.ranking:
@@ -245,7 +250,7 @@ class AnswerCheck:
             evidence = {n for i in ids for n in re.findall(r"\b\d+(?:[.,]\d+)*\b", self.sources[i])}
             if nums - evidence:
                 notes.append("A number was not found in the cited passages. Check the source or calculation.")
-        if not cited:
+        if not cited and text.strip() != self.projection:
             notes.append("Sources were retrieved but this reply has no inline references.")
         return list(dict.fromkeys(notes))
 
@@ -341,7 +346,7 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
     if check.response_format and check.validate is None:
         repair = False
     if repair and visible and len(visible) <= 12000 and not cancel.is_set():
-        clean = check.bullet_repair(visible) or visible
+        clean = clean_label(check.choices, visible) or check.bullet_repair(visible) or visible
         if check.expected is not None and any(n.startswith("Calculation mismatch.") for n in warnings):
             clean = check.expected
         elif check.ranking and any(n.startswith("Ranking mismatch.") for n in warnings):
@@ -383,6 +388,7 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
                     yield {"stage": "rechecking"}
                     flags = _review(check, backend, cancel, candidate, charge, plan) if deep else []
                     if flags is not None:
+                        candidate = clean_label(check.choices, candidate) or candidate
                         revised = check.report(candidate) + flags
                         if {w for w in revised if not w.startswith("Calculator result:")} < problems:
                             draft, warnings, corrected = candidate, revised, True

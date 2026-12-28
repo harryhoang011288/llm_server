@@ -898,8 +898,8 @@ and exact statements for the most reliable results with small models. For instan
 ### Public evidence
 
 The five web tools require web access and the individual tool permissions. Chat API
-clients must also set `web_search: true`. Queries go to the configured Brave Search
-provider or DuckDuckGo. Keep confidential details out of the question. Chat binds
+clients must also set `web_search: true`. Queries go to the server's own web
+index if there is one, and if that finds too little to the configured Brave Search provider or DuckDuckGo. Keep confidential details out of the question. Chat binds
 links from the current question or search results. It does not build search prompts
 from uploaded documents. Native clients should send only approved queries and links.
 

@@ -8,7 +8,7 @@ from . import office_sorting
 from .office_intent import allow_writers
 from .tool_routing import _EXPORT, _FILTER, _VIEW, _latest
 from .raw_files import check_zip, decode_text
-from .table_scope import _TOTAL, sheet_mentions, resolve
+from .table_scope import _TOTAL, DELIMITED, sheet_mentions, resolve
 
 # These ask for a result per group, a comparison or an order. One total can't answer them.
 _GROUPS = re.compile(r"\b(?:by|per|each|every|across|among|between|versus|vs|than|which|who|whose|compar\w+|rank\w*|split|"
@@ -59,7 +59,10 @@ def _metadata(file, current="", prior=""):
             or any(any(v is not None for v in row[len(header):]) for row in rows[1:11])):
         return sheets, [], [], headers
     columns = [v.strip() for v in header]
-    if len(set(v.casefold() for v in columns)) != len(columns):
+    # Labels are untrusted file content. Don't copy control tokens or markup
+    # into the model's tool definitions, even if one such column is numeric.
+    if (len(set(v.casefold() for v in columns)) != len(columns)
+            or any(not v.isprintable() or re.search(r"[<>|\x60]", v) for v in columns)):
         return sheets, [], [], headers
     numeric = [name for i, name in enumerate(columns) if not _NUMBERING.fullmatch(name)
                and any(table._num(row[i], eu) is not None for row in rows[1:11] if i < len(row) for eu in (False, True))]
@@ -149,6 +152,42 @@ def analysis_scope(messages, ctx):
     return resolve(messages, _files(ctx), _metadata)
 
 
+def _file_fields(schema, names):
+    """Excel coordinates never apply to a CSV or TSV, including on a mixed upload."""
+    props = schema["properties"]
+    flat = [n for n in names if n.casefold().endswith(DELIMITED)]
+    if not flat:
+        return
+    required = set(schema.get("required", []))
+    if len(flat) == len(names):
+        schema["additionalProperties"] = False
+        for key in ("sheet", "range"):
+            props.pop(key, None)
+            required.discard(key)
+    elif "enum" in props["file"]:
+        # A request can need a sheet on the workbook and a second call on the
+        # CSV. Require workbook fields only on the former, never on the latter.
+        required.add("file")
+        others = [n for n in names if n not in flat]
+        for key in ("sheet", "range"):
+            if key not in props:
+                continue
+            rule = {"if": {"required": [key]}, "then": {"properties": {"file": {"enum": others}}}}
+            if key in required:
+                rule["else"] = {"properties": {"file": {"enum": flat}}}
+                required.remove(key)
+            schema.setdefault("allOf", []).append(rule)
+    schema["required"] = sorted(required)
+
+
+def _column_fields(props, columns):
+    for key in ("column", "by", "across"):
+        if key in props:
+            _enum(props[key], columns)
+    if "columns" in props:
+        _enum(props["columns"]["items"], columns)
+
+
 def server_spec(tool, messages, ctx, scope=None):
     spec = tool.spec()
     if tool.source != "built-in":
@@ -170,7 +209,8 @@ def server_spec(tool, messages, ctx, scope=None):
     props = schema.get("properties", {})
     if not {"operation", "file", "sheet", "column", "function"}.issubset(props):
         return spec
-    _enum(props["file"], [f.name for f in files])
+    names = (scope and scope.choices.get("file")) or [f.name for f in files]
+    _enum(props["file"], names)
     text = _latest(messages)
     op = _operation(text)
     if scope:
@@ -189,10 +229,8 @@ def server_spec(tool, messages, ctx, scope=None):
             elif _TOTAL.search(text) and not _GROUPS.search(text) and not re.search(
                     r"\b(group|nhóm|then|rồi|sau đó)\b", text):
                 op = "total"
-        for field in ("file", "sheet", "column"):
-            _enum(props[field], scope.choices.get(field, []))
-        if "by" in props:
-            _enum(props["by"], scope.choices.get("column", []))
+        _enum(props["sheet"], scope.choices.get("sheet", []))
+        _column_fields(props, scope.choices.get("column", []))
         if op == "group":
             required.add("by")
             # Numeric sorting cannot express a requested sequence of named groups.
@@ -222,18 +260,15 @@ def server_spec(tool, messages, ctx, scope=None):
                                   "Report values in the user's requested order and format, even if the table is sorted differently.")
         elif op == "rows":
             fn["description"] += " Use where for filters. Return matching rows without exporting a file."
+    _file_fields(schema, names)
     if not scope and len(files) == 1 and 0 < getattr(files[0], "size", 0) <= 512_000:
         try:
             sheets, columns, _, _ = _metadata(files[0])
         except Exception:
             # Hints are optional. The actual tool reports unreadable or expired files.
             return spec
-        _enum(props["sheet"], sheets)
-        if op:
-            if "column" in props:
-                _enum(props["column"], columns)
-            if "columns" in props:
-                _enum(props["columns"]["items"], columns)
-            if "by" in props:
-                _enum(props["by"], columns)
+        if "sheet" in props:
+            _enum(props["sheet"], sheets)
+        if op or ("range" not in props and not re.search(r"\b(headers?|multi[- ]row|tiêu đề)\b", text)):
+            _column_fields(props, columns)
     return spec

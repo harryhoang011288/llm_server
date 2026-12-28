@@ -176,6 +176,7 @@ async function loadServerSettings() {
       box.textContent = "Performance controls are unavailable for this engine.";
     }
     showBraveKey(j.brave_key_set);
+    loadWebIndex();
   } catch (e) {
     if (request === settingsRequest) settingsLoading("Could not load settings. " + e.message, true);
   }
@@ -200,45 +201,6 @@ $("draftOn").onchange = async () => {
   } catch (e) { say(e.message); }
   loadServerSettings();
 };
-function showBraveKey(saved) {
-  $("braveStatus").textContent = saved ? "Brave" : "DuckDuckGo";
-  $("braveKey").placeholder = saved ? "Enter a replacement key" : "Optional";
-  $("braveRemove").hidden = !saved;
-  $("braveSave").textContent = saved ? "Replace key" : "Save key";
-  updateKeyActions();
-}
-function updateKeyActions() {
-  const input = $("braveKey");
-  $("braveSave").disabled = input.disabled || !input.value.trim();
-  $("braveRemove").disabled = input.disabled || !!input.value.trim();
-}
-async function saveBraveKey(key) {
-  const input = $("braveKey");
-  if (input.disabled) return;
-  input.disabled = true;
-  updateKeyActions();
-  try {
-    const result = await api("/app/v1/settings", { method: "POST", body: JSON.stringify({ brave_api_key: key }) });
-    input.value = "";
-    showBraveKey(result.brave_key_set);
-  } catch (e) { say(e.message); }
-  finally { input.disabled = false; updateKeyActions(); }
-}
-$("braveKey").oninput = updateKeyActions;
-$("toolsPanel").addEventListener("close", () => {
-  $("braveKey").value = "";
-  updateKeyActions();
-});
-$("braveForm").onsubmit = e => {
-  e.preventDefault();
-  const key = $("braveKey").value.trim();
-  if (key) saveBraveKey(key);
-};
-$("braveRemove").onclick = async () => {
-  if (await ask({title: "Remove the Brave Search key?", message: "Web search will use DuckDuckGo.",
-    action: "Remove", danger: true})) saveBraveKey("");
-};
-
 function loadVoices() {
   const synth = window.speechSynthesis;
   if (!synth) return;

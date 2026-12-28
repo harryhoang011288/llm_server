@@ -9,6 +9,12 @@ from .chat_tools import LOOKUPS, about
 from .office_intent import action_text
 from .plan_evidence import conversion_args
 from .plan_requirements import long_form, requirements, routing_text, set_bullets, web_intent
+from .plan_calendar import clock_zone, time_answer
+from .plan_decisions import decision
+from .plan_fields import render_fields
+from .plan_lists import list_answer
+from .plan_quantities import quantity
+from .plan_chain import Chain, chain
 from .plan_comparison import Adjustment, adjustment, comparison
 from .plan_output import exact_output
 from .plan_roles import label_target
@@ -117,7 +123,9 @@ def choose_mode(messages, mode, files=False, review=False):
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
         if not re.search(r"\b(and then|then|also|sau đó|rồi|export|xuất)\b", text):
             return simple
-    if adjustment(request_text(messages)) or comparison(request_text(messages), allow_json=True):
+    raw = request_text(messages)
+    if (chain(raw) or adjustment(raw) or comparison(raw, allow_json=True)
+            or decision(raw, allow_json=True) or time_answer(raw) or render_fields(raw, True) or list_answer(raw)):
         return "standard"
     if re.search(r"\b(?:attached|uploaded|đính kèm|tải lên|convert|đổi)\b", text):
         return "standard" if not re.search(r"\b(?:then|sau đó|and create|và tạo)\b", text) else "deep"
@@ -222,6 +230,9 @@ class LocalPlan:
     answer: str = ""
     copy_code: bool = False
     offset: Adjustment | None = None
+    masked: bool = False
+    chain: Chain | None = None
+    waiting: bool = False
 
 
 @dataclass
@@ -263,13 +274,27 @@ class PlanOptions:
             if not (re.search(r"(?<![\d.])[1-9]\d{0,2}\.\d{3}(?![\d.])", expr)
                     or re.fullmatch(r"\d{1,2}[-/]\d{1,2}[-/]\d{4}", expr)):
                 return LocalPlan("calculator", {"expression": expr})
+        if "get_datetime" in tools and (timezone := clock_zone(text)):
+            return LocalPlan("get_datetime", {"timezone": timezone})
+        if "convert_units" in tools and (pair := chain(text)) and pair.first in tools and pair.second in tools:
+            if pair.first != pair.second or self.local_json and self.infer_json_object:
+                return LocalPlan(pair.first, pair.args, chain=pair)
         if "convert_units" in tools and (args := conversion_args(text)):
             return LocalPlan("convert_units", args)
         if "convert_units" in tools and "calculator" in tools and (offset := adjustment(text)):
             return LocalPlan("convert_units", conversion_args(offset.conversion), offset=offset)
-        if not self.specialists and (value := label_target(text) or comparison(text, self.local_json and self.infer_json_object)):
+        allow_json = self.local_json and self.infer_json_object
+        if not self.specialists:
+            if value := label_target(text) or comparison(text, allow_json) or decision(text, allow_json) or time_answer(text):
+                return LocalPlan(answer=value)
+            if job := quantity(text):
+                expr, expected = job
+                if "calculator" in tools:
+                    return LocalPlan("calculator", {"expression": expr}, answer=expected)
+                return LocalPlan(answer=expected)
+        if value := exact_output(text, allow_json):
             return LocalPlan(answer=value)
-        if value := exact_output(text, self.local_json and self.infer_json_object):
+        if value := render_fields(text, allow_json) or allow_json and list_answer(text):
             return LocalPlan(answer=value)
         if match := _COPY.fullmatch(text):
             # A code is supplied verbatim. Avoid treating an ordinary noun as a value to copy.
@@ -328,6 +353,15 @@ class PlanOptions:
             if direct.offset:
                 actions.append("[calculator] " + ("Tính từ kết quả đổi đơn vị" if vi else "Adjust the converted value"))
                 answer = "Trả về kết quả cuối" if vi else "Report the final measurement"
+        if direct and not gap and direct.tool in tools:
+            if direct.tool == "get_datetime":
+                actions = ["[get_datetime] " + ("Kiểm tra ngày địa phương" if vi else "Check the local date")]
+                answer = "Trả về ngày" if vi else "Return the date"
+                verify = "Kiểm tra múi giờ và định dạng" if vi else "Check time zone and date format"
+            elif direct.tool == "search_documents":
+                actions = ["[search_documents] " + ("Tìm tài liệu liên quan" if vi else "Find relevant passages")]
+            elif direct.tool == "web_search":
+                actions = ["[web_search] " + ("Tra cứu nguồn trực tuyến" if vi else "Find online sources")]
         # Preserve explicitly distinct lookups while removing redundant steps.
         actions = list(dict.fromkeys(actions))
         if web_intent(text) == "excluded":
@@ -338,6 +372,20 @@ class PlanOptions:
                              key=lambda a: self.scores[a[1:].partition("]")[0]], reverse=True)
             for i, action in zip(positions, ordered):
                 actions[i] = action
+        # A bound dependency takes precedence over feedback on tool popularity.
+        if direct and direct.chain and not gap:
+            pair = direct.chain
+            if pair.first == pair.second:
+                labels = (("Đổi giá trị thứ nhất", "Đổi giá trị thứ hai") if vi else
+                          ("Convert the first measurement", "Convert the second measurement"))
+            elif pair.first == "calculator":
+                labels = (("Tính tích", "Đổi đơn vị của tích") if vi else
+                          ("Compute the product", "Convert the resulting quantity"))
+            else:
+                labels = (("Đổi đơn vị", "Nhân kết quả đổi đơn vị") if vi else
+                          ("Convert the measurement", "Multiply the converted value"))
+            actions = [f"[{pair.first}] {labels[0]}", f"[{pair.second}] {labels[1]}"]
+            answer = "Trả về kết quả theo yêu cầu" if vi else "Return the requested results"
         if not actions and not gap and self.mode == "deep":
             actions.append("[prepare] " + prepare)
         if gap:
@@ -349,7 +397,8 @@ class PlanOptions:
                 verify = "Đối chiếu câu trả lời với nguồn" if vi else "Check the answer against the sources"
             elif any(s.startswith("[convert_units]") for s in actions):
                 verify = "Kiểm tra giá trị và đơn vị" if vi else "Check the converted value and unit"
-        if calculator and arithmetic(question) is not None and not gap:
+        if calculator and not gap and (arithmetic(question) is not None or
+                                       direct and direct.tool == "calculator" and direct.answer):
             actions = ["[calculator] " + ("Tính biểu thức" if vi else "Evaluate the expression")]
             answer = "Tính kết quả" if vi else "Calculate the result"
             verify = "Đối chiếu với máy tính" if vi else "Check against the calculator"
