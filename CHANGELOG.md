@@ -3,6 +3,14 @@
 ## Unreleased
 
 - Search the web with an index of your own. **Settings → Tools and web search → Web search → Build your own web index** has the server visit the most visited websites and those that you add, and answers from their pages first. DuckDuckGo, or Brave with a key, is asked when the index finds too little, and you can switch that off. Each result says who found it. Nothing changes until you start it.
+- Read PDFs in a web search, and pages whose text only JavaScript shows, as far as they carry it as data. The web index reads the PDFs of the websites that you add, too.
+- Fill your own web index with useful websites first: encyclopedias, news, authorities, health, money and technology in your languages. Gambling and pornography are left out, and sign-in pages come last.
+- See why a website that you added has no pages: it wants to see a human first, it answers with an error, or its start page is made by JavaScript. A part of a website that has moved, such as support.microsoft.com/en-us/office/, is read from its new place.
+- Find answers in other words, or in another language, on the pages of a web search. The model used to get the start of three pages. Now the server reads all pages found and picks the pieces that say most about the question, by their words and, with the embedding model of the knowledge base, by their meaning. This works for DuckDuckGo's and Brave's results, too.
+- Have Wikipedia in your own web index: **Settings → Tools and web search → Web search → Wikipedia**. Name the languages, such as `vi, simple`. The server reads the files that Wikipedia offers every month for this, instead of visiting its pages, and looks for new ones each month. Vietnamese needs about 2 GB of disk space, Simple English 0.5 GB and English 40 GB. **Build your own web index** starts with the languages of your browser.
+- Ask DuckDuckGo more often when your own web index isn't sure. The index trusted a page that was only about the subject, one that it knew by a link alone, or a website that nobody had asked for. Of 150 questions, 145 got the right pages, and 138 before.
+- Look up facts on the web instead of answering from the model's memory: “Who painted the Mona Lisa?”, “dân số Đà Nẵng”, “minimum wage 2026”. With web search on, the server searches such a question itself, before the model writes.
+- Show no source numbers that don't exist. A small model wrote “[1]” behind facts that it hadn't looked up.
 - Find Settings by task under Chat, Tools and data, Server, and Activity and support. Empty groups and unavailable voice and image controls stay hidden.
 - **Apps and devices** brings together network sharing, the phone QR code, app addresses and API keys. Settings checks Tailscale only when you open this panel.
 - **General** now holds Voice, local OCR for attachments and keyboard shortcuts. Expand **Other shortcuts** to see the fixed keys.

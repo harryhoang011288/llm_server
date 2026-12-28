@@ -171,7 +171,10 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
-| `web_index.py`, `web_crawler.py`, `robots.py`, `web_pages.py`, `web_ranking.py`, `web_answers.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_index.py`, `web_crawler.py`, `web_first.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
+| `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
+| `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase` | Collections, upload, background indexing, hybrid search. |
 | `scans.py` | `ScanReader` | Has the chat model read scanned pages for the knowledge base, in the background. |
@@ -1737,7 +1740,7 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 
 | Tool | Parameters | Result content given to the model |
 |---|---|---|
-| `web_search` | `queries` (1–2 short keyword queries; `query` still accepted) | `[n] Title\nURL: …\nsnippet\npage text (≤1500 chars)`; both queries run in parallel, results interleaved, at most 6, month and year added to news queries |
+| `web_search` | `queries` (1–2 short keyword queries; `query` still accepted) | `[n] Title\nURL: …\nsnippet\nthe best pieces of its text` (4500 characters for all pages); both queries run in parallel, results interleaved, at most 6, month and year added to news queries |
 | `search_documents` | `query`, optional `collection` (enum of allowed) | `[n] file (collection, page p)\nheadings\npassage` |
 | `read_document` | `document` (enum of names, up to 25), optional `from_part` | The whole text, or the model's notes on each part of a long one |
 | `analyze_table` | As for attached files, with `file` = a spreadsheet in the knowledge base | `[n]` and the exact figures |
@@ -1747,13 +1750,32 @@ otherwise or on Brave failure, DuckDuckGo HTML (`POST html.duckduckgo.com/html/`
 decoded, ads skipped). A failed search tells the model not to retry or guess, and `web_search` is
 dropped for the next round.
 
-`read_pages()` reads all result pages (at most 6) side by side, public addresses only (§5.7), and gives
-the model the text of 3: the best-ranked ones with at least 200 characters. About a quarter of all pages
-can't be read (they refuse programs or need JavaScript), so later results stand in for them. Once 3 are in,
+`read_pages()` reads all result pages (at most 6) side by side, public addresses only (§5.7). About a quarter
+of all pages can't be read (they refuse programs or need JavaScript). Once 3 with at least 200 characters are in,
 better-ranked pages that are still loading get 2 more seconds; after 6 s it goes on with what is there.
-The pages share 4500 characters (`PAGES_TEXT`): 1500 each, more when fewer pages open or one is short. A
-number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text
-as the model. `html_to_text(main=True)` starts at the title (`<h1>`) if at least 1500 characters follow, or
+
+`web_parts.choose()` cuts the texts into pieces of whole lines and sentences, about 450 characters long, and the model gets
+the best ones of all pages, 4500 characters together (`PAGES_TEXT`), in the order in which they stand on their page, with a "…"
+where something is left out. Two queries take turns.
+
+1. Words: how many of the question's words a piece has, how rare they are among the pieces, how close together, how early on the page.
+   A page loses a little for each better result before it.
+2. Meaning: if the embedding model of the knowledge base is ready (§10), it reads the question and the 32 best pieces, 8 at a time. A
+   piece that says the answer in other words, or in another language, moves up. After 1.5 s it starts no other call, and after 3 s the search
+   goes on without it. So a busy model costs at most 3 s, and one that fails nothing.
+
+| The text that the model gets has the answer | English (220 questions) | Vietnamese (100) |
+|---|---|---|
+| The best parts of the first 3 pages, 1500 characters each (before) | 49% | 46% |
+| The best pieces of all pages by words | 56% | 49% |
+| By words and meaning (now) | 68% | 52% |
+| The full texts of all 6 pages, for comparison: 100,000 characters and more | 81% | 60% |
+
+English: Natural Questions with 108,593 Wikipedia articles. Vietnamese: ViQuAD with 350,000 articles. More room helps little: with 6000
+characters Vietnamese comes to 53%, and 8 pages instead of 6 give the same. The model (bekko-embedding-v1-a25m, Q8) reads 32 pieces in
+0.9 s on 3 processor cores.
+
+A number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text as the model. `html_to_text(main=True)` starts at the title (`<h1>`) if at least 1500 characters follow, or
 else at `<main>`, `<article>` or `role="main"`, because a page's first characters are often menus. It drops
 `script/style/nav/head/footer/form/svg`.
 
@@ -1785,20 +1807,59 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 |---|---|
 | `web_crawler.py` | Visits websites in a process of its own with low priority. A lock on `search/crawler.lock` keeps two servers of one data folder, as during an update, from crawling at once |
 | `robots.py` | robots.txt by RFC 9309 (`*`, `$`, the longest rule wins), `Crawl-delay`, `noindex`, `nosnippet`, and `Content-Signal`: a website that says `search=no` or `ai-input=no` isn't read |
-| `web_pages.py` | A page's title, text, date, links and canonical address; feeds and sitemaps |
+| `web_first.py` | A start list of 150 websites that answer questions, in English and Vietnamese, and what the name of a website says: pornography and gambling (never), sign-in pages and programs (late), other languages (last) |
+| `web_pages.py` | A page's title, text, date, links and canonical address; PDFs; feeds and sitemaps |
+| `web_scripts.py` | The text that a page of JavaScript carries as data. Nothing is run |
 | `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
 | `web_ranking.py` | Reads a query (`site:`, `filetype:`, `before:`, `after:`, "today", "mới nhất"), orders the candidates, picks the parts of a page |
 | `web_answers.py` | Whether the best pages are enough, and their text as it is now |
+| `web_wikipedia.py`, `wikitext.py` | Wikipedia from its monthly files, and its notation as text |
 | `web_settings.py`, `api_search.py` | `web_index` in `config.json`, and the admin's page |
 
 **What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. The
 wider web starts from the [million most visited websites](https://github.com/zakird/crux-top-lists) (Google's Chrome UX Report,
 CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages of many websites before many pages of one, the
-countries of the wanted languages first, and then along the links. Adult websites are left out by their names and labels. A page
-that a question needed and only the backup knew is read next.
+countries of the wanted languages first, and then along the links. That list alone begins with shops, sign-in pages, films and games. So the start
+list of `web_first.py` comes before it, with up to 400 pages of each website, and names such as `login.`, `sso.` or `portal.` come later.
+Of the 100,000 most visited websites, 4,079 are left out by their names: pornography, casinos and bets. Pages can say it of themselves, too.
+A page that a question needed and only the backup knew is read next.
+
+**PDFs** of chosen websites are read, up to 10 MB and the first 60 pages, by `extract.web_pdf()` in a process of its own with little memory and
+20 seconds (`workers.web_pdf()`, two at a time, apart from the documents that people upload). Of the wider web they are known by their names, and read
+when a question needs one. A web search reads the PDFs among its results the same way. Scans have no text, and a font that doesn't say its letters
+gives nothing instead of nonsense. Of 150 PDFs on real websites 113 could be opened (13 were closed by robots.txt, 14 longer than 10 MB), and 94 of
+them had text. Each took 0.2 to 2 seconds.
+
+**Pages of JavaScript.** A page with less than 200 characters may carry its text as data: JSON for search engines, the state of Next.js, Nuxt and
+others, or `<noscript>`. `web_scripts.text_in_scripts()` takes the sentences out of it. This helps rarely. On 642 websites whose start page had come
+without text, 48 had some. Most of the others are sign-in pages and programs, where a browser would show no more either.
 
 A website that links its pages with something behind a "?" that its pages call the same without it (`rel=canonical`) is visited
-without it after three of them.
+without it after three of them. A known address with a "?" isn't shown beside the page that was read without it.
+
+**What an admin reads** about a chosen website: that it can't be reached, wants to see a human first or turns programs away, forbids visits in its
+robots.txt, answers with an error, leads somewhere else, or has a start page of JavaScript without links. The start page may lead to another part of the
+same website, whose links are then followed as far as they lead into the chosen part.
+
+**Wikipedia** isn't visited: it turns away programs that name no contact, and a few pages of it wouldn't help. Its foundation offers all
+articles of a language as one file for uses like this (`dumps.wikimedia.org/viwiki/latest/viwiki-latest-pages-articles-multistream.xml.bz2`,
+new every month). It is a row of small bzip2 parts with 100 pages each, so the crawler's process asks for 4 MB at a time, stores the articles
+of each part, and notes where the next one starts: nothing big is kept on the disk, and it goes on after a restart. A website of size
+`wikipedia` stands for a language (`wikipedia:vi`), and `settings` in the index has how far it is.
+
+- `wikitext.plain()` turns the notation into text. The figures of the box beside an article ("population total: 8435700") come right after its
+  first sentence, because the sentences often don't say them. Tables become lines. Pictures, references and what follows "See also" go.
+- Articles with less than 200 characters of sentences are left out. Of 1.29 million Vietnamese articles, 747,000 are shorter: most are one sentence that a program
+  wrote, about a beetle or a French village.
+- Other names of an article (redirects: "Sài Gòn") are found like the words of links to it.
+- The text in the index is what the model reads. The live page isn't asked for, and `fame` counts it among the best known websites.
+- After 30 days the server looks for a new file. An article with the same revision only gets a new date, and what is gone from the file goes.
+- Articles may take 70% of the disk space from the settings. If they need more, the admin reads how much.
+
+Measured with files made from [the texts of November 2023](https://huggingface.co/datasets/wikimedia/wikipedia), on one processor core: 541,000
+Vietnamese articles in 7.5 minutes and 1.4 GB, 195,000 of Simple English in 95 seconds and 0.33 GB. At the speeds "normal" and "slow" it rests in
+between and takes 1.5 and 4 times as long, plus the download. The real files also have boxes and tables. The notation was tested on 100 articles of a
+real English file.
 
 **How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
 `llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
@@ -1815,9 +1876,16 @@ versions must match. Vietnamese words with accents count in full only for the sa
 The weights were fitted on 640 questions with a known answer (Natural Questions with 108,593 Wikipedia articles, and an index of
 350,000 English and Vietnamese ones) and checked on 500 others.
 
-**When it is enough.** The best page scores at least 2.6, and either its title says half of the question (rare words count more) or
-the next page is clearly behind. A website asked for by its name is enough. For something new, one of the best three pages must be at
-most three days old. Otherwise the backup is asked, and also when the best page was only known by a link and can't be opened now.
+**When it is enough.** All of these must hold, or the backup is asked:
+
+- The best page scores at least 3, and either its title says half of the question (rare words count more) or the next page is clearly behind.
+- At least half of the pages found have been read. The others are only known by the words of their links.
+- The page has what the question wants near its words: a temperature for the weather, a year for "when", a number for "how many", a price or a
+  population (`says_it()`). Else it is about the subject, but doesn't say it.
+- For something new, one of the best three pages is at most three days old.
+
+A website asked for by its name is enough, if it is well known: among the 100,000 most visited, or on that list and from a country of the wanted
+languages ("lazada" is lazada.vn in Vietnam). The backup is also asked when the best page was only known by a link and can't be opened now.
 
 | Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
 |---|---|---|---|
@@ -1825,10 +1893,10 @@ most three days old. Otherwise the backup is asked, and also when the best page 
 | The same with SQLite's own order (BM25) | 42 to 49% | 64 to 67% | 75% |
 | 120 Vietnamese questions (ViQuAD), 350,000 articles | 47% | 58% | 60% |
 
-"Enough" was said for 56% of the English and 20% of the Vietnamese questions, and then the right article was among the first three
-in 90% and 80%. Vietnamese questions of that set often name what they are about only by the text they were written for. The score
-alone was a worse sign: pages with 3.4 and more were right in 87% and 57%. A search takes about half a second (four processes at
-the same time on 4 processors).
+"Enough" is said for 35% of the English and 12% of the Vietnamese questions, and then the right article is among the first three in 95% of
+the English ones. (With a score of 2.6 and without the other conditions it was 56% and 20%, right in 90% and 80%.) Vietnamese questions of that
+set often name what they are about only by the text they were written for. A search takes about half a second (four processes at the same time
+on 4 processors).
 
 **On real websites** (GitHub's machine in the USA, 27 December 2026, `tools/benchmark_search.py`): 71 minutes at the speed "fast" with
 English and Vietnamese, the wider web and four chosen websites (docs.python.org/3, learn.microsoft.com/en-us/sql/t-sql, vnexpress.net,
@@ -1870,6 +1938,35 @@ decided itself when to search. Its answers were right for 21 of 23 with the inde
 Python's `zip(strict=True)`, because the model answered without a search. With the index, "weather in London today" came without
 figures, from a newspaper's article. With DuckDuckGo, one question met the human check, and the model said that it can't search.
 
+**With 189 questions** (`tools/search_questions_2.tsv` has the 123 new ones: work in Vietnam, technology, typing mistakes, questions
+without an answer), on an index from 50 minutes of visits (13,258 texts, 448 MB, 28 December 2026):
+
+| Questions | | Index | DuckDuckGo | Both, before | Both |
+|---|---|---|---|---|---|
+| Facts, English | 28 | 6 | 25 | 26 | 26 |
+| Facts, Vietnamese | 28 | 15 | 21 | 24 | 26 |
+| Work and technology | 37 | 16 | 23 | 29 | 29 |
+| Documentation | 12 | 10 | 7 | 12 | 12 |
+| Websites and things to find | 26 | 23 | 24 | 20 | 24 |
+| Weather, prices, newest versions | 34 | 30 | 32 | 32 | 33 |
+| Headlines, typing mistakes, no answer | 24 | 20 | 15 | 23 | 23 |
+| All | 189 | 120 | 147 | 166 | 173 |
+
+"Before" had the looser rule for "enough" (a score of 2.6, and no other condition). DuckDuckGo asked for a human check 39 times. Of the 150
+questions that it answered, both together got 145 right, 138 before. It alone got 146.
+
+**Facts are looked up first.** A small model answers "Who painted the Mona Lisa?" from memory and is often right, and "population of Da Nang"
+just as surely and wrong. So `tool_loop.Reply.choose_first_search()` searches such a question itself before the model writes: `plan_facts.fact_question()`
+knows them by their form, in English and Vietnamese (who, when, how many, the capital, the price, the newest version, "là ai", "bao nhiêu",
+"năm nào"). It leaves out what needs no search: greetings, sums, translations, requests to write, and questions about this chat, its files or
+the company. With a SQL Server connected it only takes what can't be in its tables. The model may still search again.
+
+**No invented sources.** `citations.RealSources` takes "[n]" out of the answer while it is written, if no source of this chat has that number, as
+long as nothing else checks the answer. Code, links and lists that start with a number stay.
+
+With both, a real model (Qwen3.5-4B, 31 questions of the kinds above) got 29 right, and 28 before. It answered 7 without a search instead of 12,
+and invented no source. Before, 5 answers had one.
+
 **Why its own index and not one of these** (looked up in December 2026):
 
 | Alternative | Why not |
@@ -1881,7 +1978,7 @@ figures, from a newspaper's article. With DuckDuckGo, one question met the human
 
 After streaming, the browser resolves numeric citations against returned URLs in
 sanitized Markdown, skips code, and marks missing numbers as unverified. This checks
-the source number only. Raw response text stays unchanged. Document results link to
+the source number only. Document results link to
 `/api/kb/file/{id}#page=p`. Plugin results aren't numbered (no citations).
 
 ---
@@ -3092,6 +3189,9 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
+| `test_web_first.py` | Which websites are visited first, late and never, by their names |
+| `test_wikipedia.py` | Wikipedia's notation as text, its file part by part, stops, new editions, errors, and what a question finds |
+| `test_plan_facts.py` | Which questions about facts are looked up first, in English and Vietnamese, and what is left alone. Invented source numbers |
 | `test_web_index.py` | The web index: robots.txt, visits, pauses after refusals, what is stored and deleted, order of results, when the backup is asked, settings and who may change them |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
