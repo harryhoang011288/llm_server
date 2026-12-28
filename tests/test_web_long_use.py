@@ -96,7 +96,7 @@ def test_it_tests_itself(index, tmp_path):
 
 def test_the_crawler_tests_it(index, monkeypatch):
     monkeypatch.setattr(web_crawler, "TEST_FIRST", 0)
-    web_settings.apply(index, web_settings.clean({"sites": ["a.org"], "paused": True}))
+    web_settings.apply(index, web_settings.clean({"sites": ["a.org"], "wide": True, "paused": True}))      # without "wide" the pages of others go
     stop = threading.Event()
     thread = threading.Thread(target=web_crawler.Crawler(index, stop).run)
     thread.start()
