@@ -32,7 +32,6 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   if (reconnect) {
     m.runId = m.messageId = m.backgroundRun = reconnect;
     m.approved = last.approved;
-    m.useSpecialists = last.useSpecialists;
     chat.messages[chat.messages.length - 1] = m;
   } else if (previous) {
     if (recovery) m.approved = previous.approved;
@@ -128,7 +127,6 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     };
     if (planning && !reconnect) {
       request.plan_checkpoint = !!recovery || planCheckpoints;
-      request.plan_specialists = m.useSpecialists = recovery?.previous.useSpecialists ?? specialistRoles;
       if (recovery) request.resume_plan = recovery.command;
     }
     if (review) {
@@ -239,10 +237,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         }
         if (j.limit) m.limit = j.limit;
         if (j.stage || j.assessment) {
-          if (j.specialist) {
-            taskProgress.specialize(m, j.specialist, j.local);
-            if (controller === active && m.specialist) replyStatus(m.specialist + "…");
-          } else taskProgress.stage(m, j.stage, j.assessment);
+          taskProgress.stage(m, j.stage, j.assessment);
           if (j.stage === "drafting" || j.stage === "recovering") draft = "";
           clearTimeout(timer);
           paint();

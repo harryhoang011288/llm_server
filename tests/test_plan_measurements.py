@@ -7,7 +7,7 @@ import pytest
 from llmserver.plan_metrics import PlanMetrics, Sample, p95
 from llmserver.planning import PlanOptions, choose_mode
 from llmserver.tool_loop import stream_with_tools
-from tools.benchmark_plans import CASES, correct, run
+from tools.benchmark_plans import CASES, COMPARISON_CASES, correct, run
 from tools.compare_json_plans import comparison, measure
 from test_adaptive_plans import Script, messages
 from test_plan_requirements import TYPED
@@ -107,3 +107,11 @@ def test_benchmark_http_contract(make_server, web_chat):
     writer = server.engine_requests()[0]["extras"]["response_format"]
     assert writer["type"] == "json_schema" and writer["json_schema"]["schema"]["required"] == ["id", "qty"]
     assert all("Create a public task plan" not in str(req) for req in server.engine_requests())
+
+
+def test_benchmark_pairs():
+    assert len(COMPARISON_CASES) == len({c[0] for c in COMPARISON_CASES}) == 14
+    for en, vi in zip(COMPARISON_CASES[::2], COMPARISON_CASES[1::2]):
+        assert en[0][3:] == vi[0][3:] and en[2] == vi[2]
+        assert correct(json.dumps(en[2]) if isinstance(en[2], dict) else en[2], en[2])
+        assert not correct("wrong", vi[2])

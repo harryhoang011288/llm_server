@@ -3140,7 +3140,7 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
         pg.fill("#input", "Any news on llama.cpp?")
         pg.keyboard.press("Enter")
     body = req.value.post_data_json
-    assert body["plan_checkpoint"] and body["plan_specialists"]
+    assert body["plan_checkpoint"] and "plan_specialists" not in body
     assert "plan_seconds" not in body and "plan_tokens" not in body
     panel = pg.locator(".taskPlan").last
     search = panel.locator('li:has-text("Find release news")')
@@ -3168,6 +3168,7 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     with pg.expect_request("**/app/v1/chat/completions") as req:
         pg.get_by_role("button", name="Resume plan", exact=True).click()
     assert req.value.post_data_json["resume_plan"]["action"] == "resume"
+    assert "plan_specialists" not in req.value.post_data_json
     pg.wait_for_function("!controller && !!current.messages.at(-1).answer")
     assert search.get_attribute("data-state") == "skipped"      # a cancelled step stays cancelled
     if not panel.evaluate("p=>p.open"):
@@ -3281,23 +3282,23 @@ def test_office_extended_browser(browser, make_server, tmp_path):
     exercise_catalog(browser, server, tmp_path, ocr_available=bool(shutil.which("tesseract") or os.name == "nt"))
 
 
-def test_specialist_roles_and_saved_opt_outs(browser, make_server):
+def test_retired_plan_preferences_and_saved_checkpoint_opt_out(browser, make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, s, width=375)
     ready(pg)
     q = "Oak=8, Ash=10, Elm=-1. Order names by value, lowest first. Return only comma-separated names."
     with pg.expect_request("**/app/v1/chat/completions") as req:
         send(pg, q)
-    assert req.value.post_data_json["plan_specialists"]
+    assert "plan_specialists" not in req.value.post_data_json
     panel = pg.locator(".taskPlan").last
     if not panel.evaluate("p=>p.open"):
         panel.locator(":scope > summary").click()
-    trail = panel.locator(".planRoles")
-    assert trail.is_visible() and "Analyst (local)" in trail.text_content()
-    assert "Reviewer" in trail.text_content() and panel.evaluate("p=>p.scrollWidth<=p.clientWidth")
-    # Preferences set in an older browser version. Retired limits must never block a send.
+    assert panel.locator(".planRoles").count() == 0
+    assert pg.evaluate("current.messages.at(-1).answer") == "Elm,Oak,Ash"
+    assert panel.evaluate("p=>p.scrollWidth<=p.clientWidth")
+    # Old opt-ins and limits must not change the next request.
     pg.evaluate("""() => {
-        localStorage.setItem("llm_plan_specialists", "off");
+        localStorage.setItem("llm_plan_specialists", "on");
         localStorage.setItem("llm_keep_plan", "off");
         localStorage.setItem("llm_planSeconds", "1801");
         localStorage.setItem("llm_planTokens", "400");
@@ -3310,7 +3311,7 @@ def test_specialist_roles_and_saved_opt_outs(browser, make_server):
     with pg.expect_request("**/app/v1/chat/completions") as req:
         send(pg, q)
     body = req.value.post_data_json
-    assert not body["plan_specialists"] and not body["plan_checkpoint"]
+    assert "plan_specialists" not in body and not body["plan_checkpoint"]
     assert "plan_seconds" not in body and "plan_tokens" not in body
     assert not pg.errors
 
@@ -3344,7 +3345,7 @@ def test_plan_survives_reload(browser, make_server, background):
         pg.wait_for_function("!controller && !!current.messages.at(-1).answer && !current._dirty")
         state = """() => {
           const m = current.messages.at(-1);
-          return [m.assessment.state, m.verification, m.progress.map(r => [r.id, r.state]), m.runMode, m.specialists];
+          return [m.assessment.state, m.verification, m.progress.map(r => [r.id, r.state]), m.runMode];
         }"""
         before = pg.evaluate(state)
         assert before[0] == verdict
@@ -3356,12 +3357,15 @@ def test_plan_survives_reload(browser, make_server, background):
     # A background message saved before summaries were added.
     pg.evaluate("""() => {
         current.messages.push({role:"assistant", plan:["Write", "Review"], planId:"old", runMode:"standard",
+          stage:"specialist", useSpecialists:true, specialists:["Analyst (local)", "Reviewer"],
           steps:[{id:"1", tool:"answer", label:"Write", state:"pending"},
                  {id:"2", tool:"verify", label:"Review", state:"pending"}],
           answer:"Earlier", status:"incomplete", finish:"stop", verification:["Check coverage."]});
         renderMessages();
     }""")
     assert "Needs review" in pg.locator(".taskPlan").last.inner_text()
+    assert "Analyst" not in pg.locator(".taskPlan").last.text_content()
+    assert pg.locator(".taskPlan").last.locator(".planRoles").count() == 0
     assert pg.evaluate("current.messages.at(-1).progress[1].state") == "insufficient"
     pg.evaluate("""() => {
         current.messages.push({role:"assistant", plan:["Read", "Write"], planId:"partial", runMode:"standard",

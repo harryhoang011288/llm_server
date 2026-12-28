@@ -337,9 +337,8 @@ $("checkUpdate").onclick = async () => {
   }
 };
 
-// These features are automatic. Respect earlier opt-outs on this device.
+// Checkpoints are automatic. Respect earlier opt-outs on this device.
 const planCheckpoints = store.get("llm_keep_plan", "on") !== "off";
-const specialistRoles = store.get("llm_plan_specialists", "on") !== "off";
 
 function planningOn() {
   return $("planningMode").value === "on";

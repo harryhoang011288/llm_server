@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Removed Specialist mode and its extra analysis call. **Reply details** still shows plan steps, sources and answer checks. Older clients can still send `plan_specialists`, which the server ignores.
 - Read full sheet titles and starter prompts with larger text on small phones. Keyboard focus and selected sources are easier to see in both themes.
 - Search Settings by feature, including OCR, Voice and Brave, and return to the same results with Back.
 - See the selected document collections or SQL-only mode before sending. The assistant picker and Send stay within reach on small phones.

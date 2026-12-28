@@ -77,7 +77,7 @@ CASES = (*QUICK, *extended())
 
 
 # Held separately so the existing 112-case series and its scoring stay comparable.
-ROLE_CASES = (
+COMPARISON_CASES = (
     ("en-change-two", "Compare sales of 320 and 400. Calculate the increase and percent growth. "
      "Return JSON only with integer keys gain and percent.", {"gain": 80, "percent": 25}),
     ("vi-change-two", "So sánh doanh số 320 và 400. Tính mức tăng và phần trăm tăng trưởng. "
@@ -129,15 +129,15 @@ def correct(answer, expected):
     return text == expected
 
 
-def run(client, case, mode, specialists=False, web_chat=False, seed=42):
+def run(client, case, mode, *, web_chat=False, seed=42):
     name, prompt, expected = case
     body = dict(messages=[{"role": "user", "content": prompt}], stream=True, temperature=0,
-                task_plan=True, planning_mode=mode, verify_answers=True, max_tokens=256, plan_specialists=specialists,
+                task_plan=True, planning_mode=mode, verify_answers=True, max_tokens=256,
                 seed=seed, stream_options={"include_usage": True},
                 server_tools=["calculator"] if isinstance(expected, int) else False,
                 web_search=False, knowledge_base=False, chat_template_kwargs={"enable_thinking": False})
     answer, initial, selected, finish, stages = "", None, None, None, []
-    report, roles = {}, []
+    report = {}
     sample = Sample(perf_counter())
     url = "/app/v1/chat/completions" if web_chat else "/v1/chat/completions"
     with client.stream("POST", url, json=body) as response:
@@ -153,8 +153,6 @@ def run(client, case, mode, specialists=False, web_chat=False, seed=42):
             selected = event.get("planning_mode", selected)
             initial = initial or selected
             sample.observe(event)
-            if event.get("specialist"):
-                roles.append(event["specialist"] + (" (local)" if event.get("local") else ""))
             if event.get("stage"):
                 stages.append(event["stage"])
             report = event.get("assessment", report)
@@ -169,7 +167,7 @@ def run(client, case, mode, specialists=False, web_chat=False, seed=42):
     if not selected or measured["final_ms"] is None or not finish:
         raise RuntimeError(f"Missing mode, answer or finish reason for {name} in {mode}")
     answer = answer.rsplit("</think>", 1)[-1].strip()
-    return dict(case=name, mode=mode, specialists=specialists, roles=roles, selected=selected, answer=answer, finish=finish,
+    return dict(case=name, mode=mode, selected=selected, answer=answer, finish=finish,
                 initial_mode=initial, correct=finish == "stop" and correct(answer, expected), stages=stages,
                 **{k: measured[k] for k in ("planning_ms", "draft_ms", "final_ms", "first_ms", "total_ms",
                                            "generated_tokens", "escalated", "verdict")},
@@ -202,16 +200,15 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("plans.json"))
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--quick", action="store_true", help="Run the original eight prompts")
-    group.add_argument("--role-cases", action="store_true", help="Run short specialist tasks with roles off and on")
+    group.add_argument("--comparison-cases", action="store_true", help="Run the 14 English and Vietnamese comparison prompts")
     group.add_argument("--json-cases", action="store_true", help="Run the 18 tool-free JSON prompts")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--web-chat", action="store_true", help="Measure visible web drafts as well as final text")
-    parser.add_argument("--specialists", action="store_true", help="Enable selective roles in the original suites")
     parser.add_argument("--modes", nargs="+", choices=MODES, default=MODES)
     args = parser.parse_args()
     modes = tuple(dict.fromkeys(args.modes))
     rows = []
-    cases = ROLE_CASES if args.role_cases else QUICK if args.quick else CASES
+    cases = COMPARISON_CASES if args.comparison_cases else QUICK if args.quick else CASES
     if args.json_cases:
         cases = [case for case in cases if isinstance(case[2], dict)]
     with httpx.Client(base_url=f"http://127.0.0.1:{args.port}", trust_env=False, timeout=180) as client:
@@ -222,15 +219,12 @@ def main():
             # Rotate the first mode so warm-up and prompt caching do not always favor the same one.
             offset = index % len(modes)
             for mode in modes[offset:] + modes[:offset]:
-                order = (True, False) if index % 2 else (False, True)
-                for enabled in order if args.role_cases else (args.specialists,):
-                    row = run(client, case, mode, enabled, args.web_chat, args.seed)
-                    rows.append(row)
-                    print(row["case"], mode, enabled, row["correct"], row["total_ms"], flush=True)
-                    scores = ({k: summary([r for r in rows if r["specialists"] == flag])
-                               for k, flag in (("off", False), ("on", True))} if args.role_cases else summary(rows))
-                    report = dict(model=health["model"], seed=args.seed, web_chat=args.web_chat, summary=scores, cases=rows)
-                    args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+                row = run(client, case, mode, web_chat=args.web_chat, seed=args.seed)
+                rows.append(row)
+                print(row["case"], mode, row["correct"], row["total_ms"], flush=True)
+                scores = summary(rows)
+                report = dict(model=health["model"], seed=args.seed, web_chat=args.web_chat, summary=scores, cases=rows)
+                args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(scores, indent=2))
 
 

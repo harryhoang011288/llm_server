@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from .plan_checks import corrected_id
-from .plan_roles import named_values
+from .plan_values import named_values
 
 _ONLY = r"(?:return|give|show|output|extract|copy) only (?:the )?|chỉ (?:ghi|trả lời|trả về|sao chép) (?:bằng )?"
 _COUNT = r"[0-9]{1,12}"
