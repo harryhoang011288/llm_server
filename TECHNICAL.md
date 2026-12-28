@@ -2798,7 +2798,10 @@ give-up.
 ### 14.1 Structure
 
 `index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
-sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
+sidebar (chats, search). The message box keeps attachments, Docs, SQL when available, the native assistant
+picker, voice and Send on one line. A container query shortens the assistant label when space is tight.
+The source line names the selected document collections. SQL mode temporarily replaces it and leaves
+the selection intact. The Docs menu loads collections on demand and closes on Done, Escape or leaving it.
 Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools and web search, Users, Apps and devices,
 Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
 
@@ -2820,12 +2823,16 @@ SF Symbols. The rules that keep new parts in line:
   a phone, where a pull down on the title closes them. One shows at a time: a row in Settings closes
   Settings and opens the other sheet with a Back button (`fromSettings`). Pages inside a sheet are its
   `[data-view]` parts (`showView`). Esc, or Back on Android, goes one step back.
+- **Settings search** matches menu names and the labels and aliases in `app-settings.js`. It uses
+  the existing menu buttons after permission checks, expands matching sections and keeps the search
+  until Settings closes. Search terms and field values stay out of the search index and server requests.
 - **Lists** in sheets are `.cells` with `.row`s, or `listRow()` for a name with details and buttons. What isn't
   needed often is in the row's `⋯` menu (`moreBtn`).
 - **Questions** use `ask()` and `say()`, never the browser's `alert`, `confirm` or `prompt`. The button names
   the action, and something that deletes never has the focus.
 - Motion, transparency, contrast and Windows' contrast themes follow the device's settings (the end of
-  `app.css`).
+  `app.css`). In forced colors the assistant picker uses the native control. Sheet headings wrap on
+  phones and the welcome screen switches to a single column when two examples no longer fit.
 
 ### 14.2 State and persistence
 
@@ -2894,6 +2901,10 @@ notes and the recent unsummarized turns are unchanged.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
+- **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
+  the final redraw. Unfinished plans and review warnings remain visible. The page saves the model's
+  context limit with each new reply's measurements. The header shows the ready model and warns
+  when the last reply used more than 80% of the current context limit.
 - Read aloud strips Markdown and splits text into ≤220-character chunks for `speechSynthesis`.
   Leaving the chat or replacing the spoken answer stops playback.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
@@ -2927,8 +2938,12 @@ notes and the recent unsummarized turns are unchanged.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
   Settings > Tools and web search lets an admin switch tools on or off, inspect load
-  problems and reload the folder. Search provider settings load independently of
-  the tool list. The forms of a user and a role have the tools they may use.
+  problems and reload the folder. The page groups tools by task and filters by name, ID,
+  group and source. Plugins and unknown IDs appear in Other tools. The forms of a user
+  and a role have the tools they may use. On opening the sheet, search settings and
+  the tool list load independently, each with a retry button on failure. Before the
+  first build, disk space and speed stay in the form until Build sends them with the
+  initial index settings. Changes to a running or paused index apply immediately.
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
   the tool off it gets the whole text. A sheet too big for the context is attached with its preview

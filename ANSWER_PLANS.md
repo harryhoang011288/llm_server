@@ -13,7 +13,7 @@ The last step shows what the server will check. For example, a request for three
 
 If you change an exact bullet count in the Answer or Check step, the approval button shows the new total. Approving applies it to writing, checking and recovery. API clients confirm the change by submitting the edited `approved_plan`. Use the same new total in both steps if you edit both. Descriptions never grant permission to use a tool.
 
-Expand the last step for details. **Needs review** on a completed plan means the reviewer still has concerns. The report identifies missing sections, fields and parts by their position in the request. A correction that fixes one omission but drops a different part is rejected.
+Completed plans appear in **Reply details** under the answer. Plans that need attention stay above it. Expand the last step for details. **Needs review** on a completed plan means the reviewer still has concerns. The report identifies missing sections, fields and parts by their position in the request. A correction that fixes one omission but drops a different part is rejected.
 
 - For English or Vietnamese requests, specify bullet counts with digits. Ranges and minimum or maximum counts are not treated as exact totals. For named sections, list the headings after `Sections:` or `Các mục:`. The reviewer looks for headings or labels at the start of a line.
 - For structured data, try `Return JSON only with keys id (string), qty (integer).` or `Chỉ trả về JSON với khóa id (chuỗi), qty (số nguyên).` Keys are case-sensitive. Use `with only the keys` to exclude other fields. The check covers up to 12 simple top-level fields. More complex descriptions get a syntax check. The server flags duplicate keys and non-JSON numbers.

@@ -11,10 +11,14 @@ let kbAll = false;  // show every file of a long list
 const KB_ROWS = 200;
 
 function showDocs() {
-  const label = !docsOn ? "Off" : (docsCols && docsCols.length ? docsCols.join(", ") : "All");
-  $("docs").replaceChildren("Docs", Object.assign(document.createElement("span"), { className: "st", textContent: ": " + label }));
+  const selection = docsCols?.length ? docsCols.join(", ") : "All collections";
   $("docs").setAttribute("aria-pressed", String(docsOn));
-  $("docs").title = docsOn ? "Searching your documents: " + label : "Docs: the model may search your knowledge base";
+  $("docs").title = docsOn ? selection : "Choose saved documents to search";
+  const scope = $("sourceScope");
+  // Keep the menu anchored while its switch changes the source line.
+  const expanded = $("docs").getAttribute("aria-expanded") === "true";
+  const text = sqlMode() ? "SQL Server tables only" : docsOn ? "Documents · " + selection : expanded ? "Documents · Off" : "";
+  if (scope.textContent !== text) scope.textContent = scope.title = text;
 }
 function saveDocs() {
   store.set("llm_docs", docsOn ? "on" : "off");
@@ -34,11 +38,15 @@ function syncDocsSelection(collections) {
 
 async function loadDocsPop() {
   const pop = $("docsPop"), request = ++docsRequest;
+  const wasInside = pop.contains(document.activeElement);
   listStatus(pop, "Loading collections…");
+  if (wasInside) $("docs").focus({preventScroll:true});
   let collections;
   try { collections = (await api("/app/v1/kb")).collections; }
   catch (e) {
-    if (request === docsRequest && !pop.hidden) listStatus(pop, e.message, loadDocsPop);
+    if (request !== docsRequest || pop.hidden) return;
+    listStatus(pop, "Couldn’t load collections. " + e.message, loadDocsPop);
+    if (document.activeElement === $("docs")) pop.querySelector("button").focus();
     return;
   }
   if (request !== docsRequest || pop.hidden) return;
@@ -46,12 +54,18 @@ async function loadDocsPop() {
   pop.innerHTML = "";
   const main = document.createElement("label");
   const cb = document.createElement("input"); cb.type = "checkbox"; cb.className = "switch"; cb.checked = docsOn;
-  main.append(Object.assign(document.createElement("span"), { textContent: "Search my documents" }), cb);
-  pop.appendChild(main);
+  main.append(Object.assign(document.createElement("span"), { textContent: "Search saved documents" }), cb);
+  if (collections.length || docsOn) pop.appendChild(main);
+  const manage = canManage("documents");
+  const hint = Object.assign(document.createElement("p"), { className: "hint" });
+  pop.append(hint);
   const cols = document.createElement("div"); cols.className = "cols";
   if (!collections.length) {
-    cols.innerHTML = '<span class="hint" style="margin:0">' + (isAdmin() ? "No documents yet." : "No document collections are shared with you.") + "</span>";
+    hint.textContent = manage ? "Add documents to the knowledge base to search them across chats."
+      : "No collections are shared with you. Ask an admin for access.";
   } else {
+    hint.textContent = "Choose which collections the assistant can search.";
+    pop.appendChild(cols);
     for (const c of collections) {
       const l = document.createElement("label");
       const x = document.createElement("input"); x.type = "checkbox";
@@ -67,27 +81,39 @@ async function loadDocsPop() {
       cols.appendChild(l);
     }
   }
-  pop.appendChild(cols);
   cb.onchange = () => {
     docsOn = cb.checked;
+    if (!collections.length) main.remove();
     if (docsOn && docsCols && !docsCols.length) {
       docsCols = null;
       for (const input of cols.querySelectorAll("input")) input.checked = true;
     }
     saveDocs();
   };
-  if (canManage("documents")) pop.appendChild(btn("Manage knowledge base…", () => { pop.hidden = true; openKb(); }));
-  if (document.activeElement === $("docs")) cb.focus();
+  if (manage) pop.appendChild(btn(collections.length ? "Manage knowledge base…" : "Open knowledge base…", () => {
+    closeDocsPop(true);
+    return openKb();
+  }));
+  pop.appendChild(btn("Done", () => closeDocsPop(true)));
+  if (document.activeElement === $("docs")) pop.querySelector("input, button").focus();
+}
+function closeDocsPop(returnFocus = false) {
+  $("docsPop").hidden = true;
+  $("docs").setAttribute("aria-expanded", "false");
+  showDocs();
+  if (returnFocus) $("docs").focus({preventScroll:true});
 }
 $("docs").onclick = e => {
   e.stopPropagation();
   const pop = $("docsPop");
-  if (!pop.hidden) { pop.hidden = true; return; }
+  if (!pop.hidden) { closeDocsPop(); return; }
+  $("docs").setAttribute("aria-expanded", "true");
+  showDocs();
   showComposerMenu(pop, $("docs"));
   loadDocsPop();
 };
-document.addEventListener("click", e => {
-  if (!$("docsPop").hidden && !e.composedPath().includes($("docsPop"))) $("docsPop").hidden = true;
+for (const event of ["click", "focusin"]) document.addEventListener(event, e => {
+  if (!$("docsPop").hidden && e.target !== $("docs") && !e.composedPath().includes($("docsPop"))) closeDocsPop();
 });
 
 async function openKb(select) {
