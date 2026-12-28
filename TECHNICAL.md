@@ -1785,7 +1785,8 @@ characters Vietnamese comes to 53%, and 8 pages instead of 6 give the same. The 
 
 A number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text as the model. `html_to_text(main=True)` puts each row of a table on a line of its own ("1 | Hanoi | 31°"), and starts at the title (`<h1>`) if at least 1500 characters follow, or
 else at `<main>`, `<article>` or `role="main"`, because a page's first characters are often menus. It drops
-`script/style/nav/head/footer/form/svg`.
+`script/style/nav/head/footer/form/select/svg`. A form with a title in it, or with more than a third of the page, stays: ASP.NET puts the whole page into one.
+Of 658 websites that had given no text, 39 more now do (`tradingeconomics.com`, `qdnd.vn`, `vanban.chinhphu.vn`), and on 293 others nothing was lost.
 
 In a test with 32 everyday questions (English and Vietnamese, 2026-12-23), 89 of 96 texts could be filled
 (72 when only the top 3 were read) and 68 contained the answer (48). The whole search took 1.6 s instead of
@@ -1886,7 +1887,8 @@ With these two languages alone, and nobody else asked, the text that the model g
 in English and 20 of 28 in Vietnamese. The index from 50 minutes of visits had 21 of them. The files of 2023 don't have what is newer, and the test had
 no other names of articles.
 
-**How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
+**How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. If an admin chose several parts of one website,
+they take turns. It introduces itself as
 `llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
 up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is, and what was read before stays. Every fetch goes through
 `safe_get()` (§5.7), so private addresses stay closed, also after a redirect.
