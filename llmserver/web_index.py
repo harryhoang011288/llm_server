@@ -17,7 +17,8 @@ from typing import List, Optional
 from urllib.parse import urlsplit
 
 from . import robots
-from .web_pages import Entry, adult_host, clean_url, for_readers, host_words, words_of
+from .web_first import listed, places, unwanted
+from .web_pages import Entry, clean_url, for_readers, host_words, words_of
 from .web_ranking import Candidate, UNLISTED, focus, names_website, read_query, score, titled, tokens, weights, well_known
 
 KNOWN, READ, OUT = 0, 1, 2
@@ -28,6 +29,7 @@ WIKIPEDIA = "wikipedia"     # the size of one that stands for a language of Wiki
 # (its place in the order of visits, pages read there). Ten times as many addresses are known.
 FAME = {1000: (0, 200), 5000: (6, 100), 10_000: (10, 60), 50_000: (20, 25), 100_000: (26, 15), 500_000: (45, 6), 1_000_000: (55, 3)}
 UNKNOWN = (UNLISTED, 3)   # a website that isn't on the list
+LISTED = 400        # pages of one on the start list (web_first.py)
 WORDS = 1           # raise it when tokens() changes: the words are then indexed again at start
 ROBOTS_KEEP = 86400
 NEVER = 4e9
@@ -223,14 +225,14 @@ class WebIndex:
                 rank = _rank(url, depth) - _newness(published or changed, now)
                 if wide:
                     host = urlsplit(url).netloc
-                    if adult_host(host):
+                    if unwanted(host):
                         continue
                     place, most = self.fame(host, self.db)
                     known = self.db.execute("SELECT known FROM hosts WHERE host=?", (host,)).fetchone()
                     if known and known[0] >= 10 * most and not _newness(published, now):
                         continue
                     # The first pages of many websites come before many pages of one.
-                    rank += place + min(known[0] if known else 0, 100) / 2 + _far(host, languages)
+                    rank += place + min(known[0] if known else 0, 100) / 2 + _far(host, languages) + places(host, languages)
                     self.db.execute("INSERT INTO hosts (host, known) VALUES (?, 1) ON CONFLICT(host) DO UPDATE SET known=known+1", (host,))
                 cur = self.db.execute("INSERT INTO pages (url, site, state, depth, rank, near, about, published, links, next_at) VALUES (?,?,0,?,?,?,?,?,?,?)",
                                       (url, site, depth, rank, words or None, about or None, published, int(count_links),
@@ -241,6 +243,8 @@ class WebIndex:
 
     def fame(self, host: str, db=None):
         """(place in the order of visits, pages to read there) for a website of the wider web."""
+        if listed(host):
+            return FAME[1000][0], LISTED
         host = host.removeprefix("www.")
         for name in (host, host.partition(".")[2]):     # a subdomain counts as its website
             if "." in name and (row := (db or self.reader()).execute("SELECT visits FROM fame WHERE host=?", (name,)).fetchone()):
@@ -394,9 +398,9 @@ class WebIndex:
             if points < min(scored[0][0], 4) * .45:
                 break       # much worse than the best: it only shares some words
             same = c.url.partition("://")[2].removeprefix("www.").rstrip("/")
-            if same in seen:
+            if same in seen or not c.text and same.partition("?")[0].rstrip("/") in seen:     # most likely a view of the page above
                 continue
-            seen.add(same)
+            seen.update((same, same.partition("?")[0].rstrip("/")) if c.text else (same,))
             host = urlsplit(c.url).netloc
             hosts[host] = hosts.get(host, 0) + 1
             (out if hosts[host] <= SAME_HOST or query.site else later).append((points, c))

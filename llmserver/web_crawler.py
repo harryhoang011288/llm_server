@@ -22,8 +22,9 @@ from urllib.parse import urljoin, urlsplit
 
 from . import robots, web_wikipedia
 from .extract import FileError
+from .web_first import start_list, unwanted
 from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, WIDE, WIKIPEDIA, WebIndex, inside
-from .web_pages import Entry, adult_host, clean_url, for_readers, is_pdf, other_language, read_list, read_page, read_pdf, unpacked
+from .web_pages import Entry, clean_url, for_readers, is_pdf, other_language, read_list, read_page, read_pdf, unpacked
 from .websearch import PDF, PDF_BYTES, BlockedAddress, safe_get
 
 PAUSE = float(os.environ.get("LLM_CRAWL_PAUSE", 2))     # seconds between two visits to one host
@@ -31,6 +32,7 @@ SPEEDS = {"slow": (4, 30), "normal": (16, 150), "fast": (64, 900)}       # visit
 # What people with Chrome visit most, made monthly from Google's public Chrome UX Report (CC BY-SA 4.0). It is only a list of
 # names: no question is ever sent there.
 TOP_LIST = os.environ.get("LLM_TOP_LIST", "https://raw.githubusercontent.com/zakird/crux-top-lists/main/data/global/current.csv.gz")
+START_LIST = os.environ.get("LLM_START_LIST", "on") == "on"     # web_first.py. The tests turn it off: they visit nobody
 MOST_BYTES = 3_000_000
 HOUR, DAY = 3600, 86400
 PAGE = "SELECT id, url, state, depth, every, etag, modified, digest, tries, rank FROM pages "
@@ -239,6 +241,8 @@ class Crawler:
             return 1
         if not db.execute("SELECT 1 FROM lists WHERE site=? AND kind='top'", (sid,)).fetchone():
             self.add_lists({"id": sid}, [(TOP_LIST, "top", None)])
+            if START_LIST:
+                self.index.add_known(sid, [Entry(f"https://{host}/") for host in start_list(self.languages)], 0, wide=True, languages=self.languages)
         for row in db.execute("SELECT url, kind, etag, modified, every FROM lists WHERE site=? AND next_at<=? ORDER BY kind='top' DESC, next_at LIMIT 100", (sid, now)):
             add(self.read_list, row, row[0])
         for state in (READ, OUT):
@@ -283,8 +287,9 @@ class Crawler:
         headers = {"User-Agent": self.agent, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5",
                    **({"If-None-Match": etag} if etag else {}), **({"If-Modified-Since": modified} if modified else {})}
 
-        def may_go(to):
-            return (site["url"] == WIDE or inside(to, site["host"], site["path"])) and rules_for(self.index, to, self.agent).allow(to)
+        def may_go(to):     # a chosen start page may be a part of the website that has moved: its links count, and lead on
+            there = site["url"] == WIDE or inside(to, site["host"], "" if url == site["url"] else site["path"])
+            return there and rules_for(self.index, to, self.agent).allow(to)
         _, fails, _ = self.index.host(host)
         try:
             r = safe_get(url, headers, timeout=15, max_bytes=PDF_BYTES if PDF.search(url) else MOST_BYTES, allow=may_go)
@@ -292,7 +297,7 @@ class Crawler:
             raise
         except Exception as e:
             self.index.set_wait(host, fails + 1, time.time() + WAITS[min(fails, 4)])
-            raise Away("It can't be reached" if fails > 1 else None) from e
+            raise Away("It can't be reached", fails) from e
         self.ready[host] = time.time() + max(PAUSE, rules.delay or 0)
         if turned_away(r):
             try:
@@ -300,7 +305,7 @@ class Crawler:
             except ValueError:
                 asked = 0
             self.index.set_wait(host, fails + 1, time.time() + max(WAITS[min(fails, len(WAITS) - 1)], min(asked, 7 * DAY)))
-            raise Away("It turns programs away" if fails > 1 else None)
+            raise Away("It wants to see a human first, or turns programs away", fails)
         if fails:
             self.index.set_wait(host, 0, 0)
         return r
@@ -327,8 +332,8 @@ class Crawler:
         except Away as e:
             if wide and depth == 0:
                 return self.put_off(pid, 100, now + 7 * DAY)
-            if str(e) != "None" and not wide:
-                self.index.note(sid, str(e))
+            if not wide and (front or e.args[1] > 1):       # one page that fails says nothing about its website
+                self.index.note(sid, e.args[0])
             return self.later(pid, state, tries, now)
         if is_pdf(r):       # in a process of its own
             return self.read_pdf(site, r, pid, state, every, digest)
@@ -340,6 +345,8 @@ class Crawler:
         now, sid, front, wide = time.time(), site["id"], url == site["url"], site["url"] == WIDE
         if r.status_code == 304:
             return self.again(pid, min(every * 1.5, 60 * DAY), now)
+        if front and r.status_code != 200:
+            self.index.note(sid, f"Its start page answers with an error ({r.status_code})")
         if r.status_code in (404, 410):
             return self.index.leave_out(pid, now + 60 * DAY)
         if r.status_code != 200:
@@ -350,7 +357,7 @@ class Crawler:
         final = clean_url(r.url_final) or url
         found = read_page(r.text, final)
         directives = found.robots + "," + ",".join(r.headers.get_list("x-robots-tag"))
-        if wide and (found.adult or adult_host(urlsplit(final).netloc) or other_language(found, self.languages)):
+        if wide and (found.adult or unwanted(urlsplit(final).netloc) or other_language(found, self.languages)):
             return self.index.leave_out(pid, now + 180 * DAY)
         own, home = final, urlsplit(url).path == "/"
         if found.canonical and urlsplit(found.canonical).path != "/" and (
@@ -379,7 +386,7 @@ class Crawler:
             self.make_room(site)
         self.index.store(pid, found, every, r.headers.get("etag"), r.headers.get("last-modified"), mark)
         if front:
-            self.index.note(sid, None)
+            self.index.note(sid, None if found.links or len(found.text) >= 200 else "Its start page is put together by JavaScript, and has no links to follow")
 
     def read_pdf(self, site, r, pid, state, every, digest):
         now, mark = time.time(), hashlib.sha1(r.content).hexdigest()
@@ -417,6 +424,8 @@ class Crawler:
         if depth >= 8:
             return
         within = [link for link in found.links if inside(link[0], site["host"], site["path"])]
+        if self.same[urlsplit(site["url"]).netloc] >= 3:    # what follows the "?" makes no other page there
+            within = list({u.partition("?")[0]: words for u, words in reversed(within)}.items())[::-1]
         # What is new on a start page that was read before is news, also where nothing says its date.
         known = {u for u, in self.index.reader().execute(
             f"SELECT url FROM pages WHERE url IN ({','.join('?' * len(within))})", [u for u, _ in within])} if front and not first else None
@@ -523,7 +532,7 @@ class Crawler:
         def websites():     # the most visited ones first. One at a time, because a million of them take hundreds of MB
             for line in islice(io.BytesIO(data), most):
                 start, _, visits = line.decode("utf-8", "replace").strip().partition(",")
-                if visits.isdigit() and int(visits) in FAME and (start := clean_url(start)) and not adult_host(urlsplit(start).netloc):
+                if visits.isdigit() and int(visits) in FAME and (start := clean_url(start)) and not unwanted(urlsplit(start).netloc):
                     yield start, int(visits)
         with self.index.lock, self.index.db as db:
             db.executemany("INSERT INTO fame VALUES (?,?) ON CONFLICT(host) DO UPDATE SET visits=min(visits, excluded.visits)",
@@ -567,7 +576,7 @@ class Crawler:
 
 
 class Away(Exception):
-    """The host can't be reached or turned the visit away. Its text goes to the admin, unless it is None."""
+    """The host can't be reached or turned the visit away: (a text for the admin, how many visits before this one failed)."""
 
 
 class Refused(Exception):

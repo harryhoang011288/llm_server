@@ -95,17 +95,10 @@ def host_words(host: str) -> str:
 
 
 # Adult sites aren't added to the wider web: by their names here, or by how their pages label themselves.
-_ADULT_HOST = re.compile(r"porn|xxx|x-x-x|xvideo|xnxx|xhamster|hentai|redtube|youjizz|spankbang|chaturbate|stripchat|livejasmin|bongacams|onlyfans|"
-                         r"rule34|brazzers|erome|motherless|camgirl|phimsex|vlxx|sextop|sextube|sexviet|sexhd|javhd|javtube|missav|bokep|fuck|pussy|"
-                         r"blowjob|nsfw|bdsm|incest|(?:^|[.-])(?:sex|sexy|jav|nudes?|milfs?|erotic|escorts?|boobs)(?:[.-]|\d*\.)|\.(?:tube|xxx|porn|sex|adult)$")
 _ADULT_LABEL = re.compile(r"RTA-5042-1996-1400-1577-RTA|<meta[^>]{0,200}name=[\"']rating[\"'][^>]{0,200}content=[\"'](?:adult|mature|restricted)", re.I)
 
 _ADULT_WORDS = re.compile(r"\b(?:porn\w*|xxx|hentai|blowjobs?|milfs?|bokep|phim (?:sex|xxx|cấp 3)|(?:live |free )?sex (?:videos?|tube|movies|clips|cams?)|jav (?:hd|uncensored)|"
                           r"nude girls)\b", re.I)
-
-
-def adult_host(host: str) -> bool:
-    return bool(_ADULT_HOST.search(host.lower().partition(":")[0]))
 
 
 _SCRIPTS = ((re.compile(r"[\u0400-\u04ff]"), ("ru", "uk", "bg", "sr", "be", "mk", "kk", "mn")), (re.compile(r"[\u3040-\u30ff]"), ("ja",)),

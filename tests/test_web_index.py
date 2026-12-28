@@ -106,8 +106,6 @@ def test_words_in_an_address():
     assert web_pages.words_of("https://a.vn/kinh-te/gia-vang-hom-nay-4829312.html") == "gia vang hom nay"
     assert web_pages.words_of("https://vi.wikipedia.org/wiki/%C4%90%C3%A0_N%E1%BA%B5ng") == "Đà Nẵng"
     assert web_pages.host_words("www.minhngoc.net.vn") == "minhngoc" and web_pages.host_words("docs.python.org") == "docs python"
-    assert all(map(web_pages.adult_host, ("www.xvideos.com", "x-x-x.tube", "sexy.vn:8080")))
-    assert not any(map(web_pages.adult_host, ("www.essex.ac.uk", "middlesexcounty.com", "youtube.com", "kinhtexaydung.vn")))
     assert web_pages.read_page("<title>Free sex videos</title>", "https://a.org/").adult and not web_pages.read_page("<title>Sex education in schools</title>", "https://a.org/").adult
 
 
@@ -200,16 +198,16 @@ def test_operators_and_news(index):
 def test_a_website_is_found_by_its_name(index):
     index.set_sites([{"url": "https://a.org/", "size": "small"}], wide=True)
     wide, = [s["id"] for s in index.sites() if s["url"] == WIDE]
-    index.add_known(wide, [Entry("https://www.thegioididong.com/"), Entry("https://crm.thegioididong.com/"), Entry("https://vietcombank.com.vn/")], 0, wide=True)
-    for query in ("thegioididong", "thế giới di động", "the gioi di dong"):
-        assert index.search(query)[0]["url"] == "https://www.thegioididong.com/"
-    assert index.search("vietcombank")[0]["score"] >= web_ranking.HOME
+    index.add_known(wide, [Entry("https://www.thegioinhanong.com/"), Entry("https://crm.thegioinhanong.com/"), Entry("https://saigonbooks.com.vn/")], 0, wide=True)
+    for query in ("thegioinhanong", "thế giới nhà nông", "the gioi nha nong"):
+        assert index.search(query)[0]["url"] == "https://www.thegioinhanong.com/"
+    assert index.search("saigonbooks")[0]["score"] >= web_ranking.HOME
     # Others write about it, more and better. It still comes first, if it is well known.
-    put(index, "https://a.org/tgdd", "Điện thoại Thế Giới Di Động", "Thế Giới Di Động bán điện thoại. Mua ở Thế Giới Di Động trả góp. " * 9)
-    assert index.search("the gioi di dong")[0]["url"] == "https://a.org/tgdd"
+    put(index, "https://a.org/tgnn", "Máy cày Thế Giới Nhà Nông", "Thế Giới Nhà Nông bán máy cày. Mua ở Thế Giới Nhà Nông trả góp. " * 9)
+    assert index.search("the gioi nha nong")[0]["url"] == "https://a.org/tgnn"
     with index.db:
-        index.db.execute("INSERT INTO fame VALUES ('thegioididong.com', 5000)")
-    assert [r["url"] for r in index.search("the gioi di dong")[:2]] == ["https://www.thegioididong.com/", "https://a.org/tgdd"]
+        index.db.execute("INSERT INTO fame VALUES ('thegioinhanong.com', 5000)")
+    assert [r["url"] for r in index.search("the gioi nha nong")[:2]] == ["https://www.thegioinhanong.com/", "https://a.org/tgnn"]
 
 
 def test_a_website_of_this_country_comes_first(own, index):
@@ -683,3 +681,74 @@ def test_a_damaged_index_does_not_stop_the_server(make_server, tmp_path):
         assert s.get("/api/search").status_code == 409 and "web index is off" in s.log()
     finally:
         s.stop()
+
+
+# ---------------------------------------------------------------- PDFs, JavaScript, and what an admin is told
+
+def make_pdf(*lines, title=None):
+    from reportlab.pdfgen import canvas
+    import io
+    out = io.BytesIO()
+    pdf = canvas.Canvas(out, invariant=1)
+    if title:
+        pdf.setTitle(title)
+    for i, line in enumerate(lines):
+        pdf.drawString(40, 800 - 14 * i, line)
+    pdf.save()
+    return out.getvalue()
+
+
+PDF = {"Content-Type": "application/pdf"}
+
+
+def test_a_pdf_is_read(tmp_path, web, monkeypatch):
+    price = make_pdf("Price list of the walnut farm", *["A bag of walnuts costs 12 dollars in the shop."] * 9, title="report_final.doc")
+    site = web({"/": html("Start", links=[("/prices.pdf", "Prices 2026"), ("/scan.pdf", "A scan of the statutes"), ("/broken.pdf", "Broken"), ("/copy.pdf", "The same")]),
+                "/prices.pdf": (200, PDF, price), "/copy.pdf": (200, PDF, price), "/scan.pdf": (200, PDF, make_pdf()), "/broken.pdf": (200, PDF, b"%PDF-1.4 nothing")})
+    index = crawl(tmp_path, {"sites": [site.url]}, until=lambda i: len(site.asked) >= 7 and set(pages(i, KNOWN)) <= {"scan.pdf"}, seconds=40)
+    best = index.search("walnuts bag costs")[0]
+    assert best["title"] == "Price list of the walnut farm" and "12 dollars" in best["page"]
+    assert index.search("scan of the statutes filetype:pdf")[0]["url"].endswith("/scan.pdf") and not index.search("scan of the statutes")     # only known by its name
+    # A question reads it as it is now, from the index and from a result of the backup.
+    site.pages["/prices.pdf"] = (200, PDF, make_pdf("Price list", *["A bag of walnuts costs 15 dollars now."] * 9))
+    own = web_answers.OwnSearch(index)
+    assert "15 dollars" in own.text({**best, "fetched": 0}) and "15 dollars" in websearch.fetch_page_text(best["url"])
+    monkeypatch.setattr(websearch, "PDF_BYTES", 500)
+    monkeypatch.setattr(web_answers, "PDF_BYTES", 500)
+    assert "12 dollars" in own.text({**best, "fetched": 0}) and websearch.fetch_page_text(best["url"]) == ""        # too long: what is stored has to do
+
+
+def test_a_page_of_javascript(tmp_path, web):
+    text = "The museum opens at nine in the morning. " * 8
+    app = "<html><head><title>Museum</title></head><body><div id=root></div>%s</body></html>"
+    site = web({"/": html("Start", links=[("/museum", "The museum"), ("/empty", "Another app")]),
+                "/museum": app % f'<script id="__NEXT_DATA__" type="application/json">{json.dumps({"page": {"body": text, "class": "flex px-4 items-center text-sm font-bold"}})}</script>',
+                "/empty": app % "<noscript>You need to enable JavaScript to run this app.</noscript><script>start({a: 1})</script>"})
+    index = crawl(tmp_path, {"sites": [site.url]})
+    best = index.search("museum opens morning")[0]
+    assert best["page"] == text.strip() and "opens at nine" in websearch.fetch_page_text(site.url + "/museum")
+    assert websearch.fetch_page_text(site.url + "/empty") == ""
+
+
+@pytest.mark.parametrize("answer,note", [
+    ((403, {"cf-mitigated": "challenge"}, "<title>Just a moment...</title>"), "It wants to see a human first, or turns programs away"),
+    ((500, {}, "x"), "Its start page answers with an error (500)"), ((404, {}, "x"), "Its start page answers with an error (404)"),
+    ("<title>App</title><div id=root></div>", "Its start page is put together by JavaScript, and has no links to follow"),
+    (html("Fine", "All is well."), None)])
+def test_an_admin_is_told_why_a_website_has_no_pages(tmp_path, web, answer, note):
+    site = web({"/": answer})
+    index = crawl(tmp_path, {"sites": [site.url]}, until=lambda i: "/" in site.asked and (i.sites()[0]["note"] == note or not note))
+    assert index.sites()[0]["note"] == note
+
+
+def test_a_chosen_part_that_has_moved(tmp_path, web):
+    """support.microsoft.com/en-us/office/ sends its visitors to /en-us/microsoft-365/, which has the links."""
+    site = web({"/en/office/": (302, {"Location": "/en/new/"}, ""), "/en/new/": html("Help", links=[("/en/office/a", "Page A"), ("/en/other", "Not chosen")]), "/en/office/a": html("Page A")})
+    index = crawl(tmp_path, {"sites": [site.url + "/en/office/"]}, until=lambda i: len(pages(i, READ)) == 2)
+    assert index.sites()[0]["note"] is None and "/en/other" not in site.asked
+
+
+def test_a_view_of_a_page_is_not_shown_beside_it(index):
+    put(index, "https://a.org/merge", "MERGE statement", "How the MERGE statement joins two tables. " * 9)
+    index.add_known(1, [Entry("https://a.org/merge?view=sql-17", "MERGE statement"), Entry("https://a.org/other?view=sql-17", "MERGE statement, part two")], 1)
+    assert [r["url"] for r in index.search("MERGE statement")] == ["https://a.org/merge", "https://a.org/other?view=sql-17"]
