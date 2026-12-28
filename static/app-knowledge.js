@@ -15,7 +15,9 @@ function showDocs() {
   $("docs").setAttribute("aria-pressed", String(docsOn));
   $("docs").title = docsOn ? selection : "Choose saved documents to search";
   const scope = $("sourceScope");
-  const text = sqlMode() ? "SQL Server tables only" : docsOn ? "Documents · " + selection : "";
+  // Keep the menu anchored while its switch changes the source line.
+  const expanded = $("docs").getAttribute("aria-expanded") === "true";
+  const text = sqlMode() ? "SQL Server tables only" : docsOn ? "Documents · " + selection : expanded ? "Documents · Off" : "";
   if (scope.textContent !== text) scope.textContent = scope.title = text;
 }
 function saveDocs() {
@@ -98,6 +100,7 @@ async function loadDocsPop() {
 function closeDocsPop(returnFocus = false) {
   $("docsPop").hidden = true;
   $("docs").setAttribute("aria-expanded", "false");
+  showDocs();
   if (returnFocus) $("docs").focus({preventScroll:true});
 }
 $("docs").onclick = e => {
@@ -105,6 +108,7 @@ $("docs").onclick = e => {
   const pop = $("docsPop");
   if (!pop.hidden) { closeDocsPop(); return; }
   $("docs").setAttribute("aria-expanded", "true");
+  showDocs();
   showComposerMenu(pop, $("docs"));
   loadDocsPop();
 };

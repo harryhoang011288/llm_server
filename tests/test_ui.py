@@ -1144,9 +1144,15 @@ def test_document_answer_has_citations(browser, make_server, docs):
     ready(pg)
     pg.click("#docs")
     pg.wait_for_selector("#docsPop:not([hidden])")
-    pg.locator("#docsPop > label input").check()
-    pg.mouse.click(600, 500)
-    send(pg, "docs vacation days")
+    switch = pg.locator("#docsPop > label input")
+    position = switch.bounding_box()
+    switch.check()
+    sync_api.expect(pg.locator("#sourceScope")).to_contain_text("All collections")
+    assert switch.bounding_box() == position
+    pg.click('#docsPop button:text-is("Done")')
+    with pg.expect_request("**/app/v1/chat/completions") as request:
+        send(pg, "docs vacation days")
+    assert request.value.post_data_json["knowledge_base"] is True
     a = pg.locator(".msg.assistant").last
     assert "Searched your documents" in a.locator(".searches").inner_text()
     assert a.locator(".sources a").first.inner_text().startswith("[1] handbook.txt")
@@ -1921,6 +1927,7 @@ def test_large_text_and_accessibility_on_a_narrow_phone(browser, make_server):
     pg = page(browser, make_server("--model", "echo"), ctx=ctx)
     ready(pg)
     pg.evaluate('document.documentElement.style.fontSize = "21px"')
+    sync_api.expect(pg.locator(".welcome")).to_have_css("font-size", "21px")
     assert pg.locator(".starters button").first.bounding_box()["width"] > 250
     fits = "el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight"
     for title in pg.locator(".starters b:visible").all():
