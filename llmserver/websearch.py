@@ -417,18 +417,18 @@ def search_one(query: str, plain: str = "", **region) -> List[dict]:
     if own:
         found = own.find(plain, MAX_RESULTS, recent=plain != query)
         if found.enough:
-            return [dict(r, trusted=True) for r in found.results]
+            return [dict(r, trusted=True) for r in own.in_order(plain, found)]
     if not shared.SETTINGS.get("search_backup", True):
         if not found or found.problem:
             raise NothingToSearch(found.problem if found else "there is no web index, and the backup search engine is turned off")
-        return found.results
+        return own.in_order(plain, found)
     try:
         others = search_dated(query, plain, **region)
     except Exception as e:
         if not (found and found.results):
             raise
         print("The backup search failed:", e)
-        others = Found(found.results)
+        others = Found(own.in_order(plain, found))
         others.missing = why(e)
         return others
     # What the own index found wasn't enough, so it comes after.

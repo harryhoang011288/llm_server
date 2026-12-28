@@ -8,7 +8,7 @@ from typing import List, NamedTuple
 from .web_crawler import agent, rules_for, turned_away
 from .web_index import NoSites, WebIndex
 from .web_pages import is_pdf, read_page, read_pdf
-from .web_ranking import read_query
+from .web_ranking import focus, read_query
 from .web_text import FULL_PAGE
 from .web_wanted import Said, elsewhere, says
 from .websearch import PDF, PDF_BYTES, safe_get
@@ -18,6 +18,8 @@ GOOD, TITLED, AHEAD = 3.0, .5, .4
 READ_ALREADY = .5           # and if this many of the pages found have been read: the rest is only known by its links
 NEW_DAYS = 3                # for a question about something new, one of the best three is at most this old
 TODAY = 36 * 3600           # seconds: an older price of gold isn't the one of today
+CANDIDATES = 24             # pages that are put in order by what they are about
+MEANING = 4                 # how much that counts beside score() (a cosine is between 0 and 1). With 8, everyday questions lost more than they gained
 KEPT, KEPT_NEW = 6 * 3600, 600      # seconds for which a stored text is taken instead of reading the page again (for news)
 
 
@@ -25,6 +27,7 @@ class Found(NamedTuple):
     results: List[dict]     # [{title, url, snippet, source: "index", ...}]
     enough: bool
     problem: str = ""       # why there can't be any
+    more: List[dict] = []   # the next best, for in_order()
 
 
 def enough(question: str, found: List[dict], recent: bool, now=None) -> bool:
@@ -63,16 +66,33 @@ class OwnSearch:
         asked = read_query(query)
         recent = recent or asked.recent
         try:
-            found = self.index.search(query, n, recent)
+            found = self.index.search(query, max(n, CANDIDATES), recent)
         except NoSites as e:
             return Found([], False, str(e))
         except Exception as e:      # e.g. a damaged file: the backup still works
             print(f"The web index can't be searched: {type(e).__name__}: {e}", flush=True)
             return Found([], False, "this server's own web index can't be searched right now")
         found = [dict(r, source="index", words=asked.words) for r in found]
+        found, more = found[:n], [] if recent or asked.exact else found[n:]     # the date of a page or a version decides then, not what it is about
         if self.index.website_named(asked) and not (found and found[0]["named"]):
             return Found(found, False)      # what is on its start page isn't known, only what others say about it
-        return Found(found, enough(query, found, recent))
+        return Found(found, enough(query, found, recent), more=more)
+
+    def in_order(self, question: str, found: Found) -> List[dict]:
+        """The results, with the embedding model's opinion of what they are about: a page that says it in other words comes up, and one that only
+        shares the words goes down. The page for which the index is trusted stays the first. As the index found them if there is no such model, it
+        takes too long, or a website was asked for."""
+        from . import web_parts
+        results, embed = found.results, web_parts.model()
+        if not embed or not found.more or not results or results[0]["named"]:
+            return results
+        pages = {r["url"]: r for r in [*results, *found.more]}
+        near = web_parts.compare([question], list(pages), [f"{r['title']}\n{focus(r['page'], r['words'], 600, r['weight']) if r['page'] else r['snippet']}" for r in pages.values()], embed)
+        if not near:
+            return results
+        least = min(near[0].values())
+        best = sorted(pages.values(), key=lambda r: -r["score"] - MEANING * near[0].get(r["url"], least))
+        return ([results[0], *(r for r in best if r["url"] != results[0]["url"])] if found.enough else best)[:len(results)]
 
     def text(self, result: dict, recent: bool = False) -> str:
         """A page's text: as it is now if its website allows the visit, else as it was stored."""
