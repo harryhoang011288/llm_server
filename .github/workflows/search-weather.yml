@@ -1,0 +1,43 @@
+# For this test branch only: the merged version with a real model, on the index and the questions of the first test.
+name: Web search weather with a real model
+on:
+  push:
+    branches: [more-search-tests]
+    paths: [".github/workflows/search-weather.yml"]
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: "1"
+  INDEX: "search-all-52248424340"
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        questions: [search_weather.tsv]
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: ${{ env.INDEX }}
+          fail-on-cache-miss: true
+      - env:
+          QUESTIONS: ${{ matrix.questions }}
+          PART: ${{ matrix.part }}/3
+        run: |
+          grep -hE 'weather|thời tiết|thoi tiet' tools/search_questions*.tsv | sort -u > tools/search_weather.tsv; wc -l tools/search_weather.tsv
+          mkdir engine
+          curl -fsSL --retry 3 https://github.com/ggml-org/llama.cpp/releases/download/b13559/llama-b13559-bin-ubuntu-x64.tar.gz | tar -xz -C engine --strip-components=1
+          curl -sSfL --retry 5 --retry-all-errors -o model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
+          python tools/benchmark_search.py ask --folder data --llama-server "$PWD/engine/llama-server" --model model.gguf --questions "$QUESTIONS" --kinds work,tech,facts,facts-vi,now,latest,typing,none --most 99 --ways both --part "$PART"

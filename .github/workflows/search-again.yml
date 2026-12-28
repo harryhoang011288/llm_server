@@ -1,0 +1,69 @@
+# For this test branch only. Second try: the crawler really runs.
+name: Web search all phases again
+on:
+  push:
+    branches: [more-search-tests]
+    paths: [".github/workflows/search-again.yml"]
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: "1"
+  KEPT: "52217333298"
+  INDEX: "search-all-52248424340"
+jobs:
+  deep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: ${{ env.INDEX }}
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: kept
+          key: kept-search-${{ env.KEPT }}-1
+          fail-on-cache-miss: true
+      - run: mkdir -p all && mv kept/*.pickle all/
+      - uses: actions/cache/restore@v4
+        with:
+          path: kept
+          key: kept-search-${{ env.KEPT }}-2
+          fail-on-cache-miss: true
+      - run: mkdir -p all && mv kept/*.pickle all/
+      - uses: actions/cache/restore@v4
+        with:
+          path: kept
+          key: kept-search-${{ env.KEPT }}-3
+          fail-on-cache-miss: true
+      - run: mkdir -p all && mv kept/*.pickle all/
+      - uses: actions/cache/restore@v4
+        with:
+          path: kept
+          key: kept-search-${{ env.KEPT }}-4
+          fail-on-cache-miss: true
+      - run: mkdir -p all && mv kept/*.pickle all/
+      - uses: actions/cache/restore@v4
+        with:
+          path: kept
+          key: kept-search-${{ env.KEPT }}-5
+          fail-on-cache-miss: true
+      - run: mkdir -p all && mv kept/*.pickle all/
+      - uses: actions/cache/restore@v4
+        with:
+          path: kept
+          key: kept-search-${{ env.KEPT }}-6
+          fail-on-cache-miss: true
+      - run: mkdir -p all && mv kept/*.pickle all/
+      - run: |
+          mv all/*.pickle kept/
+      - run: python tools/keep_search.py replay stored
