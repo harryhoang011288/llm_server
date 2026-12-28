@@ -171,7 +171,7 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
-| `web_index.py`, `web_crawler.py`, `robots.py`, `web_pages.py`, `web_ranking.py`, `web_answers.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_index.py`, `web_crawler.py`, `robots.py`, `web_pages.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
 | `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
 | `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
@@ -1791,6 +1791,7 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 | `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
 | `web_ranking.py` | Reads a query (`site:`, `filetype:`, `before:`, `after:`, "today", "mới nhất"), orders the candidates, picks the parts of a page |
 | `web_answers.py` | Whether the best pages are enough, and their text as it is now |
+| `web_wikipedia.py`, `wikitext.py` | Wikipedia from its monthly files, and its notation as text |
 | `web_settings.py`, `api_search.py` | `web_index` in `config.json`, and the admin's page |
 
 **What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. The
@@ -1801,6 +1802,30 @@ that a question needed and only the backup knew is read next.
 
 A website that links its pages with something behind a "?" that its pages call the same without it (`rel=canonical`) is visited
 without it after three of them.
+
+**Wikipedia** isn't visited: it turns away programs that name no contact, and a few pages of it wouldn't help. Its foundation offers all
+articles of a language as one file for uses like this (`dumps.wikimedia.org/viwiki/latest/viwiki-latest-pages-articles-multistream.xml.bz2`,
+new every month). It is a row of small bzip2 parts with 100 pages each, so the crawler's process asks for 4 MB at a time, stores the articles
+of each part, and notes where the next one starts: nothing big is kept on the disk, and it goes on after a restart. A website of size
+`wikipedia` stands for a language (`wikipedia:vi`), and `settings` in the index has how far it is.
+
+- `wikitext.plain()` turns the notation into text. The figures of the box beside an article ("population total: 8435700") come right after its
+  first sentence, because the sentences often don't say them. Tables become lines. Pictures, references and what follows "See also" go.
+- Articles with less than 200 characters of sentences are left out. Of 1.29 million Vietnamese articles, 747,000 are shorter: most are one sentence that a program
+  wrote, about a beetle or a French village.
+- Other names of an article (redirects: "Sài Gòn") are found like the words of links to it.
+- The text in the index is what the model reads. The live page isn't asked for, and `fame` counts it among the best known websites.
+- After 30 days the server looks for a new file. An article with the same revision only gets a new date, and what is gone from the file goes.
+- Articles may take 70% of the disk space from the settings. If they need more, the admin reads how much.
+
+Measured with files made from [the texts of November 2023](https://huggingface.co/datasets/wikimedia/wikipedia), on one processor core: 541,000
+Vietnamese articles in 7.5 minutes and 1.4 GB, 195,000 of Simple English in 95 seconds and 0.33 GB. At the speeds "normal" and "slow" it rests in
+between and takes 1.5 and 4 times as long, plus the download. The real files also have boxes and tables. The notation was tested on 100 articles of a
+real English file. The download from Wikipedia itself wasn't tested.
+
+With these two languages alone, and nobody else asked, the text that the model gets has the answer to 41 of the 56 questions about facts: 21 of 28
+in English and 20 of 28 in Vietnamese. The index from 50 minutes of visits had 21 of them. The files of 2023 don't have what is newer, and the test had
+no other names of articles.
 
 **How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
 `llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
@@ -1905,8 +1930,8 @@ the company. With a SQL Server connected it only takes what can't be in its tabl
 **No invented sources.** `citations.RealSources` takes "[n]" out of the answer while it is written, if no source of this chat has that number, as
 long as nothing else checks the answer. Code, links and lists that start with a number stay.
 
-With both, a real model (Qwen3.5-4B, 31 questions of the kinds above) got 29 right, and 28 before. It answered 7 without a search instead of 12,
-and invented no source. Before, 5 answers had one.
+With both, a real model (Qwen3.5-4B, 42 questions of the kinds above) got 40 right, and 39 before. It answered 9 without a search instead of 15,
+and invented no source. Before, 6 answers had one.
 
 **Why its own index and not one of these** (looked up in December 2026):
 
@@ -3130,6 +3155,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
+| `test_wikipedia.py` | Wikipedia's notation as text, its file part by part, stops, new editions, errors, and what a question finds |
 | `test_plan_facts.py` | Which questions about facts are looked up first, in English and Vietnamese, and what is left alone. Invented source numbers |
 | `test_web_index.py` | The web index: robots.txt, visits, pauses after refusals, what is stored and deleted, order of results, when the backup is asked, settings and who may change them |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |

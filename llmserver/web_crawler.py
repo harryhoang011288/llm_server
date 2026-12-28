@@ -20,8 +20,8 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from urllib.parse import urljoin, urlsplit
 
-from . import robots
-from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, WIDE, WebIndex, inside
+from . import robots, web_wikipedia
+from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, WIDE, WIKIPEDIA, WebIndex, inside
 from .web_pages import Entry, adult_host, clean_url, for_readers, other_language, read_list, read_page, unpacked
 from .websearch import BlockedAddress, safe_get
 
@@ -36,6 +36,8 @@ PAGE = "SELECT id, url, state, depth, every, etag, modified, digest, tries, rank
 WAITS = (60, 600, HOUR, 6 * HOUR, DAY, 7 * DAY)         # after the 1st, 2nd ... visit in a row that a host turned away
 FREE_BYTES = 2_000_000_000                              # left on the disk at least
 FEED_AGAIN, FRONT_AGAIN = HOUR / 2, HOUR
+WIKIPEDIA_AGAIN, WIKIPEDIA_SHARE = 30 * DAY, .7         # a new file comes every month. How much of the index's room its articles may take
+RESTS = {"slow": 3, "normal": .5, "fast": 0}            # between two parts of it, as a multiple of the time that one takes
 # What stands on a page that wants to see a human first. Such a page is never worked around.
 CHECKS = ("just a moment", "attention required", "access denied", "are you a robot", "are you human", "pardon our interruption",
           "verify you are human", "security check", "ddos-guard", "one more step")
@@ -153,6 +155,11 @@ class Crawler:
                     return site["id"], site, self.clear
             elif self.options.get("paused"):
                 continue
+            elif site["size"] == WIKIPEDIA:     # one language at a time
+                if self.idle.get(site["id"], 0) <= now and not any(s["id"] in self.busy for s in self.sites if s["size"] == WIKIPEDIA):
+                    self.idle[site["id"]] = now + 5
+                    if now - ((self.options.get(site["url"]) or {}).get("finished") or 0) > WIKIPEDIA_AGAIN:
+                        return site["id"], site, self.read_wikipedia
             elif site["url"] == WIDE:
                 wide = site
             elif site["id"] not in self.busy and self.idle.get(site["id"], 0) <= now and (work := self.next(site)):
@@ -511,6 +518,19 @@ class Crawler:
         with self.index.lock, self.index.db as db:
             db.execute("UPDATE lists SET next_at=? WHERE url=?", (now + (30 * DAY if found else HOUR), url))
 
+    def read_wikipedia(self, site):
+        """Goes on in the file of a language, for as long as it is wanted."""
+        def go_on(rest):
+            now = next((s for s in self.sites if s["id"] == site["id"]), site)
+            return not self.stop.wait(min(rest, 10)) and not self.options.get("paused") and not now["gone"]
+        others = sum(web_wikipedia.gigabytes(self.options.get(s["url"]) or {}) for s in self.sites if s["size"] == WIKIPEDIA and s["id"] != site["id"])
+        try:
+            web_wikipedia.read(self.index, site, self.agent, go_on, RESTS.get(self.options.get("speed"), 1), self.most_bytes / 1e9 * WIKIPEDIA_SHARE - others)
+            self.index.note(site["id"], None)
+        except web_wikipedia.NotThere as e:
+            self.index.note(site["id"], str(e))
+            self.idle[site["id"]] = time.time() + HOUR
+
     def clear(self, site):
         """Deletes a website that was taken off the list, a part at a time."""
         if self.index.delete_some(site["id"]):
@@ -518,6 +538,7 @@ class Crawler:
         with self.index.lock, self.index.db as db:
             db.execute("DELETE FROM lists WHERE site=?", (site["id"],))
             db.execute("DELETE FROM sites WHERE id=? AND gone=1", (site["id"],))
+            db.execute("DELETE FROM settings WHERE name=?", (site["url"],))     # how far it was in a file
             if site["url"] == WIDE:     # turned on again, it starts from nothing
                 db.execute("UPDATE hosts SET known=0, pages=0")
                 self.waiting.clear()

@@ -3624,7 +3624,7 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
 def test_an_admin_builds_the_web_index(browser, make_server):
     from fake_sites import Site, html
     site = Site({"/": html("Llama news", links=[("/release", "llama.cpp b12345")]), "/release": html("llama.cpp release", "It is out.")})
-    s = make_server("--model", "echo", env={"LLM_CRAWL_PAUSE": "0", "LLM_TOP_LIST": "http://127.0.0.1:9/none", "LLM_FETCH_ALLOW_PRIVATE": site.host})
+    s = make_server("--model", "echo", env={"LLM_CRAWL_PAUSE": "0", "LLM_TOP_LIST": "http://127.0.0.1:9/none", "LLM_FETCH_ALLOW_PRIVATE": site.host, "LLM_WIKIPEDIA_DUMPS": "http://127.0.0.1:9"})
     pg, expect = page(browser, s, width=390), sync_api.expect
     try:
         ready(pg)
@@ -3634,6 +3634,13 @@ def test_an_admin_builds_the_web_index(browser, make_server):
         pg.click("#webBuild")
         expect(pg.locator("#braveStatus")).to_have_text("Own index, then DuckDuckGo")
         assert s.get("/api/search").json()["wide"] and s.get("/api/search").json()["languages"] == ["en"]
+        assert pg.input_value("#webWikipedia") == "simple"      # the small one. All of English is only read when somebody writes "en"
+        expect(pg.locator("#webWikipediaText")).to_contain_text("simple: Wikipedia's file can't be reached", timeout=20000)
+        pg.fill("#webWikipedia", "vi, english")
+        pg.press("#webWikipedia", "Tab")
+        expect(pg.locator("dialog.alert")).to_contain_text("Give the languages of Wikipedia")
+        answer_question(pg, "OK")
+        expect(pg.locator("#webWikipedia")).to_have_value("simple")
         expect(pg.locator("#webBuild")).to_be_hidden()
         pg.click("#webAdd")
         pg.fill("dialog.alert input", site.url)

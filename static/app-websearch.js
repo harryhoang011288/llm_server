@@ -20,7 +20,7 @@ async function changeWebIndex(change) {
   catch (e) { say(e.message); if (webIndex) showWebIndex(webIndex); return false; }
 }
 function showWebIndex(j) {
-  const count = n => n.toLocaleString(), started = j.wide || j.sites.length > 0 || j.known > 0;
+  const count = n => n.toLocaleString(), started = j.wide || j.sites.length > 0 || j.wikipedia.length > 0 || j.known > 0;
   const engine = j.backup_engine === "brave" ? "Brave" : "DuckDuckGo";
   webIndex = { ...j, running: started && !j.paused };
   $("braveStatus").textContent = !started ? (j.backup ? engine : "Off") : "Own index" + (j.backup ? ", then " + engine : "");
@@ -37,7 +37,8 @@ function showWebIndex(j) {
   $("webWide").checked = j.wide;
   $("webWideText").textContent = j.wider_web ? `The most visited websites, a few pages of each. ${count(j.wider_web.read)} pages so far.`
     : "The most visited websites, a few pages of each";
-  for (const [id, value] of [["webLanguages", j.languages.join(", ")], ["webContact", j.contact]])
+  $("webWikipediaText").textContent = j.wikipedia_files.length ? j.wikipedia_files.map(webWikipedia).join(" ") : "Languages to read from its monthly files";
+  for (const [id, value] of [["webLanguages", j.languages.join(", ")], ["webWikipedia", j.wikipedia.join(", ")], ["webContact", j.contact]])
     if (document.activeElement !== $(id)) $(id).value = value;
   if (![...$("webSpace").options].some(o => +o.value === j.max_gb)) $("webSpace").append(new Option(j.max_gb + " GB", j.max_gb));
   $("webSpace").value = String(j.max_gb);
@@ -45,6 +46,8 @@ function showWebIndex(j) {
   $("webSpeedText").textContent = "Up to " + { slow: "40,000 pages and 5 GB", normal: "200,000 pages and 25 GB", fast: "1 million pages and 110 GB" }[j.speed] + " of downloads a day";
   $("webSites").replaceChildren(...j.sites.map(webSite));
 }
+const webWikipedia = f => `${f.language}: ` + (f.note ? f.note + "." : f.share === 1 ? `${f.read.toLocaleString()} articles.`
+  : `${f.read.toLocaleString()} articles so far, ${Math.floor(f.share * 100)}% of the file.`);
 const webSizes = { small: "Small, 300 pages", medium: "Medium, 3,000 pages", large: "Large, 30,000 pages" };
 function webSite(site) {
   const name = site.url.replace(/^https?:\/\//, "").replace(/\/$/, "");
@@ -61,7 +64,8 @@ $("webBuild").onclick = async () => {
   // The languages of this browser are a good first guess.
   const languages = [...new Set((navigator.languages || []).map(x => x.slice(0, 2).toLowerCase()).filter(x => /^[a-z]{2}$/.test(x)))].slice(0, 5);
   $("webBuild").disabled = true;
-  await changeWebIndex({ wide: true, paused: false, languages });
+  // Simple English is small and has the facts. All of English needs 40 GB.
+  await changeWebIndex({ wide: true, paused: false, languages, wikipedia: [...new Set(languages.map(x => x === "en" ? "simple" : x))].slice(0, 2) });
   $("webBuild").disabled = false;
   loadWebIndex();
 };
@@ -76,6 +80,12 @@ $("webWide").onchange = async () => {
 $("webSpace").onchange = () => changeWebIndex({ max_gb: +$("webSpace").value });
 $("webSpeed").onchange = () => changeWebIndex({ speed: $("webSpeed").value });
 $("webLanguages").onchange = () => changeWebIndex({ languages: $("webLanguages").value.split(/[\s,;]+/).filter(Boolean) });
+$("webWikipedia").onchange = async () => {
+  const wanted = $("webWikipedia").value.toLowerCase().split(/[\s,;]+/).filter(Boolean), gone = webIndex.wikipedia_files.filter(f => f.read && !wanted.includes(f.language));
+  if (gone.length && !await ask({ title: "Leave out Wikipedia?", message: `The articles in ${gone.map(f => f.language).join(" and ")} leave the index. Reading them again takes a while.`,
+    action: "Leave out", danger: true })) { $("webWikipedia").value = webIndex.wikipedia.join(", "); return; }
+  changeWebIndex({ wikipedia: wanted });
+};
 $("webContact").onchange = () => changeWebIndex({ contact: $("webContact").value.trim() });
 $("webAdd").onclick = async () => {
   const url = await ask({ title: "Add a website", message: "The server reads up to 3,000 of its pages, as far as the website allows it. An address with a path, such as docs.python.org/3/, takes only what is below it.",

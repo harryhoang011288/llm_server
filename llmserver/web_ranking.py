@@ -136,6 +136,7 @@ class Candidate(NamedTuple):
     host: str = ""      # the name of its website
     fame: int = 70      # 0 for the most visited websites, 70 for one that isn't on their list
     local: bool = False     # its website is from a country of the languages that this index is for
+    fixed: bool = False     # its text came from a file, and the page itself is never visited
 
 
 def weights(words, total, found_in):

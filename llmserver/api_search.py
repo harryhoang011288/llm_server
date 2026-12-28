@@ -7,7 +7,7 @@ from fastapi import HTTPException, Request
 from . import state as shared
 from . import web_settings
 from .accounts import read_json, update_json
-from .web_index import SIZES, WIDE
+from .web_index import SIZES, WIDE, WIKIPEDIA
 
 
 def register(app, deps):
@@ -29,16 +29,22 @@ def register(app, deps):
         web = index()
         if time.monotonic() - counted[0] > 5 or not counted[0]:
             counted[:] = [time.monotonic(), web.counts()]
-        now, sites, wide = settings(), [], {}
+        now, sites, wide, wikipedia, files = settings(), [], {}, [], web.options()
         for site in web.sites():
             read, known = counted[1].get(site["id"], (0, 0))
+            if site["size"] == WIKIPEDIA:
+                file = files.get(site["url"]) or {}
+                if not site["gone"]:
+                    wikipedia.append({"language": site["url"].partition(":")[2], "read": read, "note": site["note"],
+                                      "share": 1 if file.get("finished") else round(file.get("at", 0) / (file.get("total") or 1), 3)})
+                continue
             row = {"url": site["url"], "size": site["size"], "read": read, "known": known, "note": site["note"], "most": SIZES[site["size"]][0]}
             if site["url"] == WIDE:
                 wide = row if not site["gone"] else {}
             elif not site["gone"]:
                 sites.append(row)
         read, known = (sum(n[i] for n in counted[1].values()) for i in (0, 1))
-        return {**now, "sites": sites, "wider_web": wide or None, "read": read, "known": known, "bytes": web.bytes(),
+        return {**now, "sites": sites, "wider_web": wide or None, "wikipedia_files": wikipedia, "read": read, "known": known, "bytes": web.bytes(),
                 "backup_engine": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo"}
 
     @app.post("/api/search")
