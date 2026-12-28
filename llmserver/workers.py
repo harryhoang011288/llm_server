@@ -20,7 +20,7 @@ from .paths import HERE
 MEMORY = 1536 * 1024 * 1024
 # lookup: web searches, passages: knowledge base searches (much shorter, so they don't wait behind the web),
 # database: questions to the SQL Server, which gets at most 4 at once
-# web: PDFs that a web search or the crawler found
+# web: PDFs that a web search found
 _LIMITS = {"document": 2, "web": 2, "plugin": 2, "lookup": 4, "passages": 4, "builtin": 4, "database": 4}
 _lock = threading.Lock()
 _counts = {name: dict(limit=n, active=0, completed=0, failed=0, timed_out=0, cancelled=0, rejected=0,

@@ -152,7 +152,8 @@ def register(app, deps):
     def get_settings():
         args = getattr(backend, "args", None)
         return {"brave_key_set": bool(shared.SETTINGS.get("brave_api_key")),
-                "search_provider": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo",   # the backup of the own index
+                "search_provider": (engine := "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo"),
+                "searches_week": shared.SEARCHES.days(engine) if shared.SEARCHES else None,
                 "parallel": state["sched"].parallel, "ctx": getattr(args, "ctx", None),
                 "effective_ctx": backend.ctx,
                 "can_cache": bool(getattr(args, "llama_server", None)),
@@ -342,8 +343,7 @@ def register(app, deps):
             lambda: sc.check_https(public_url, bool(cfg.get("tls_internal")), caddy),
             lambda: sc.check_tools(shared.TOOLS),
             lambda: sc.check_database(shared.DATABASE),
-            lambda: sc.check_web_index(shared.OWN_SEARCH),
-            lambda: sc.check_backup_search(shared.OWN_SEARCH, shared.SETTINGS.get("search_backup", True)),
+            lambda: sc.check_web_search(shared.SEARCHES),
         ])
         return {"checks": checks, "time": time.time(),
                 "summary": next((s for s in ("fail", "warn") if any(c["status"] == s for c in checks)), "ok")}

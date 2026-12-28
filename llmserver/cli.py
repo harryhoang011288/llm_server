@@ -13,7 +13,7 @@ from . import handover, takeover
 from . import state as shared
 from .paths import HERE
 from .releases import VERSION
-from .accounts import Accounts, Auth, MIN_PASSWORD, is_loopback_name, read_json, split_host_port
+from .accounts import Accounts, Auth, MIN_PASSWORD, is_loopback_name, read_json, split_host_port, update_json
 from .api import build_app
 from .backends import Backend, ModelHolder, load_backend
 from .backups import Backups
@@ -21,6 +21,7 @@ from .embeddings import EmbedHolder
 from .knowledge import KnowledgeBase
 from .models import ModelManager
 from .overflow import SecondEngine
+from .search_counts import SearchCounts
 from .settings import add_options, env, options
 from .sql_server import SqlServer
 from .stats import Stats
@@ -130,27 +131,19 @@ def files_dir(args) -> str:
     return os.path.join(base, "files")
 
 
-def search_dir(args) -> str:
-    """The server's own web index: search\\ in the data folder. Backups leave it out, since it can be built again."""
-    base = os.path.dirname(os.path.abspath(args.config)) if args.config else os.path.join(HERE, "..")
-    return os.path.join(base, "search")
-
-
-def start_web_index(args, settings):
-    """Opens the web index and applies its settings (config web_index). Without it, web search asks the backup engine."""
-    from . import web_settings
-    from .web_answers import OwnSearch
-    from .web_index import WebIndex
+def remove_web_index(args):
+    """Deletes the web index that newest builds of December 2026 made: search\\ in the data folder, and its settings (config web_index)."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(args.config)) if args.config else os.path.join(HERE, ".."), "search")
     try:
-        index = WebIndex(search_dir(args))
-        settings = web_settings.clean(settings)
-        shared.SETTINGS["search_backup"] = settings["backup"]
-        web_settings.apply(index, settings)
-        shared.OWN_SEARCH = OwnSearch(index)
-        if index.sites():
-            threading.Thread(target=index.warm, daemon=True, name="web-warm").start()
-    except Exception as e:      # a damaged file or a setting somebody wrote by hand: the server must still start
-        print(f"The web index is off: {e}", flush=True)
+        for name in ("index.db", "index.db-wal", "index.db-shm", "crawler.lock", "crawler.lock-journal"):
+            if os.path.exists(path := os.path.join(folder, name)):
+                os.remove(path)
+        if os.path.isdir(folder) and not os.listdir(folder):
+            os.rmdir(folder)
+        if args.config and "web_index" in read_json(args.config):
+            update_json(args.config, lambda cfg: cfg.pop("web_index", None))
+    except (OSError, ValueError) as e:      # the server before an update may still have it open: the next start tries again
+        print(f"The old web index is still in {folder}: {e}", flush=True)
 
 
 def parse(argv=None):
@@ -253,7 +246,8 @@ def make_app(args, error):
     auth = Auth(args.config, str(api_key) if api_key else None, args.password, accounts)
     if saved.get("brave_api_key"):
         shared.SETTINGS["brave_api_key"] = saved["brave_api_key"]
-    start_web_index(args, saved.get("web_index"))
+    shared.SEARCHES = SearchCounts(stats_path(args))
+    remove_web_index(args)
     stats = Stats(stats_path(args))
     embedder = EmbedHolder(args, ready.get("embed")) if args.embed_model else None
     shared.KB = KnowledgeBase(args.kb_dir or os.path.join(HERE, "..", "knowledge"), embedder)

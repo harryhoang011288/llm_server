@@ -44,7 +44,7 @@ async function openToolsPanel() {
   openSheet("toolsPanel");
   $("toolsPanel").querySelector(".body").scrollTop = 0;
   $("toolFilter").value = "";
-  loadWebIndex();
+  loadWebSearch();
   await renderToolsPanel();
 }
 

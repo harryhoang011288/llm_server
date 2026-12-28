@@ -9,7 +9,7 @@ from typing import Callable, Dict, List, NamedTuple, Optional
 
 from . import state as shared
 from .embeddings import prefixes
-from .web_ranking import joined, pieces, read_query, tokens, worth
+from .web_ranking import joined, pieces, question_words, tokens, worth
 
 COMPARED = 32       # pieces that the embedding model reads
 AT_ONCE = 8         # in one call
@@ -38,7 +38,7 @@ def rows(text: str) -> bool:
 
 
 def choose(questions: List[str], pages: Dict[int, dict], room: int, embed: Optional[Callable] = None) -> Dict[int, str]:
-    """pages: {place among the results: {"title", "text", "weight": how rare the words are, if known}} -> {place: the best of its text},
+    """pages: {place among the results: {"title", "text"}} -> {place: the best of its text},
     together about `room` characters. Several questions share them."""
     if sum(len(p["text"]) for p in pages.values()) <= room:
         return {i: p["text"] for i, p in pages.items()}
@@ -48,10 +48,10 @@ def choose(questions: List[str], pages: Dict[int, dict], room: int, embed: Optio
     points = []     # for each question: piece -> points
     lists = [bool(_LIST.search(question)) for question in questions]
     for question, listed in zip(questions, lists):
-        mine, words = {}, read_query(question).words
+        mine, words = {}, question_words(question)
         for i, page in pages.items():
             own = [p for p in found if p.page == i]
-            for p, n in zip(own, worth([found[p] for p in own], words, page.get("weight"))):
+            for p, n in zip(own, worth([found[p] for p in own], words)):
                 mine[p] = n - PLACE * i + (EARLY if listed and p.start < 1500 else 0)
         points.append(mine)
     if embed:

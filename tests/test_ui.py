@@ -4016,18 +4016,18 @@ def test_web_search_failure_retries_without_hiding_tools(browser, make_server):
     ready(pg)
     setting(pg, "#toolsBtn")
     expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
-    pg.route("**/app/v1/search", lambda r: r.fulfill(status=503, json={"detail": "Search offline"}), times=1)
-    pg.evaluate("loadWebIndex()")
+    pg.route("**/app/v1/settings", lambda r: r.fulfill(status=503, json={"detail": "Search offline"}), times=1)
+    pg.evaluate("loadWebSearch()")
     expect(pg.locator("#webLoad")).to_contain_text("Search offline")
     expect(pg.locator("#braveStatus")).to_have_text("Unavailable")
     expect(pg.locator("#toolsList .trow").first).to_be_visible()
     pg.click("#webSearch summary")
-    expect(pg.locator("#webBackup")).to_be_hidden()
+    expect(pg.locator("#braveKey")).to_be_hidden()
     pg.click("#webLoad button")
     expect(pg.locator("#webLoad")).to_be_hidden()
     expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
     expect(pg.locator("#webSearch summary")).to_be_focused()
-    expect(pg.locator("#webBackup")).to_be_checked()
+    expect(pg.locator("#braveKey")).to_be_visible()
     assert not pg.errors
 
 
@@ -4063,70 +4063,18 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
     assert pg.inner_text("#braveStatus") == "DuckDuckGo" and not pg.errors
 
 
-def test_an_admin_builds_the_web_index(browser, make_server):
-    from fakes.fake_sites import Site, html
-    site = Site({"/": html("Llama news", links=[("/release", "llama.cpp b12345")]), "/release": html("llama.cpp release", "It is out.")})
-    s = make_server("--model", "echo", env={"LLM_CRAWL_PAUSE": "0", "LLM_TOP_LIST": "http://127.0.0.1:9/none", "LLM_FETCH_ALLOW_PRIVATE": site.host, "LLM_WIKIPEDIA_DUMPS": "http://127.0.0.1:9"})
-    pg, expect = page(browser, s, width=390), sync_api.expect
-    try:
-        ready(pg)
-        setting(pg, "#toolsBtn")
-        pg.click("#webSearch summary")
-        expect(pg.locator("#webIndex")).to_be_hidden()
-        expect(pg.locator("#webSpeedText")).to_contain_text("25 GB")
-        pg.select_option("#webSpace", "2")
-        pg.select_option("#webSpeed", "slow")
-        expect(pg.locator("#webSpeedText")).to_contain_text("5 GB")
-        before = s.get("/api/search").json()
-        assert before["max_gb"] == 5 and before["speed"] == "normal" and not before["wide"]
-        pg.click("#webBuild")
-        expect(pg.locator("#braveStatus")).to_have_text("Own index, then DuckDuckGo")
-        built = s.get("/api/search").json()
-        assert built["wide"] and built["languages"] == ["en"] and built["max_gb"] == 2 and built["speed"] == "slow"
-        assert pg.input_value("#webWikipedia") == "simple"      # the small one. All of English is only read when somebody writes "en"
-        expect(pg.locator("#webWikipediaText")).to_contain_text("simple: Wikipedia's file can't be reached", timeout=20000)
-        pg.fill("#webWikipedia", "vi, english")
-        pg.press("#webWikipedia", "Tab")
-        expect(pg.locator("dialog.alert")).to_contain_text("Give the languages of Wikipedia")
-        answer_question(pg, "OK")
-        expect(pg.locator("#webWikipedia")).to_have_value("simple")
-        expect(pg.locator("#webBuild")).to_be_hidden()
-        pg.click("#webAdd")
-        pg.fill("dialog.alert input", site.url)
-        answer_question(pg, "Add")
-        row = pg.locator("#webSites .mrow", has_text=site.host)
-        expect(row).to_contain_text("2 of up to 3,000 pages read", timeout=30000)
-        expect(pg.locator("#webState")).to_contain_text("2 pages read")
-        assert not pg.evaluate("document.documentElement.scrollWidth > innerWidth")
-        row.locator("button").last.click()
-        pg.click("text=Small, 300 pages")
-        expect(row).to_contain_text("of up to 300 pages")
-        pg.click("#webBackup")
-        expect(pg.locator("#braveStatus")).to_have_text("Own index")
-        pg.click("#webVisits")
-        expect(pg.locator("#webState")).to_contain_text("Visits are off")
-        # A topic is a ready list of websites. Visits are off, so none of them is visited here.
-        topic = pg.locator("#webTopics label", has_text="Work in Vietnam")
-        expect(topic).to_contain_text("websites, about 24,000 pages and 0.4 GB")
-        topic.locator("input").check()
-        expect(topic).to_contain_text("0 of about 24,000 pages read, from 0 of")
-        assert s.get("/api/search").json()["topics"] == ["work-vietnam"] and pg.locator("#webSites .mrow").count() == 1
-        topic.locator("input").uncheck()        # it has no pages yet, so nobody is asked
-        expect(topic).to_contain_text("24,000 pages and 0.4 GB")
-        expect(pg.locator("#webBackupNote")).to_be_hidden()        # DuckDuckGo hasn't been asked anything yet
-        pg.evaluate("""showWebBackup("DuckDuckGo", { backup: true, backup_week: { answered: 6, refused: 1, failed: 3 } })""")
-        assert pg.inner_text("#webBackupNote") == "In the last 7 days DuckDuckGo answered 6 of 10 searches. It took this server for a program once, and gave it nothing. It couldn’t be reached 3 times."
-        pg.evaluate("""showWebBackup("DuckDuckGo", { backup: true, backup_week: { answered: 6, refused: 4, failed: 0 } })""")
-        expect(pg.locator("#webBackupNote")).to_contain_text("Wikipedia in your index or a Brave key helps then.")
-        assert not pg.evaluate("document.documentElement.scrollWidth > innerWidth")
-        row.locator("button").last.click()
-        pg.click("text='Remove'")
-        answer_question(pg, "Remove")
-        expect(row).to_have_count(0)
-        now = s.get("/api/search").json()
-        assert now["sites"] == [] and now["paused"] and not now["backup"] and not pg.errors
-    finally:
-        site.close()
+def test_an_admin_sees_how_duckduckgo_answers(browser, make_server):
+    pg, expect = page(browser, make_server("--model", "echo"), width=390), sync_api.expect
+    ready(pg)
+    setting(pg, "#toolsBtn")
+    pg.click("#webSearch summary")
+    expect(pg.locator("#webOptions")).to_be_visible()
+    expect(pg.locator("#webWeek")).to_be_hidden()        # it hasn't been asked anything yet
+    pg.evaluate("showWebSearch({ brave_key_set: false, searches_week: { answered: 6, refused: 1, failed: 3 } })")
+    assert pg.inner_text("#webWeek") == "In the last 7 days DuckDuckGo answered 6 of 10 searches. It took this server for a program once, and gave it nothing. It couldn’t be reached 3 times."
+    pg.evaluate("showWebSearch({ brave_key_set: false, searches_week: { answered: 6, refused: 4, failed: 0 } })")
+    expect(pg.locator("#webWeek")).to_contain_text("A Brave key helps then.")
+    assert not pg.evaluate("document.documentElement.scrollWidth > innerWidth") and not pg.errors
 
 
 def test_browser_key_changes_only_on_confirmation(browser, make_server):

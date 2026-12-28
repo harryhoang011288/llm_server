@@ -19,10 +19,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-# The web index visits nobody during the tests, except the websites that a test pretends.
-for name, value in {"LLM_TOP_LIST": "http://127.0.0.1:9/none", "LLM_WIKIPEDIA_DUMPS": "http://127.0.0.1:9", "LLM_START_LIST": "off"}.items():
-    os.environ.setdefault(name, value)
-
 ROOT = Path(__file__).resolve().parent.parent
 FAKES = Path(__file__).resolve().parent / "fakes"
 SERVER = ROOT / "llm_server.py"

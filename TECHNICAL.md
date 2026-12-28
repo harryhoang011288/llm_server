@@ -76,7 +76,7 @@ administrator, because it installs services).
 |---|---|
 | Use the official engine binary | No compiler, CUDA toolkit or Python wheels for CUDA on the user's PC; new model architectures arrive with llama.cpp releases. |
 | Secure by default | Server binds to `127.0.0.1`; only the machine itself is trusted; remote access requires a password session or API key and goes through HTTPS (Tailscale on a PC, Caddy on a server); proxied requests can never be the trusted local admin. |
-| Self-contained and offline-capable | Vendored JavaScript, no CDN; web search from an index of its own (§9.3), and the DuckDuckGo fallback needs no key. |
+| Self-contained and offline-capable | Vendored JavaScript, no CDN; DuckDuckGo search fallback needs no key. |
 | One installer, idempotent | Re-running updates the install and preserves all user data and settings. |
 | Small footprint | One Python gateway, one or two engine processes (one more for each further GPU) and up to three Office workers; SQLite for all storage. |
 
@@ -171,10 +171,9 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
-| `web_index.py`, `web_crawler.py`, `web_first.py`, `web_topics.py`, `web_head_start.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
-| `web_wanted.py` | `wanted()`, `says()` | What kind of thing a question wants to know (a price, a year), and whether a text says it. |
-| `web_text.py` | `html_to_text()`, `page_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
-| `web_parts.py` | `choose()`, `compare()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
+| `search_counts.py` | `SearchCounts` | How often DuckDuckGo and Brave answered, refused or couldn't be reached, per day. |
+| `web_text.py`, `web_scripts.py` | `html_to_text()`, `page_text()`, `text_in_scripts()` | The readable text of a web page: no menus or scripts, one line for each row of a table. If a page of JavaScript has none, the sentences in its data. |
+| `web_parts.py`, `web_ranking.py` | `choose()`, `compare()`, `model()`, `worth()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
 | `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
 | `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
@@ -594,7 +593,7 @@ HTML in a reply only formats text: `renderMarkdown()` (`app-core.js`) keeps the 
 styles, classes (except a code block's language) and form fields are dropped, because `$()` and the page's CSS would take them
 for parts of the page.
 
-The web index's visits (§9.3), `read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
+`read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
 links (or sites) **the user typed** in the chat (`hosts_in()` of `ctx.typed_text`: the user's messages
 without attached files and saved chat notes; subdomains and `www.` count as the same site; a bare `setup.py`
 or `README.md` is a file, `https://readme.md` a site): a page, a
@@ -649,7 +648,6 @@ knowledge\
   knowledge.db
 files\<user hash>\    files for tools (§9.4): kept attachments + files tools made, <id>.bin + <id>.json;
                      deleted after files_keep_days; not in backups
-search\              the web index (§9.3): index.db, crawler.lock; not in backups, it fills again
 tools\               the admin's tool plugins (§9.2)
 logs\                stats.db, llama-server.log, llama-server-embeddings.log (.1 to .3: earlier starts),
                      server.out.log, server.err.log (rotated at 5 MB),
@@ -1208,7 +1206,6 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | POST | `/api/connect/tailscale` | local desktop admin | `{"enabled":true}` enables private HTTPS through Tailscale Serve on port 443. False removes this chat’s root handler. Checks the route before and after the change. |
 | POST | `/api/connect/lan` | local desktop admin | `{"enabled":true}` changes the listener to all IPv4 interfaces. False returns it to loopback. |
 | GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§26). |
-| GET/POST | `/api/search` | admin | The web index (§9.3). GET: its settings, `sites` and `wider_web` with `read`, `known`, `note`, and `bytes`. POST changes what is given: `wide`, `backup`, `paused`, `languages`, `max_gb`, `speed`, `contact`, `add` (`{url, size}`), `remove` (an address). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§26) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
@@ -1468,7 +1465,7 @@ flowchart TD
   X -- yes --> Y[Return only the app's calls: tool_calls delta/message, finish_reason tool_calls]
   X -- no --> E[For each call: emit search 'searching']
   E --> F{tool}
-  F -- web_search --> G[Own index, else Brave or DuckDuckGo + read the result pages]
+  F -- web_search --> G[Brave or DuckDuckGo + read the result pages]
   F -- search_documents --> H[KB hybrid search in allowed collections]
   F -- plugin --> P[ToolRegistry.run: own thread, time limit, output cap]
   F -- unknown --> U[Error result: no such tool]
@@ -1751,12 +1748,26 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 
 **Web search details**: Brave API (`count=5`, header `X-Subscription-Token`) when a key is set;
 otherwise or on Brave failure, DuckDuckGo HTML (`POST html.duckduckgo.com/html/`, redirect links
-decoded, ads skipped). A failed search tells the model not to retry or guess, and `web_search` is
-dropped for the next round.
+decoded, ads skipped). Each result says who found it (`source`: `brave` or `duckduckgo`). A failed search tells
+the model not to retry or guess, and `web_search` is dropped for the next round.
+
+**When DuckDuckGo refuses.** It asks some servers for a human check: whole networks, or for a while, and longer searches more than short ones.
+The server asks once more after 1.5 seconds and then leaves it. `search_one()` counts what became of each search (`search_counts.py`, table
+`searches` in `stats.db`: day, engine, "answered", "refused" or "failed", never the words; kept for a month). Settings shows the last seven days,
+and the self-check warns when half of the searches since yesterday, and at least three, were refused or failed. If one of two searches of a
+question is missing, `web_search()` returns the results of the other with the reason in `Found.missing`. The model reads it as a note after the
+pages, and the chat shows it in the line of that search.
 
 `read_pages()` reads all result pages (at most 6) side by side, public addresses only (§5.7). About a quarter
 of all pages can't be read (they refuse programs or need JavaScript). Once 3 with at least 200 characters are in,
 better-ranked pages that are still loading get 2 more seconds; after 6 s it goes on with what is there.
+
+- **PDFs** among the results are read, up to 10 MB and the first 60 pages, by `extract.web_pdf()` in a process of its own with little memory and
+  20 seconds (`workers.web_pdf()`, two at a time, apart from the documents that people upload). Scans have no text, and a font that doesn't say
+  its letters gives nothing instead of nonsense. Of 113 PDFs on real websites 94 had text. Each took 0.2 to 2 seconds.
+- **Pages of JavaScript** with less than 200 characters may carry their text as data: JSON for search engines, the state of Next.js, Nuxt and
+  others, or `<noscript>`. `web_scripts.text_in_scripts()` takes the sentences out of it. Nothing is run. This helps rarely: on 642 websites whose
+  start page had come without text, 48 had some. Most of the others are sign-in pages and programs.
 
 `web_parts.choose()` cuts the texts into pieces of whole lines and sentences, about 450 characters long, and the model gets
 the best ones of all pages, 4500 characters together (`PAGES_TEXT`), in the order in which they stand on their page, with a "…"
@@ -1806,277 +1817,6 @@ doesn't send. Its results only come with their snippet.
 Before interleaving results, each web query favors exact technical identifiers in
 titles and snippets. The provider order breaks ties. This needs no extra page fetches.
 
-#### The server's own web index
-
-`websearch.search_one()` asks the own index first (`shared.OWN_SEARCH`, a `web_answers.OwnSearch`) and goes to
-`search_backup()` (Brave with a key, DuckDuckGo without one or if Brave fails) only if the index finds too little. What the index
-had then comes after the backup's results. Each result says who found it: `source` is `index`, `brave` or `duckduckgo`. Without an
-index, or before an admin starts one, everything is as before. With `backup` off nothing is asked outside. The rule that keeps
-names from the SQL Server tables out of a web search (§9.5) runs before both.
-
-| File | What it does |
-|---|---|
-| `web_crawler.py` | Visits websites in a process of its own with low priority. A lock on `search/crawler.lock` keeps two servers of one data folder, as during an update, from crawling at once |
-| `robots.py` | robots.txt by RFC 9309 (`*`, `$`, the longest rule wins), `Crawl-delay`, `noindex`, `nosnippet`, and `Content-Signal`: a website that says `search=no` or `ai-input=no` isn't read |
-| `web_first.py` | A start list of 150 websites that answer questions, in English and Vietnamese, and what the name of a website says: pornography and gambling (never), sign-in pages and programs (late), other languages (last) |
-| `web_topics.py` | Topics that an admin switches on, each a ready list of websites that are then read as if they had been chosen one by one |
-| `web_head_start.py` | The addresses of pages that answer common questions, in English and Vietnamese. `tools/make_head_start.py` makes it from the questions in `tools/head_start_questions.tsv` |
-| `web_pages.py` | A page's title, text, date, links and canonical address; PDFs; feeds and sitemaps |
-| `web_scripts.py` | The text that a page of JavaScript carries as data. Nothing is run |
-| `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
-| `web_ranking.py` | Reads a query (`site:`, `filetype:`, `before:`, `after:`, "today", "mới nhất"), orders the candidates, picks the parts of a page |
-| `web_answers.py` | Whether the best pages are enough, and their text as it is now |
-| `web_wikipedia.py`, `wikitext.py` | Wikipedia from its monthly files, and its notation as text |
-| `web_settings.py`, `api_search.py` | `web_index` in `config.json`, and the admin's page |
-
-**What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. They get two of three
-visits as long as something is due there, so dozens of them don't keep the wider web, and the pages that questions need, waiting. The
-wider web starts from the [million most visited websites](https://github.com/zakird/crux-top-lists) (Google's Chrome UX Report,
-CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages of many websites before many pages of one, the
-countries of the wanted languages first, and then along the links. That list alone begins with shops, sign-in pages, films and games. So the start
-list of `web_first.py` comes before it, with up to 400 pages of each website, and names such as `login.`, `sso.` or `portal.` come later.
-Of the 100,000 most visited websites, 4,079 are left out by their names: pornography, casinos and bets. Pages can say it of themselves, too.
-A page that a question needed and only the backup knew is read next, whatever the share of its website.
-
-**The head start.** Before all of that, except pages that a question needed, an index of the wider web reads the pages of `web_head_start.py`
-(`WebIndex.read_first()`): the first results of DuckDuckGo for 474 questions that people often ask, such as "cách tính lương tăng ca" or "excel vlookup example", with the
-best page of every question before the second of any. Only addresses are in the program, no texts. An index from before the list reads them too, and those of
-another language once that is wanted (option `head_start`). They stay when the index is full, like pages that have answered a question.
-Wikipedia, videos, shops and websites that need an account were left out, and so was what the crawler couldn't read.
-
-A website of the wider web that has had its share still gets its news of the last three days, from its feed or as new links of its start page.
-Its oldest page gives up its text for each, but none that a question needed. When an admin adds a website that the wider web has met, its pages
-become those of the chosen website (`WebIndex.take_over()`), and its start page is read anew: only a first visit follows its links, feeds and sitemaps.
-
-**PDFs** of chosen websites are read, up to 10 MB and the first 60 pages, by `extract.web_pdf()` in a process of its own with little memory and
-20 seconds (`workers.web_pdf()`, two at a time, apart from the documents that people upload). Of the wider web they are known by their names, and read
-when a question needs one. A web search reads the PDFs among its results the same way. Scans have no text, and a font that doesn't say its letters
-gives nothing instead of nonsense. Of 150 PDFs on real websites 113 could be opened (13 were closed by robots.txt, 14 longer than 10 MB), and 94 of
-them had text. Each took 0.2 to 2 seconds.
-
-**Pages of JavaScript.** A page with less than 200 characters may carry its text as data: JSON for search engines, the state of Next.js, Nuxt and
-others, or `<noscript>`. `web_scripts.text_in_scripts()` takes the sentences out of it. This helps rarely. On 642 websites whose start page had come
-without text, 48 had some. Most of the others are sign-in pages and programs, where a browser would show no more either.
-
-A website that links its pages with something behind a "?" that its pages call the same without it (`rel=canonical`) is visited
-without it after three of them. A known address with a "?" isn't shown beside the page that was read without it.
-
-**What an admin reads** about a chosen website: that it can't be reached, wants to see a human first or turns programs away, forbids visits in its
-robots.txt, answers with an error, leads somewhere else, or has a start page of JavaScript without links. The start page may lead to another part of the
-same website, whose links are then followed as far as they lead into the chosen part.
-
-**Wikipedia** isn't visited: it turns away programs that name no contact, and a few pages of it wouldn't help. Its foundation offers all
-articles of a language as one file for uses like this (`dumps.wikimedia.org/viwiki/latest/viwiki-latest-pages-articles-multistream.xml.bz2`,
-new every month). It is a row of small bzip2 parts with 100 pages each, so the crawler's process asks for 4 MB at a time, stores the articles
-of each part, and notes where the next one starts: nothing big is kept on the disk, and it goes on after a restart. A website of size
-`wikipedia` stands for a language (`wikipedia:vi`), and `settings` in the index has how far it is.
-
-- `wikitext.plain()` turns the notation into text. The figures of the box beside an article ("population total: 8435700") come right after its
-  first sentence, because the sentences often don't say them. Tables become lines. Pictures, references and what follows "See also" go.
-- Articles with less than 200 characters of sentences are left out. Of 1.29 million Vietnamese articles, 747,000 are shorter: most are one sentence that a program
-  wrote, about a beetle or a French village.
-- Other names of an article (redirects: "Sài Gòn") are found like the words of links to it.
-- The text in the index is what the model reads. The live page isn't asked for, and `fame` counts it among the best known websites.
-- After 30 days the server looks for a new file. An article with the same revision only gets a new date, and what is gone from the file goes.
-- Articles may take 70% of the disk space from the settings. If they need more, the admin reads how much.
-
-Measured with files made from [the texts of November 2023](https://huggingface.co/datasets/wikimedia/wikipedia), on one processor core: 541,000
-Vietnamese articles in 7.5 minutes and 1.4 GB, 195,000 of Simple English in 95 seconds and 0.33 GB. At the speeds "normal" and "slow" it rests in
-between and takes 1.5 and 4 times as long, plus the download. The real files also have boxes and tables.
-
-The start of the real files was read from GitHub's machines on December 28, 2026, without a contact in the program's name, and with a stop in between:
-
-| | Read | Time | Articles | The whole language in the index, if it goes on like this |
-|---|---|---|---|---|
-| Vietnamese | 80 of 1,248 MB | 78 s | 12,783 | 2.7 GB |
-| Simple English | 80 of 392 MB | 75 s | 39,539 | 0.7 GB |
-| English | 41 of 27,131 MB | 40 s | 2,408 | 53 GB |
-
-In 1% of the articles some notation was left. The first articles are longer than later ones, so the whole takes rather less.
-
-With these two languages alone, and nobody else asked, the text that the model gets has the answer to 41 of the 56 questions about facts: 21 of 28
-in English and 20 of 28 in Vietnamese. The index from 50 minutes of visits had 21 of them. The files of 2023 don't have what is newer, and the test had
-no other names of articles.
-
-**How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. If an admin chose several parts of one website,
-they take turns. It introduces itself as
-`llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
-up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is, and what was read before stays. Every fetch goes through
-`safe_get()` (§5.7), so private addresses stay closed, also after a redirect.
-
-**Without a connection.** When a host doesn't answer, `Crawler.offline()` opens a connection to up to three websites that answered before, without asking
-them anything. If one of them answers, it's the host's fault. If none does, it is this server's: the page and its website stay as they are, visits stop, and it looks
-again every 20 seconds. The self-check says so meanwhile. (Before, each page that was due then lost its text and rested for 7 to 30 days.)
-
-**What a page costs.** About 10 KB on the disk for a read page and 0.23 KB for a known address (each page brings about 20 new ones), and
-0.1 MB of downloads. When the disk space from the settings is used up,
-the least useful known addresses go first, then the wider web's pages. Chosen websites stay.
-
-**Order.** SQLite gives 60 candidates from each of the two word indexes, for any of the words and for pairs of neighbours. The score then
-counts how much of the query's rare words the page has: in its title and first lines, close together, in the same order. Numbers and
-versions must match. Vietnamese words with accents count in full only for the same accents; typed without accents they match all.
-The weights were fitted on 640 questions with a known answer (Natural Questions with 108,593 Wikipedia articles, and an index of
-350,000 English and Vietnamese ones) and checked on 500 others.
-
-**Speed.** SQLite's ranking takes time for each page that has any word of the question, and with all of Vietnamese Wikipedia that can be half of
-them. But a page needs 60% of the question, counted by how rare its words are (`NEEDED`). One without any of the rarest words can't have that, so
-those are put first: `("saigon" OR "founded") AND (all words and pairs)`. They then stand in the search twice and count more, which finds
-more, too: on 120 Vietnamese questions with 541,000 articles the answer was on one of the first six pages for 49%, and for 41% before. In
-English (160 questions, 108,593 articles) 80% and 78%. SQLite also takes 10 ms to say how common a very common word is, so that is remembered for
-ten minutes.
-
-With 541,000 Vietnamese articles, on four processors, each search in a thread of its own as on the server:
-
-| | Searches a second | Half answer within | 9 of 10 within |
-|---|---|---|---|
-| One at a time, before | 4.4 | 109 ms | 579 ms |
-| One at a time, now | 10.2 | 56 ms | 267 ms |
-| Ten at once, before | 7.2 | 608 ms | 3,590 ms |
-| Ten at once, now | 20.0 | 460 ms | 857 ms |
-
-After a start the server reads the file ahead, if it fits into a third of the free memory, and asks itself ten questions (`warm()`).
-
-**Over months.** When the disk space is used up, addresses and pages with the highest `rank` go first, and a new page is only read if it is more useful
-than the worst that is there. So a full index comes to rest instead of reading and deleting for ever. With less than 2 GB free on the disk nothing new is read, and nothing is
-deleted either, because the file doesn't shrink. A page that has answered a question gets a low rank
-(`USED`), so it stays. Four times a day the crawler's process looks for 20 of the pages by their titles (`test_itself()`), and the self-check
-(§26.2) warns when fewer than 60% are found.
-
-**By what a page is about.** `OwnSearch.in_order()` shows the knowledge base's embedding model (§10), if there is one, the question and the 24 best
-candidates: the title and the 600 characters of each that say most. A page that says it in other words comes up, and one that only shares the words
-goes down. The points are the ones of `score()` plus four times the similarity (`MEANING`). The time limits are those of the pieces (`web_parts.compare()`):
-after 1.5 s it starts no other call, and after 3 s the search goes on by words. It decides nothing else:
-
-- Whether the index is enough comes from the order by words, as before. The page for which it is trusted then stays the first.
-- If the backup answers, the model isn't asked, because its results come first anyway.
-- A question about something new, or with a number or a version, keeps the order by words. There the date or the number decides.
-
-| | English (200 questions) | Vietnamese (200) |
-|---|---|---|
-| The right article is among the six: by words, by words and meaning | 164, 170 | 111, 110 |
-| The text that the model gets has the answer | 130, 142 | 97, 98 |
-
-These are hard questions from Natural Questions and ViQuAD, with the indexes and the model of "Web search details". It took 1.1 s (median) on 3 processor cores.
-On 261 everyday questions and an index of 30,000 pages of real websites it changed nothing in sum: 168 right with either order when only the index answers, 5 gained and
-5 lost. So it pays off with a big index, such as one with Wikipedia. Eight times the similarity lost 3 of these 261 and gained nothing more on the hard ones.
-Asking the model about every page of the index instead was tried and left out: the more pages there were, the more often it preferred a wrong one.
-
-**When the backup refuses.** DuckDuckGo asks some servers for a human check: whole networks, or for a while, and longer searches more than short ones.
-The server asks once more after 1.5 seconds and then leaves it. `search_backup()` counts what became of each search in `search/index.db` (`backup`:
-day, engine, "answered", "refused" or "failed", never the words; kept for a month). Settings shows the last seven days, and the self-check warns when half of the
-searches since yesterday, and at least three, were refused or failed. The answer says it, too: `web_search()` returns a `Found` list whose `missing` has the reason
-when the own index found too little and nobody added to it. The model reads it as a note after the pages, and the chat shows it in the line of that search.
-
-**When it is enough.** All of these must hold, or the backup is asked:
-
-- The best page scores at least 3, and either its title says half of the question (rare words count more) or the next page is clearly behind.
-- At least half of the pages found have been read. The others are only known by the words of their links.
-- The page has what the question wants near its words (`web_wanted.py`): a temperature for the weather, a year for "when", an amount of money for a
-  price or a wage, a large number for a population, "206 bones" for "how many bones". Else it is about the subject, but doesn't say it. For the
-  weather, a rate or the price of gold, a page older than 36 hours doesn't count.
-- For the weather, the best page's title or address has the place, too (`elsewhere()`). On a weather website the page of every place has a menu
-  with all others, so the one of Phú Thọ looked good enough for Cần Thơ.
-- For something new, one of the best three pages is at most three days old.
-
-A website asked for by its name is enough, if it is well known: among the 100,000 most visited, or on that list and from a country of the wanted
-languages ("lazada" is lazada.vn in Vietnam). The backup is also asked when the best page was only known by a link and can't be opened now. A website asked for by its name then stays the first result.
-
-The same is checked again on what the model is about to read, the best pieces of the pages as they are now (`not_enough()` in `websearch.py`): the stored
-page may have had the price of last week, or the piece with the number isn't among those chosen. If the backup has refused already, it isn't asked twice.
-
-| Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
-|---|---|---|---|
-| 200 questions of Natural Questions, 108,593 articles | 60% | 75% | 84% |
-| The same with SQLite's own order (BM25) | 42 to 49% | 64 to 67% | 75% |
-| 120 Vietnamese questions (ViQuAD), 350,000 articles | 47% | 58% | 60% |
-
-"Enough" is said for 35% of the English and 12% of the Vietnamese questions, and then the right article is among the first three in 95% of
-the English ones. (With a score of 2.6 and without the other conditions it was 56% and 20%, right in 90% and 80%.) Vietnamese questions of that
-set often name what they are about only by the text they were written for. A search takes about half a second (four processes at the same time
-on 4 processors).
-
-**On real websites** (GitHub's machine in the USA, 27 December 2026, `tools/benchmark_search.py`): 71 minutes at the speed "fast" with
-English and Vietnamese, the wider web and four chosen websites (docs.python.org/3, learn.microsoft.com/en-us/sql/t-sql, vnexpress.net,
-tuoitre.vn).
-
-| | |
-|---|---|
-| Websites | 10,366 tried: 4,674 read, 1,882 couldn't be reached or refused, 1,269 have a robots.txt that keeps programs out or can't be read |
-| Pages | 14,082 read, 5,526 left out (other languages, copies, gone, second addresses), 1.3 million more known by their links |
-| Speed | 196 visits a minute with 24 at the same time, 705 with 64. A visit takes 5 to 7 seconds, mostly waiting |
-| Downloads | 112 KB a visit: 25 GB a day at "normal", 110 GB at "fast" |
-| Crawler | a tenth to a third of one processor. Up to 784 MB of memory at "fast"; since then only three pages are taken apart at a time (a third less in a test with pretended websites) |
-| Index | 457 MB |
-
-Then the same 66 questions went to the index alone, to DuckDuckGo alone, and to both as the server uses them. It counts when the text that
-the model gets has the answer (for "a website by its name": when it is among the first three).
-
-| Questions | | Index | DuckDuckGo | Both |
-|---|---|---|---|---|
-| General knowledge, English | 12 | 1 | 11 | 11 |
-| General knowledge, Vietnamese | 12 | 7 | 7 | 10 |
-| Python, T-SQL, Excel | 12 | 10 | 7 | 12 |
-| A website by its name | 12 | 10 | 11 | 10 |
-| Weather, prices, exchange rates | 8 | 8 | 8 | 8 |
-| Newest version, next holidays | 4 | 4 | 4 | 4 |
-| Headlines of that hour | 6 | 6 | 0 | 6 |
-| All | 66 | 46 | 48 | 61 |
-
-- DuckDuckGo asked for a human check 17 times, which it does with the addresses of data centers more than with those at home. The index
-  went on answering. Without these, DuckDuckGo had 48 of 49.
-- 36 times the model only got pages of the index, because they were enough or DuckDuckGo had refused, and 32 of these were right. The four others needed the backup, for example "How many
-  bones does an adult human have?", where many pages have the words and not the number.
-- General knowledge is what a small index lacks. With 350,000 Wikipedia articles in it, the index alone had 18 of these 24, DuckDuckGo
-  23, both 23. Wikipedia only lets programs in that name a contact.
-- Median time for searching and reading: 0.3 s, 1.8 s and 0.5 s.
-
-A real model (Qwen3.5-4B on 4 processors, through the whole server) got 23 of these questions, without the bare names of websites. It
-decided itself when to search. Its answers were right for 21 of 23 with the index alone, with DuckDuckGo alone and with both. All three missed
-Python's `zip(strict=True)`, because the model answered without a search. With the index, "weather in London today" came without
-figures, from a newspaper's article. With DuckDuckGo, one question met the human check, and the model said that it can't search.
-
-**With 189 questions** (`tools/search_questions_2.tsv` has the 123 new ones: work in Vietnam, technology, typing mistakes, questions
-without an answer), on an index from 50 minutes of visits (13,258 texts, 448 MB, 28 December 2026):
-
-| Questions | | Index | DuckDuckGo | Both, before | Both |
-|---|---|---|---|---|---|
-| Facts, English | 28 | 6 | 25 | 26 | 26 |
-| Facts, Vietnamese | 28 | 15 | 21 | 24 | 26 |
-| Work and technology | 37 | 16 | 23 | 29 | 29 |
-| Documentation | 12 | 10 | 7 | 12 | 12 |
-| Websites and things to find | 26 | 23 | 24 | 20 | 24 |
-| Weather, prices, newest versions | 34 | 30 | 32 | 32 | 33 |
-| Headlines, typing mistakes, no answer | 24 | 20 | 15 | 23 | 23 |
-| All | 189 | 120 | 147 | 166 | 173 |
-
-"Before" had the looser rule for "enough" (a score of 2.6, and no other condition). DuckDuckGo asked for a human check 39 times. Of the 150
-questions that it answered, both together got 145 right, 138 before. It alone got 146.
-
-**When the index was trusted wrongly.** 269 searches of 28 December 2026 were kept with their pages (these questions and `tools/search_questions_3.tsv`, which
-has 86 new ones with numbers, prices, dates and names), and answered again by the code before and after `web_wanted.py`:
-
-| | Before | Now | DuckDuckGo alone |
-|---|---|---|---|
-| Right, of the 222 that DuckDuckGo answered | 209 | 217 | 212 |
-| of these the new ones, 79 | 71 | 76 | 77 |
-| The index alone was enough, and right then | 75, 64 | 61, 56 | |
-| Right, if DuckDuckGo refuses each time, of 269 | 153 | 154 | |
-
-So 14 more searches in 269 go to the backup. How close a number must stand to the question's words (`NEAR`) was chosen on these questions, so on others it helps a little less. What
-still goes wrong is a number of the same kind about something else: "minutes" and "week" in a report about football.
-
-**Topics in depth.** The 261 of these questions that have an answer, with nobody but the index to give it. The index of 13,000 pages from above, and the same one after
-both topics (`web_topics.py`) had been on for 24 minutes at the speed "fast". By then it had read 12,000 of their 65,000 pages. (The list for programming had 30 websites then, and has 34 now.)
-
-| | Before | With the topics |
-|---|---|---|
-| Work in Vietnam | 11 of 28 | 23 |
-| Computers and Excel | 12 of 29 | 20 |
-| Documentation of programming languages and databases | 16 of 19 | 17 |
-| Everything else | 108 of 185 | 110 |
-
-The websites come from 122 candidates that the crawler visited for 12 to 25 minutes. A page of a topic takes 17 KB in the index, with its words and the addresses that it brings.
-
 **Facts are looked up first.** A small model answers "Who painted the Mona Lisa?" from memory and is often right, and "population of Da Nang"
 just as surely and wrong. So `tool_loop.Reply.choose_first_search()` searches such a question itself before the model writes: `plan_facts.fact_question()`
 knows them by their form, in English and Vietnamese (who, when, how many, the capital, the price, the newest version, "là ai", "bao nhiêu",
@@ -2088,15 +1828,6 @@ long as nothing else checks the answer. Code, links and lists that start with a 
 
 With both, a real model (Qwen3.5-4B, 42 questions of the kinds above) got 40 right, and 39 before. It answered 9 without a search instead of 15,
 and invented no source. Before, 6 answers had one.
-
-**Why its own index and not one of these** (looked up in December 2026):
-
-| Alternative | Why not |
-|---|---|
-| Common Crawl | A crawl of August 2026 has 2.14 billion pages, 85 TB compressed. Even its plain texts are 6 TB |
-| Open Web Index | Its licence is for research, and the project ended in February 2026 |
-| SearXNG | It has no index. It asks other search engines, and has no native Windows version |
-| YaCy | Its own index, but a separate Java server to install, watch and update, without regular releases |
 
 After streaming, the browser resolves numeric citations against returned URLs in
 sanitized Markdown, skips code, and marks missing numbers as unverified. This checks
@@ -3263,8 +2994,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `api_keys[]` | Connect panel | `{id, name, prefix, hash, user, created, scopes, limits, expires_at}`. `scopes`: what the key may do, `null` = everything a key can. `limits`: any of `tokens_per_day`, `requests_per_minute`, `concurrent`. `expires_at`: Unix seconds or `null` |
 | `password_hash` | set-password / accounts | Mirror of the admin's hash (read by setup scripts) |
 | `session_secret` | server | HMAC key for sessions |
-| `brave_api_key` | Settings | Brave Search instead of DuckDuckGo, as the backup of the web index |
-| `web_index` | Settings | The web index (§9.3): `wide`, `sites` (`{url, size}`), `backup`, `languages`, `max_gb` (5), `speed` (`slow`, `normal`, `fast`), `contact`, `paused` |
+| `brave_api_key` | Settings | Brave Search instead of DuckDuckGo |
 | `start_at_boot` | enable-boot.ps1 | Tray checkmark state |
 | `server_mode`, `domain`, `public_url`, `proxy_port` | installer (server mode) | Marks a server install; Caddy forwards to `proxy_port` |
 | `backup_dir`, `backup_keep`, `backup_hour` | installer | Daily backups (§6.6) |
@@ -3288,7 +3018,6 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 |---|---|---|
 | `HF_ENDPOINT`, `HF_TOKEN` | server | Hugging Face mirror / gated models |
 | `BRAVE_API_KEY`, `BRAVE_ENDPOINT`, `DDG_ENDPOINT` | server | Search provider and endpoints |
-| `LLM_CRAWL_PAUSE`, `LLM_TOP_LIST` | web index | Seconds between two visits to one host (2), and the list of the most visited websites |
 | `LLM_TAILSCALE` | server | Path to the `tailscale` CLI (tests use a fake) |
 | `LLM_FETCH_ALLOW_PRIVATE` | server | Tests only: `ip:port` pairs web search may fetch although not public (§5.7) |
 | `LLM_INFERENCE_OVERFLOW` | server | Requests at once that the peer takes when the local engines have no room (default 0) |
@@ -3315,7 +3044,6 @@ each with its own temporary folder, and replace external systems with fakes:
 | `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, an exit that takes a second via `FAKE_SLOW_EXIT`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
 | `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
-| `tests/fakes/fake_sites.py` | Websites for the web index: robots.txt, sitemaps, feeds, redirects, refusals, bot checks |
 | `tests/fakes/fake_tailscale.py` | Tailscale status and Serve commands with optional temporary configuration |
 | `EchoBackend` (built in) | A model: fake reasoning, fake tool calls (`search …`, `docs …`), usage |
 
@@ -3329,13 +3057,9 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
-| `test_web_order.py` | The pages of the own index in the order of what they are about: which questions, the time limit, and that it decides nothing else |
-| `test_backup_search.py` | The backup turns this server away: it is counted, admins see it, and the answer says so |
-| `test_web_long_use.py` | Many questions at once, a full disk, the index's own test and what the self-check says about it |
-| `test_web_first.py` | Which websites are visited first, late and never, by their names |
-| `test_wikipedia.py` | Wikipedia's notation as text, its file part by part, stops, new editions, errors, and what a question finds |
+| `test_web_search.py` | DuckDuckGo turns this server away or can't be reached: it is counted, admins see it, and the answer says so. The web index of older builds is deleted |
+| `test_web_text.py` | The text of web pages: forms, pages of JavaScript, PDFs. Which words of a question matter |
 | `test_plan_facts.py` | Which questions about facts are looked up first, in English and Vietnamese, and what is left alone. Invented source numbers |
-| `test_web_index.py` | The web index: robots.txt, visits, pauses after refusals, what is stored and deleted, order of results, when the backup is asked, settings and who may change them |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
 | `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |
@@ -3426,8 +3150,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | `429` for a member | Users panel | Daily message/token limit reached; resets at midnight. |
 | `503 Server busy` | Usage panel | Queue full; increase parallel replies or reduce simultaneous use. |
 | Tray warning "watchdog gave up" | `logs\watchdog.log`, engine log | Persistent crash; fix cause, then Restart server. |
-| Web search returns nothing | `server.err.log` | DuckDuckGo HTML changed or rate-limited → build the web index (Settings > Tools and web search), or add a Brave key. |
-| The web index doesn't grow | Settings > Tools and web search, `server.out.log` | Visits are off; the disk space is used up; a chosen website shows why (robots.txt, refused, unreachable). |
+| Web search returns nothing | `server.err.log` | DuckDuckGo HTML changed or rate-limited (Settings > Tools and web search shows how often) → add a Brave key. |
 | Server: `https://<domain>` doesn't load | `<data>\caddy\logs`, `Get-Service LLMCaddy` | DNS A record not pointing at the VM yet; cloud firewall missing 80/443; another program (IIS) on 80/443; certificate rate limit after many retries. |
 | Server: `502` from Caddy | `<data>\logs\server.err.log`, `llmserver-service*.log` | LLMServer service stopped or crashing; `Restart-Service LLMServer`. |
 | Server: service won't start | Event Viewer > Windows Logs > System; WinSW logs | Python/venv not readable by `NT SERVICE\LLMServer` (made from one user's Python: run the installer again, it rebuilds it), missing Visual C++ runtime, data-folder permissions. |
@@ -3782,8 +3505,8 @@ of the data, models and backups folders; warn below 10 GB, fail below 2 GB), bac
 yet; unreadable or failed ZIP integrity check; newest older than 26 h; the row offers **Back up now**), HTTPS certificate on a public server (Caddy on
 `127.0.0.1:443` asked for the public name: not answering, expired, untrusted, `tls internal`, under 14
 days left; then whether the domain resolves and reaches the server from itself, a warning only since some
-clouds block that), the SQL Server connection and its rights (§9.5), the web index (its last test, whether its visits go on, websites that
-can't be read, §9.3), and tool files that failed to load. Restart and log hints follow the platform
+clouds block that), the SQL Server connection and its rights (§9.5), web search (half of the
+searches since yesterday refused or failed, §9.3), and tool files that failed to load. Restart and log hints follow the platform
 (services, systemd, tray, run.sh). Live numbers (queue, GPU memory, restarts over time) stay in Usage >
 Server performance (added in pull request 18); the self-check points there. The certificate is decoded with Python's
 own `ssl._ssl._test_decode_cert` (no extra package). Tests use a local TLS server with an openssl-made
