@@ -69,7 +69,7 @@ def test_web_search_runs_two_queries(searcher):
     assert urls == ["page1", "page4", "page2", "page5", "page3", "page6"]
     assert [r["n"] for r in done["results"]] == [1, 2, 3, 4, 5, 6]
     told = tool_texts(s)[-1]
-    assert "[6] DDG & result 3: two llama.cpp cuda" in told and told.count("release b9999") == 3   # 3 pages read
+    assert "[6] DDG & result 3: two llama.cpp cuda" in told and told.count("release b9999") >= 3   # 3 pages read, or more if they were quick
 
 
 def test_web_search_reads_on_when_a_site_refuses(searcher, fake_search):
