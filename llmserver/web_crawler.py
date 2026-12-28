@@ -22,10 +22,10 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from urllib.parse import urljoin, urlsplit
 
-from . import robots, web_wikipedia
+from . import robots, web_head_start, web_wikipedia
 from .extract import FileError
 from .web_first import listed, start_list, unwanted
-from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, WIDE, WIKIPEDIA, WebIndex, inside
+from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, USED, WIDE, WIKIPEDIA, WebIndex, inside
 from .web_pages import Entry, clean_url, for_readers, is_pdf, other_language, read_list, read_page, read_pdf, unpacked
 from .websearch import PDF, PDF_BYTES, BlockedAddress, UnknownHost, resolve_public, safe_get
 
@@ -257,7 +257,7 @@ class Crawler:
                     if work == self.visit:
                         self.put_off(row[0], 60, wait)
                     continue
-                if work == self.visit and row[2] == KNOWN and row[-1] > -300 and now - (row[-2] or 0) > NEWS and self.had_its_share(host):
+                if work == self.visit and row[2] == KNOWN and row[-1] >= USED and now - (row[-2] or 0) > NEWS and self.had_its_share(host):
                     self.put_off(row[0], 1000, now + 90 * DAY)
                     continue
                 self.ready[host] = now + PAUSE
@@ -287,6 +287,11 @@ class Crawler:
             self.add_lists({"id": sid}, [(TOP_LIST, "top", None)])
             if START_LIST:
                 self.index.add_known(sid, [Entry(f"https://{host}/") for host in start_list(self.languages)], 0, wide=True, languages=self.languages)
+        # Also in an index from before this list, or when another language is wanted: what it has read already stays as it is.
+        if START_LIST and self.options.get("head_start") != (edition := " ".join([web_head_start.EDITION, *self.languages])):
+            self.index.read_first(web_head_start.pages(self.languages))
+            self.index.set_options(head_start=edition)
+            self.options["head_start"] = edition
         for row in db.execute("SELECT url, kind, etag, modified, every FROM lists WHERE site=? AND next_at<=? ORDER BY kind='top' DESC, next_at LIMIT 100", (sid, now)):
             add(self.read_list, row, row[0])
         for state in (READ, OUT):
