@@ -169,6 +169,10 @@ class BlockedAddress(Exception):
     """A page address that web search must not fetch (this PC, the home network, ...)."""
 
 
+class UnknownHost(BlockedAddress):
+    """Nobody knows the name, or this server has no connection to ask."""
+
+
 def public_ip(ip: str) -> bool:
     """True only for addresses on the public internet. Refuses loopback, private (LAN),
     link-local, CGNAT/Tailscale (100.64.0.0/10), multicast, reserved and unspecified
@@ -210,10 +214,10 @@ def resolve_public(host: str, port: int) -> str:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError) as e:
-        raise BlockedAddress(f"can't resolve {host}: {e}")
+        raise UnknownHost(f"can't resolve {host}: {e}")
     ips = list(dict.fromkeys(i[4][0] for i in infos))
     if not ips:
-        raise BlockedAddress(f"no address for {host}")
+        raise UnknownHost(f"no address for {host}")
     allowed = _fetch_exceptions()
     for ip in ips:
         key = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"

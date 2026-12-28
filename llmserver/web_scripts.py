@@ -9,7 +9,7 @@ _SCRIPT = re.compile(r"<script\b([^>]*)>", re.I)
 _CLOSE = re.compile(r"</script\s*>", re.I)
 _DATA = re.compile(r"json|__NEXT_DATA__|__NUXT|ng-state|state|data-", re.I)     # what the tag of such a script says
 _STATE = re.compile(r"__next_f|__NUXT__|__INITIAL|__PRELOADED|__APOLLO|__STATE|__DATA|INITIAL_STATE|initialState|ytInitial|window\.\w*(?:data|state|store)\w*\s*=", re.I)
-_STRING = re.compile(r'"((?:[^"\\\\]|\\\\.){24,20000})"')
+_STRING = re.compile(r'"((?:[^"\\]|\\.){24,20000})"')
 _LD_TEXT = ("headline", "name", "description", "articleBody", "text", "recipeInstructions", "abstract")
 _NOSCRIPT, _NOSCRIPT_ENDS = re.compile(r"<noscript\b[^>]*>", re.I), re.compile(r"</noscript\s*>", re.I)
 _NO_WORDS = re.compile(r"[{}\\<>;=|_*]|https?://|^\s*[/.#@]|\b(?:function|return|const|webkit|px)\b")

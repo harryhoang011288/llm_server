@@ -13,6 +13,7 @@ import sqlite3
 import threading
 import time
 import zlib
+from collections import Counter
 from typing import List, Optional
 from urllib.parse import urlsplit
 
@@ -202,12 +203,20 @@ class WebIndex:
         old = self.db.execute(self._ROW, (pid,)).fetchone()
         if not old:
             return
+        if old[1] == READ and values.get("state", READ) != READ:
+            self._count([old[2]], pages=-1)
         self._words(old, False)
         self.db.execute(f"UPDATE pages SET {', '.join(k + '=?' for k in values)} WHERE id=?", (*values.values(), pid))
         self._words(self.db.execute(self._ROW, (pid,)).fetchone(), True)
 
-    def add_known(self, site: int, found, depth: int, count_links: bool = False, wide: bool = False, languages=()) -> int:
-        """found: [web_pages.Entry]. New ones wait for a visit; the words of a link are kept for known ones. Returns how many are new."""
+    def _count(self, urls, known=0, pages=0):
+        """How many addresses of a website are known and read decides whether more are taken. The caller holds the lock and commits."""
+        self.db.executemany("UPDATE hosts SET known=max(known+?, 0), pages=max(pages+?, 0) WHERE host=?",
+                            [(known * n, pages * n, host) for host, n in Counter(urlsplit(url).netloc for url in urls).items()])
+
+    def add_known(self, site: int, found, depth: int, count_links: bool = False, wide: bool = False, languages=(), needed: bool = False) -> int:
+        """found: [web_pages.Entry]. New ones wait for a visit; the words of a link are kept for known ones. Returns how many are new.
+        needed: also of a website of the wider web that has its share of addresses."""
         now, new = time.time(), 0
         with self.lock, self.db:
             for url, words, about, published, changed in found:
@@ -230,7 +239,7 @@ class WebIndex:
                         continue
                     place, most = self.fame(host, self.db)
                     known = self.db.execute("SELECT known FROM hosts WHERE host=?", (host,)).fetchone()
-                    if known and known[0] >= 10 * most and not _newness(published, now):
+                    if known and known[0] >= 10 * most and not needed and not _newness(published, now):
                         continue
                     # The first pages of many websites come before many pages of one.
                     rank += place + min(known[0] if known else 0, 100) / 2 + _far(host, languages) + places(host, languages)
@@ -335,11 +344,38 @@ class WebIndex:
             self.db.executemany("DELETE FROM pages WHERE id=?", [(r[0],) for r in rows])
         return len(rows)
 
-    def forget_text(self, pid: int):
-        """Makes room: the page stays known by its title."""
+    def forget_text(self, pid: int, again: Optional[float] = None):
+        """Makes room: the page stays known by its title. again: when it may be read once more."""
         with self.lock, self.db:
-            title = self.db.execute("SELECT title, near FROM pages WHERE id=?", (pid,)).fetchone()
-            self._change(pid, state=KNOWN, body=None, digest=None, near=(title[1] or title[0] or "")[:200] or None, rank=500)
+            title = self.db.execute("SELECT title, near, next_at FROM pages WHERE id=?", (pid,)).fetchone()
+            self._change(pid, state=KNOWN, body=None, digest=None, near=(title[1] or title[0] or "")[:200] or None, rank=500, next_at=again or title[2])
+
+    @staticmethod
+    def _pages_of(db, host: str, columns: str, more: str = "", *values) -> list:
+        """The pages of a host by their addresses, whichever website of the index they belong to."""
+        return [row for start in (f"https://{host}/", f"http://{host}/") for row in db.execute(
+            f"SELECT {columns} FROM pages WHERE url>=? AND url<? {more}", (start, start[:-1] + "0", *values))]      # "0" comes after "/"
+
+    def forget_oldest(self, host: str, again: float):
+        """A website of the wider web that has had its share: its oldest page makes room for its news. What a question needed stays."""
+        old = self._pages_of(self.reader(), host, "ifnull(published, fetched), id", "AND state=? AND depth>0 AND rank>?", READ, USED)
+        if old:
+            self.forget_text(min(old)[1], again)
+
+    def take_over(self, site: dict):
+        """For a website that was just chosen: its pages that the wider web has met become its own, and its start page is read anew,
+        because only a first visit follows the links, feeds and sitemaps."""
+        now, sid, start = time.time(), site["id"], site["url"]
+        with self.lock, self.db:
+            wide = self.db.execute("SELECT id FROM sites WHERE start=?", (WIDE,)).fetchone()
+            for host, in self.db.execute("SELECT host FROM hosts WHERE host=? OR host LIKE ?", (site["host"], "%." + site["host"])).fetchall() if wide else ():
+                mine = [r for r in self._pages_of(self.db, host, "id, url, state, depth, published", "AND site=?", wide[0]) if inside(r[1], site["host"], site["path"])]
+                self.db.executemany(f"UPDATE pages SET site=?, rank=?, next_at=CASE state WHEN {KNOWN} THEN NULL ELSE next_at END WHERE id=?",
+                                    [(sid, _rank(url, depth) - _newness(day, now), pid) for pid, url, _, depth, day in mine])
+                self._count([r[1] for r in mine], known=-1)
+            if first := self.db.execute("SELECT id FROM pages WHERE url=?", (start,)).fetchone():
+                self._change(first[0], site=sid, state=KNOWN, body=None, digest=None, depth=0, rank=0, next_at=None, tries=0)
+        self.add_known(sid, [Entry(start)], 0)
 
     def wanted_now(self, results, used=()):
         """Pages that a question needed, also those that only the backup knew: the crawler reads them next, if their website
@@ -351,7 +387,7 @@ class WebIndex:
                 site = next((s for s in sites if s["url"] != WIDE and inside(entry.url, s["host"], s["path"])), None) or next(
                     (s for s in sites if s["url"] == WIDE), None)
                 if site:
-                    self.add_known(site["id"], [entry], 2, wide=site["url"] == WIDE)
+                    self.add_known(site["id"], [entry], 2, wide=site["url"] == WIDE, needed=True)
             with self.lock, self.db:
                 self.db.executemany("UPDATE pages SET rank=-300, next_at=NULL WHERE url=? AND state=0", [(e.url,) for e in found])
                 self.db.executemany(f"UPDATE pages SET rank={USED} WHERE url=? AND state={READ} AND rank>{USED}", [(url,) for url in used])
@@ -366,9 +402,17 @@ class WebIndex:
             for row in rows:
                 self._words(row, False)
             self.db.executemany("DELETE FROM pages WHERE id=?", [(r[0],) for r in rows])
+            self._count([r[2] for r in rows if r[1] == READ], pages=-1)
+            if self.db.execute("SELECT start FROM sites WHERE id=?", (site,)).fetchone() == (WIDE,):
+                self._count([r[2] for r in rows], known=-1)
             for table in ("read_words", "known_words"):     # the word lists only give their room back when they are merged
                 self.db.execute(f"INSERT INTO {table} ({table}, rank) VALUES ('merge', 200)")
         return len(rows)
+
+    def worst(self, site: int, state: int) -> Optional[float]:
+        """The rank of its least useful page in this state."""
+        row = self.reader().execute("SELECT rank FROM pages WHERE site=? AND state=? ORDER BY rank DESC LIMIT 1", (site, state)).fetchone()
+        return row and row[0]
 
     def refresh_words(self):
         """After an update that reads words differently."""

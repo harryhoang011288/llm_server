@@ -29,7 +29,8 @@ class Rules(NamedTuple):
         return allowed
 
 
-EVERYTHING, NOTHING = Rules(), Rules(paths=(("/", False),))
+EVERYTHING = Rules()
+NOTHING = Rules(paths=(("", False),))   # as long as its robots.txt can't be read. No robots.txt gives this: an empty rule there says nothing
 
 
 def _same(path):

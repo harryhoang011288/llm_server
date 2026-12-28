@@ -349,6 +349,9 @@ def check_web_index(own) -> Optional[dict]:
         return item("web_index", name, "warn", " ".join(said) + (f" The last test failed: {test['problem']}" if test.get("problem") else ""),
                     "Its list of words may be damaged. Web search still asks the backup search engine. To fill it anew, stop the server, delete the folder "
                     "search in the data folder, and start it again.")
+    if now.get("offline") and time.time() - alive < 1800:
+        return item("web_index", name, "warn", f"{' '.join(said)} No website can be reached. The last one answered {_ago(time.time() - now['offline'])}. The index still answers questions.",
+                    "Check this computer's internet connection. The visits go on by themselves.")
     if not now.get("paused") and time.time() - alive > 1800:
         return item("web_index", name, "warn", f"{' '.join(said)} Nothing has visited websites for {_ago(time.time() - alive).removesuffix(' ago') if alive else 'a while'}.",
                     "Look for lines with “Web index” in the server's log, and restart the server.")
