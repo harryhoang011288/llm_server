@@ -1,4 +1,4 @@
-// The steps of a plan above a reply, while it is written and afterwards.
+// The steps of a plan during a reply and in its details afterwards.
 // Step changes follow the chat stream. A revision replaces only future work.
 "use strict";
 const taskProgress = (() => {
@@ -462,6 +462,7 @@ const taskProgress = (() => {
     // Collapse once on completion unless someone is reviewing a step or an earlier plan.
     const done = states.filter(state => state === "done").length;
     const complete = rows.length > 0 && done === rows.length;
+    panel._complete = complete;
     const previous = history.get(m);
     if (first || previous?.complete !== complete) {
       const expanded = complete ? previous?.open && [...rows, ...m.plans].some(row => expandedSteps.has(row))

@@ -280,7 +280,11 @@ def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
     a = pg.locator(".msg.assistant").last
     assert a.locator(".md strong").count() == 1 and a.locator("pre code.hljs").count() == 1
     assert a.locator("details.reasoning").is_hidden()  # Echo emits none by default.
-    assert a.locator(".stats").inner_text()                    # speed / tokens shown
+    details = a.locator(".replyDetails")
+    assert details.locator(":scope > summary").inner_text() == "Reply details"
+    assert details.locator("dl").is_hidden() and pg.is_hidden("#meter")
+    details.locator(":scope > summary").click()
+    assert "Output" in details.inner_text() and "First output" in details.inner_text()
     import time
     end = time.time() + 10                                     # saved on the server...
     while time.time() < end and not s.get("/api/chats").json()["chats"]:
@@ -2232,7 +2236,19 @@ def test_chat_header_readiness(browser, make_server):
     ready(pg)
     status = pg.locator("#serverStatus")
     assert status.inner_text() == "Ready"
-    assert "echo" not in pg.locator("header").inner_text()
+    assert pg.inner_text("#activeModel") == "echo"
+    model = "very-long-model-name-" * 5 + "q4.gguf"
+    pg.route("**/health", lambda r: r.fulfill(json={"status": "ok", "model": model, "ctx": 1000}))
+    pg.evaluate("loadInfo()")
+    assert pg.inner_text("#activeModel") == model
+    pg.evaluate("updateMeter({total:800, tps:12})")
+    assert pg.is_hidden("#meter")
+    pg.evaluate("updateMeter({total:850})")
+    assert pg.inner_text("#meter") == "Context 85% full"
+    assert pg.locator("header").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.evaluate("updateMeter(null)")
+    assert pg.is_hidden("#meter")
+    pg.unroute("**/health")
     for state, label in [("loading", "Loading…"), ("draining", "Stopping…"), ("error", "Unavailable")]:
         pg.route("**/health", lambda route, request, value=state: route.fulfill(json={"status": value, "model": "private-name"}))
         pg.evaluate("loadInfo()")
@@ -2247,6 +2263,29 @@ def test_chat_header_readiness(browser, make_server):
     pg.unroute("**/health")
     ready(pg)
     assert status.inner_text() == "Ready"
+    assert not pg.errors
+
+
+def test_compact_replies_and_direct_answer_details(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    send(pg, "Hello")
+    reply = pg.locator(".assistant").last
+    details = reply.locator(".replyDetails")
+    assert details.count() == 1 and details.locator("dl").is_hidden()
+    assert reply.locator(".bubble .taskPlan").count() == 0 and reply.locator(".md").is_visible()
+    details.locator(":scope > summary").focus()
+    pg.keyboard.press("Enter")
+    assert details.locator("ol").is_visible() and "Context" in details.inner_text()
+    assert details.evaluate("el => el.scrollWidth <= el.clientWidth")
+    setting(pg, "answers")
+    pg.select_option("#planningMode", "off")
+    close_settings(pg)
+    send(pg, "Again")
+    assert reply.locator(".taskPlan").is_hidden()
+    details.locator(":scope > summary").click()
+    pg.evaluate("renderMessages()")
+    assert details.locator("dl").is_visible() and "echo" in details.inner_text()
     assert not pg.errors
 
 
@@ -2421,9 +2460,10 @@ def test_automatic_web_search(browser, make_server, fake_search):
     assert "Updated plan" not in plan.inner_text()
     assert plan.locator(":scope > ol > li[data-state=done]").count() == 3
     assert plan.locator("[aria-current=step]").count() == 0
-    assert "3 of 3 complete" in plan.inner_text()
+    assert plan.locator(":scope > summary").inner_text() == "Reply details"
     assert not plan.evaluate("p => p.open")
     plan.locator(":scope > summary").click()
+    assert "3 of 3 complete" in plan.inner_text()
     assert plan.locator(":scope > ol").is_visible()
     pg.evaluate("renderMessages()")
     assert plan.evaluate("p => p.open")
@@ -2573,6 +2613,7 @@ def test_continuing_answer_progress(browser, make_server):
     assert pg.locator(".assistant").count() == 1
     assert pg.locator(".assistant .md").last.inner_text() == "First part and second part."
     assert pg.evaluate("current.messages.at(-1).stats.completion") == 5
+    panel.locator(":scope > summary").click()
     assert "2 of 2 complete" in panel.inner_text()
     assert pg.is_hidden("#replyStatus")
     assert not pg.errors
@@ -2786,10 +2827,10 @@ def test_plan_editor_approval_and_modes(browser, make_server):
         pg.click("#approvePlan")
     pg.wait_for_selector("#send.primary")
     assert request.value.post_data_json["approved_plan"][0] == {"tool":"answer", "label":"Write a short response"}
-    assert "Approved plan" in pg.locator(".taskPlan").last.inner_text()
     plan = pg.locator(".taskPlan").last
     if not plan.evaluate("p => p.open"):
         plan.locator(":scope > summary").click()
+    assert "Approved plan" in plan.inner_text()
     assert "Write a short response" in plan.inner_text()
     assert len(server.engine_requests()) == 4
     assert not any(r["tool_text"] for r in server.engine_requests() if r.get("tool_text"))
@@ -2907,7 +2948,7 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
         taskProgress.finish(m);
         renderMessages();
     }""")
-    assert "3 of 3 complete" in plan.inner_text()
+    assert "3 of 3 complete" in plan.text_content()
     plan.locator(":scope > summary").click()
     assert plan.locator('[aria-label$=", Done"] .stepBadge path').count() == 3
     assert plan.locator('[aria-label$=", In progress"]').count() == 0
@@ -2918,7 +2959,7 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
         current.messages[current.messages.length - 1] = saved;
         renderMessages();
     }""")
-    assert "3 of 3 complete" in plan.inner_text()
+    assert "3 of 3 complete" in plan.text_content()
     assert plan.locator('[aria-label="Find prices, Done"] .stepBadge path').count() == 1
     assert not pg.errors
 
@@ -3589,6 +3630,69 @@ def test_admin_settings_failure_and_retry(browser, make_server):
     assert "Server busy" not in pg.inner_text(".settingsPane")
 
 
+def test_tool_filter_and_switches(browser, make_server):
+    s = make_server("--model", "echo")
+    pg, expect = page(browser, s, width=360), sync_api.expect
+    ready(pg)
+    pg.wait_for_function("myTools.length > 0")
+    tools = s.get("/api/tools").json()
+    tools["tools"].append({"name": "sample_tool", "description": "A local tool", "source": "custom.py", "enabled": True})
+    pg.route("**/api/tools", lambda r: r.fulfill(json=tools), times=1)
+    setting(pg, "#toolsBtn")
+    expect(pg.locator("#toolsList .trow")).to_have_count(len(tools["tools"]))
+    general = pg.locator(".toolGroup > summary").filter(has_text="General")
+    general.click()
+    pg.click('.toolGroup > summary:has-text("Files")')
+    pg.fill("#toolFilter", "custom.py")
+    expect(pg.locator("#toolMatches")).to_have_text("1 tool")
+    expect(pg.locator(".trow p", has_text="A local tool")).to_be_hidden()
+    pg.click('.trow summary:has-text("sample_tool")')
+    expect(pg.locator(".trow p", has_text="A local tool")).to_be_visible()
+    pg.fill("#toolFilter", "no such tool")
+    expect(pg.locator("#toolMatches")).to_have_text("No matching tools.")
+    expect(pg.locator(".trow:visible")).to_have_count(0)
+    pg.fill("#toolFilter", "DATE AND TIME")
+    switch = pg.get_by_role("checkbox", name="Date and time", exact=True)
+    expect(switch).to_be_checked()
+    pg.fill("#toolFilter", "get_datetime")
+    expect(pg.locator("#toolMatches")).to_have_text("1 tool")
+    with pg.expect_response("**/api/tools/get_datetime"):
+        switch.click()
+    expect(switch).to_be_enabled()
+    expect(general).to_contain_text("3 of 4 on")
+    assert not next(t for t in s.get("/api/tools").json()["tools"] if t["name"] == "get_datetime")["enabled"]
+    pg.route("**/api/tools/get_datetime", lambda r: r.fulfill(status=503, json={"detail": "Try again later"}))
+    switch.click()
+    expect(pg.locator("dialog.alert")).to_contain_text("Try again later")
+    answer_question(pg, "OK")
+    expect(switch).not_to_be_checked()
+    expect(general).to_contain_text("3 of 4 on")
+    pg.fill("#toolFilter", "")
+    expect(pg.locator('.trow:has-text("get_datetime")')).to_be_hidden()
+    expect(pg.locator('.trow:has-text("find_files")')).to_be_visible()
+    assert not pg.evaluate("toolsPanel.scrollWidth > toolsPanel.clientWidth") and not pg.errors
+
+
+def test_web_search_failure_retries_without_hiding_tools(browser, make_server):
+    pg, expect = page(browser, make_server("--model", "echo")), sync_api.expect
+    ready(pg)
+    setting(pg, "#toolsBtn")
+    expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
+    pg.route("**/app/v1/search", lambda r: r.fulfill(status=503, json={"detail": "Search offline"}), times=1)
+    pg.evaluate("loadWebIndex()")
+    expect(pg.locator("#webLoad")).to_contain_text("Search offline")
+    expect(pg.locator("#braveStatus")).to_have_text("Unavailable")
+    expect(pg.locator("#toolsList .trow").first).to_be_visible()
+    pg.click("#webSearch summary")
+    expect(pg.locator("#webBackup")).to_be_hidden()
+    pg.click("#webLoad button")
+    expect(pg.locator("#webLoad")).to_be_hidden()
+    expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
+    expect(pg.locator("#webSearch summary")).to_be_focused()
+    expect(pg.locator("#webBackup")).to_be_checked()
+    assert not pg.errors
+
+
 def test_admin_web_key_requires_explicit_changes(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s, width=375)
@@ -3622,7 +3726,7 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
 
 
 def test_an_admin_builds_the_web_index(browser, make_server):
-    from fake_sites import Site, html
+    from fakes.fake_sites import Site, html
     site = Site({"/": html("Llama news", links=[("/release", "llama.cpp b12345")]), "/release": html("llama.cpp release", "It is out.")})
     s = make_server("--model", "echo", env={"LLM_CRAWL_PAUSE": "0", "LLM_TOP_LIST": "http://127.0.0.1:9/none", "LLM_FETCH_ALLOW_PRIVATE": site.host, "LLM_WIKIPEDIA_DUMPS": "http://127.0.0.1:9"})
     pg, expect = page(browser, s, width=390), sync_api.expect
@@ -3631,9 +3735,16 @@ def test_an_admin_builds_the_web_index(browser, make_server):
         setting(pg, "#toolsBtn")
         pg.click("#webSearch summary")
         expect(pg.locator("#webIndex")).to_be_hidden()
+        expect(pg.locator("#webSpeedText")).to_contain_text("25 GB")
+        pg.select_option("#webSpace", "2")
+        pg.select_option("#webSpeed", "slow")
+        expect(pg.locator("#webSpeedText")).to_contain_text("5 GB")
+        before = s.get("/api/search").json()
+        assert before["max_gb"] == 5 and before["speed"] == "normal" and not before["wide"]
         pg.click("#webBuild")
         expect(pg.locator("#braveStatus")).to_have_text("Own index, then DuckDuckGo")
-        assert s.get("/api/search").json()["wide"] and s.get("/api/search").json()["languages"] == ["en"]
+        built = s.get("/api/search").json()
+        assert built["wide"] and built["languages"] == ["en"] and built["max_gb"] == 2 and built["speed"] == "slow"
         assert pg.input_value("#webWikipedia") == "simple"      # the small one. All of English is only read when somebody writes "en"
         expect(pg.locator("#webWikipediaText")).to_contain_text("simple: Wikipedia's file can't be reached", timeout=20000)
         pg.fill("#webWikipedia", "vi, english")

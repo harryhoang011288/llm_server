@@ -2882,6 +2882,10 @@ notes and the recent unsummarized turns are unchanged.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
+- **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
+  the final redraw. Unfinished plans and review warnings remain visible. The page saves the model's
+  context limit with each new reply's measurements. The header shows the ready model and warns
+  when the last reply used more than 80% of the current context limit.
 - Read aloud strips Markdown and splits text into ≤220-character chunks for `speechSynthesis`.
   Leaving the chat or replacing the spoken answer stops playback.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
@@ -2915,8 +2919,12 @@ notes and the recent unsummarized turns are unchanged.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
   Settings > Tools and web search lets an admin switch tools on or off, inspect load
-  problems and reload the folder. Search provider settings load independently of
-  the tool list. The forms of a user and a role have the tools they may use.
+  problems and reload the folder. The page groups tools by task and filters by name, ID,
+  group and source. Plugins and unknown IDs appear in Other tools. The forms of a user
+  and a role have the tools they may use. On opening the sheet, search settings and
+  the tool list load independently, each with a retry button on failure. Before the
+  first build, disk space and speed stay in the form until Build sends them with the
+  initial index settings. Changes to a running or paused index apply immediately.
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
   the tool off it gets the whole text. A sheet too big for the context is attached with its preview
