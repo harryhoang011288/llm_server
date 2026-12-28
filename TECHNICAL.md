@@ -1940,6 +1940,12 @@ deleted either, because the file doesn't shrink. A page that has answered a ques
 (`USED`), so it stays. Four times a day the crawler's process looks for 20 of the pages by their titles (`test_itself()`), and the self-check
 (§26.2) warns when fewer than 60% are found.
 
+**When the backup refuses.** DuckDuckGo asks some servers for a human check: whole networks, or for a while, and longer searches more than short ones.
+The server asks once more after 1.5 seconds and then leaves it. `search_backup()` counts what became of each search in `search/index.db` (`backup`:
+day, engine, "answered", "refused" or "failed", never the words; kept for a month). Settings shows the last seven days, and the self-check warns when half of the
+searches since yesterday, and at least three, were refused or failed. The answer says it, too: `web_search()` returns a `Found` list whose `missing` has the reason
+when the own index found too little and nobody added to it. The model reads it as a note after the pages, and the chat shows it in the line of that search.
+
 **When it is enough.** All of these must hold, or the backup is asked:
 
 - The best page scores at least 3, and either its title says half of the question (rare words count more) or the next page is clearly behind.
@@ -3300,6 +3306,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
+| `test_backup_search.py` | The backup turns this server away: it is counted, admins see it, and the answer says so |
 | `test_web_long_use.py` | Many questions at once, a full disk, the index's own test and what the self-check says about it |
 | `test_web_first.py` | Which websites are visited first, late and never, by their names |
 | `test_wikipedia.py` | Wikipedia's notation as text, its file part by part, stops, new editions, errors, and what a question finds |

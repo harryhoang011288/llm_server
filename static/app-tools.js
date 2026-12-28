@@ -7,7 +7,7 @@ const searchFailed = x => `Search failed (${x.query}): ${x.error}`;
 const lookupWords = {
   web_search: {
     icon: "globe", name: "Search web", step: "Search the web",
-    running: x => `Searching the web: ${x.query}…`, done: x => `Searched the web: ${x.query}`, failed: searchFailed,
+    running: x => `Searching the web: ${x.query}…`, done: x => `Searched the web: ${x.query}${x.note ? ". " + x.note : ""}`, failed: searchFailed,
   },
   search_documents: {
     icon: "book", name: "Search documents", step: "Search documents",

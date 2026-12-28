@@ -3950,6 +3950,11 @@ def test_an_admin_builds_the_web_index(browser, make_server):
         assert s.get("/api/search").json()["topics"] == ["work-vietnam"] and pg.locator("#webSites .mrow").count() == 1
         topic.locator("input").uncheck()        # it has no pages yet, so nobody is asked
         expect(topic).to_contain_text("24,000 pages and 0.4 GB")
+        expect(pg.locator("#webBackupNote")).to_be_hidden()        # DuckDuckGo hasn't been asked anything yet
+        pg.evaluate("""showWebBackup("DuckDuckGo", { backup: true, backup_week: { answered: 6, refused: 1, failed: 3 } })""")
+        assert pg.inner_text("#webBackupNote") == "In the last 7 days DuckDuckGo answered 6 of 10 searches. It took this server for a program once, and gave it nothing. It couldn’t be reached 3 times."
+        pg.evaluate("""showWebBackup("DuckDuckGo", { backup: true, backup_week: { answered: 6, refused: 4, failed: 0 } })""")
+        expect(pg.locator("#webBackupNote")).to_contain_text("Wikipedia in your index or a Brave key helps then.")
         assert not pg.evaluate("document.documentElement.scrollWidth > innerWidth")
         row.locator("button").last.click()
         pg.click("text='Remove'")

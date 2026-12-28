@@ -142,6 +142,11 @@ class WebSearch(Lookup):
             parts.append(f"[{n}] {r['title']}\nURL: {r['url']}{day}\n{body}")
             results.append({"n": n, "title": r["title"], "url": r["url"], **({"source": r["source"]} if r.get("source") else {}),
                             **({"passage": body[:PAGES_TEXT + 300]} if self.reply.policy else {})})
+        missing = getattr(value, "missing", "")
+        if missing and parts:
+            event["note"] = missing
+            parts.append(f"Note: {missing}. These pages are only from this server's own web index. "
+                         "If they don't have the answer, say so, and say that the web search was incomplete.")
         return "\n\n".join(parts) or ("No results found. Say the search provided no evidence. "
                                       "Do not invent a citation."), results
 

@@ -98,6 +98,10 @@ class OwnSearch:
         result["title"], result["published"] = page.title or result["title"], page.published or result.get("published")
         return page.text
 
+    def count(self, engine: str, outcome: str):
+        """How the backup search engine answered. Not in the way of the search: the crawler may be writing."""
+        threading.Thread(target=self.index.count_search, args=(engine, outcome), daemon=True, name="web-count").start()
+
     def remember(self, results: List[dict]):
         """Has the crawler read what a question needed and the index only knew by name, or not at all. What it had is kept longer."""
         wanted, used = [r for r in results if not r.get("page")], [r["url"] for r in results if r.get("page") and r.get("text") and not r.get("fixed")]
