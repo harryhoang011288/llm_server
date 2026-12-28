@@ -196,9 +196,15 @@ header .title { flex: 1; min-width: 0; padding: 0 4px; }
 .signal { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--warn); }
 .signal:has(+ [data-status=ok]) { background: var(--on); }
 .signal:has(+ [data-status=error]), .signal:has(+ [data-status=offline]) { background: var(--err); }
-#meter { overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-#meter:not(:empty)::before { content: "·"; margin: 0 5px 0 -1px; }
-#meter.warn { color: var(--warn); }
+#activeModel { overflow: hidden; text-overflow: ellipsis; }
+#activeModel::before { content: "·"; margin-right: 6px; }
+#activeModel:empty, #meter:empty { display: none; }
+#meter { color: var(--warn); font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) {
+  .state:has(#meter:not(:empty)) { flex-wrap: wrap; row-gap: 0; }
+  #activeModel { flex: 1; min-width: 0; }
+  #meter { flex-basis: 100%; white-space: normal; }
+}
 header .group { display: flex; border-radius: 999px; }
 header .round { width: max(var(--hit), 38px); height: max(var(--hit), 38px); }
 body:not(.compact) #menuBtn, body:not(.compact) #headerNew { display: none; }
@@ -250,10 +256,9 @@ body:not(.compact) #menuBtn, body:not(.compact) #headerNew { display: none; }
 .user .actions { justify-content: flex-end; margin-top: -2px; }
 .actions time, .stats { font-size: .75rem; font-variant-numeric: tabular-nums; }
 .user .actions time { padding: 0 6px; }
-.foot { min-width: 0; padding: 0 6px; line-height: 1.4; }
-.live .act, .live .foot time { display: none; }      /* a reply still being written */
-.foot time + .stats:not(:empty)::before { content: " · "; }
-.assistant .foot { flex: 1 1 180px; }
+.assistant .actions time { margin-left: auto; padding-inline: 6px; }
+.assistant .stats { color: var(--muted); overflow-wrap: anywhere; }
+.assistant .stats:empty, .live .actions { display: none; }
 @media (hover: none) { .user { margin-bottom: -10px; } }
 @media (hover: hover) {
   .actions .act:hover:not(:disabled) { background: var(--fill); color: var(--text); }
@@ -264,12 +269,12 @@ body:not(.compact) #menuBtn, body:not(.compact) #headerNew { display: none; }
 
 details > summary { cursor: pointer; }
 details.reasoning { margin-bottom: 12px; color: var(--muted); font-size: .9375rem; }
-details.reasoning summary, .taskPlan > summary, details.more > summary, .memory summary { list-style: none; }
-details.reasoning summary::-webkit-details-marker, .taskPlan > summary::-webkit-details-marker,
+details.reasoning summary, :is(.taskPlan, .replyDetails) > summary, details.more > summary, .memory summary { list-style: none; }
+details.reasoning summary::-webkit-details-marker, :is(.taskPlan, .replyDetails) > summary::-webkit-details-marker,
 details.more > summary::-webkit-details-marker, .memory summary::-webkit-details-marker { display: none; }
-details.reasoning summary::after, .taskPlan > summary::after, details.more > summary::after { content: ""; display: inline-block; width: 7px; height: 7px;
+details.reasoning summary::after, :is(.taskPlan, .replyDetails) > summary::after, details.more > summary::after { content: ""; display: inline-block; width: 7px; height: 7px;
   margin: 0 4px 2px 8px; border: solid currentColor; border-width: 1.7px 1.7px 0 0; rotate: 45deg; transition: rotate .2s var(--ease); }
-details.reasoning[open] summary::after, .taskPlan[open] > summary::after, details.more[open] > summary::after { rotate: 135deg; }
+details.reasoning[open] summary::after, :is(.taskPlan, .replyDetails)[open] > summary::after, details.more[open] > summary::after { rotate: 135deg; }
 details.reasoning summary { width: fit-content; font-weight: 500; }
 details.reasoning div { margin-top: 8px; padding-left: 14px; border-left: 2px solid var(--border); white-space: pre-wrap; }
 .searches { display: grid; gap: 4px; margin-bottom: 12px; color: var(--muted); font-size: .875rem; line-height: 1.45; }
@@ -362,6 +367,12 @@ pre.folded code { max-height: 330px; overflow: hidden; -webkit-mask: linear-grad
 .taskPlan .planTools, .taskPlan .planBar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .taskPlan .planTools button, .taskPlan .planBar button { font-size: .875rem; }
 .planBar small { font-size: var(--small); }
+.replyDetails { margin: -6px 0 0; padding: 0; background: none; color: var(--muted); overflow-wrap: anywhere; }
+.replyDetails > summary { width: fit-content; min-height: var(--hit); align-content: center; color: var(--accent); font-size: .875rem; font-weight: 500; }
+.replyDetails .planHeading { margin-top: 6px; font-weight: 600; }
+.replyDetails dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; padding: 12px 16px; margin: 4px 0 0;
+  border-radius: 14px; background: var(--code); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.replyDetails dd { margin: 0; text-align: right; color: var(--text); }
 
 /* ---- message box */
 footer { position: absolute; inset: auto 0 0; z-index: 3; padding: 6px 16px max(14px, env(safe-area-inset-bottom)); pointer-events: none; }
@@ -717,7 +728,6 @@ dialog.alert { width: min(320px, calc(100vw - 48px)); padding: 0; border: 0; bor
   .starters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #input { font-size: 1.0625rem; }
   .bubble { font-size: 1.0625rem; }
-  .assistant .foot { flex-basis: 100%; }
   /* Sheets come up from the bottom edge. */
   dialog.sheet { width: 100%; margin: auto 0 0; }
   .sheet .panel, .sheet.large .panel, .sheet.full .panel, #settings .panel { width: 100%; max-width: none; height: calc(100dvh - env(safe-area-inset-top) - 14px); border-radius: 24px 24px 0 0; transition: translate .3s var(--ease); }

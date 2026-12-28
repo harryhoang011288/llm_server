@@ -317,7 +317,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       m.finish = paused ? "paused" : active.signal.aborted ? "stopped" : failed ? "error" : finish || "stop";
       taskProgress.finish(m);
       m.stats = {
-        model: info.model || "",
+        model: info.model || "", ctx: info.ctx,
         elapsedMs: Math.round(performance.now() - started),
         firstMs: t0 ? Math.round(t0 - started) : null,
         repeated: repeatedEnding(m.answer),

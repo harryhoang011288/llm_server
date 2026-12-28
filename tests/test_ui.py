@@ -280,7 +280,11 @@ def test_chat_page_renders_markdown_and_reasoning(browser, make_server):
     a = pg.locator(".msg.assistant").last
     assert a.locator(".md strong").count() == 1 and a.locator("pre code.hljs").count() == 1
     assert a.locator("details.reasoning").is_hidden()  # Echo emits none by default.
-    assert a.locator(".stats").inner_text()                    # speed / tokens shown
+    details = a.locator(".replyDetails")
+    assert details.locator(":scope > summary").inner_text() == "Reply details"
+    assert details.locator("dl").is_hidden() and pg.is_hidden("#meter")
+    details.locator(":scope > summary").click()
+    assert "Output" in details.inner_text() and "First output" in details.inner_text()
     import time
     end = time.time() + 10                                     # saved on the server...
     while time.time() < end and not s.get("/api/chats").json()["chats"]:
@@ -2232,7 +2236,19 @@ def test_chat_header_readiness(browser, make_server):
     ready(pg)
     status = pg.locator("#serverStatus")
     assert status.inner_text() == "Ready"
-    assert "echo" not in pg.locator("header").inner_text()
+    assert pg.inner_text("#activeModel") == "echo"
+    model = "very-long-model-name-" * 5 + "q4.gguf"
+    pg.route("**/health", lambda r: r.fulfill(json={"status": "ok", "model": model, "ctx": 1000}))
+    pg.evaluate("loadInfo()")
+    assert pg.inner_text("#activeModel") == model
+    pg.evaluate("updateMeter({total:800, tps:12})")
+    assert pg.is_hidden("#meter")
+    pg.evaluate("updateMeter({total:850})")
+    assert pg.inner_text("#meter") == "Context 85% full"
+    assert pg.locator("header").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.evaluate("updateMeter(null)")
+    assert pg.is_hidden("#meter")
+    pg.unroute("**/health")
     for state, label in [("loading", "Loading…"), ("draining", "Stopping…"), ("error", "Unavailable")]:
         pg.route("**/health", lambda route, request, value=state: route.fulfill(json={"status": value, "model": "private-name"}))
         pg.evaluate("loadInfo()")
@@ -2247,6 +2263,29 @@ def test_chat_header_readiness(browser, make_server):
     pg.unroute("**/health")
     ready(pg)
     assert status.inner_text() == "Ready"
+    assert not pg.errors
+
+
+def test_compact_replies_and_direct_answer_details(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=360)
+    ready(pg)
+    send(pg, "Hello")
+    reply = pg.locator(".assistant").last
+    details = reply.locator(".replyDetails")
+    assert details.count() == 1 and details.locator("dl").is_hidden()
+    assert reply.locator(".bubble .taskPlan").count() == 0 and reply.locator(".md").is_visible()
+    details.locator(":scope > summary").focus()
+    pg.keyboard.press("Enter")
+    assert details.locator("ol").is_visible() and "Context" in details.inner_text()
+    assert details.evaluate("el => el.scrollWidth <= el.clientWidth")
+    setting(pg, "answers")
+    pg.select_option("#planningMode", "off")
+    close_settings(pg)
+    send(pg, "Again")
+    assert reply.locator(".taskPlan").is_hidden()
+    details.locator(":scope > summary").click()
+    pg.evaluate("renderMessages()")
+    assert details.locator("dl").is_visible() and "echo" in details.inner_text()
     assert not pg.errors
 
 
@@ -2421,9 +2460,10 @@ def test_automatic_web_search(browser, make_server, fake_search):
     assert "Updated plan" not in plan.inner_text()
     assert plan.locator(":scope > ol > li[data-state=done]").count() == 3
     assert plan.locator("[aria-current=step]").count() == 0
-    assert "3 of 3 complete" in plan.inner_text()
+    assert plan.locator(":scope > summary").inner_text() == "Reply details"
     assert not plan.evaluate("p => p.open")
     plan.locator(":scope > summary").click()
+    assert "3 of 3 complete" in plan.inner_text()
     assert plan.locator(":scope > ol").is_visible()
     pg.evaluate("renderMessages()")
     assert plan.evaluate("p => p.open")
@@ -2573,6 +2613,7 @@ def test_continuing_answer_progress(browser, make_server):
     assert pg.locator(".assistant").count() == 1
     assert pg.locator(".assistant .md").last.inner_text() == "First part and second part."
     assert pg.evaluate("current.messages.at(-1).stats.completion") == 5
+    panel.locator(":scope > summary").click()
     assert "2 of 2 complete" in panel.inner_text()
     assert pg.is_hidden("#replyStatus")
     assert not pg.errors
@@ -2786,10 +2827,10 @@ def test_plan_editor_approval_and_modes(browser, make_server):
         pg.click("#approvePlan")
     pg.wait_for_selector("#send.primary")
     assert request.value.post_data_json["approved_plan"][0] == {"tool":"answer", "label":"Write a short response"}
-    assert "Approved plan" in pg.locator(".taskPlan").last.inner_text()
     plan = pg.locator(".taskPlan").last
     if not plan.evaluate("p => p.open"):
         plan.locator(":scope > summary").click()
+    assert "Approved plan" in plan.inner_text()
     assert "Write a short response" in plan.inner_text()
     assert len(server.engine_requests()) == 4
     assert not any(r["tool_text"] for r in server.engine_requests() if r.get("tool_text"))
@@ -2907,7 +2948,7 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
         taskProgress.finish(m);
         renderMessages();
     }""")
-    assert "3 of 3 complete" in plan.inner_text()
+    assert "3 of 3 complete" in plan.text_content()
     plan.locator(":scope > summary").click()
     assert plan.locator('[aria-label$=", Done"] .stepBadge path').count() == 3
     assert plan.locator('[aria-label$=", In progress"]').count() == 0
@@ -2918,7 +2959,7 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
         current.messages[current.messages.length - 1] = saved;
         renderMessages();
     }""")
-    assert "3 of 3 complete" in plan.inner_text()
+    assert "3 of 3 complete" in plan.text_content()
     assert plan.locator('[aria-label="Find prices, Done"] .stepBadge path').count() == 1
     assert not pg.errors
 

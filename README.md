@@ -132,6 +132,8 @@ Only the listed tools can run after approval. A listed tool can run more than on
 Cancel to leave the request unanswered. Switching **Off** keeps earlier plans in chat
 history. Switch **On** again to resume a paused plan.
 
+Open **Reply details** below a successful answer for its completed plan, token counts
+and timing. Active steps and plans needing attention stay above the answer.
 Expand a finished step to inspect its result, sources, files or warnings. An empty
 search shows **Insufficient evidence**. If the assistant needs clarification, reply in
 the chat. Unapproved automatic plans can update once after a problem. Approved plans

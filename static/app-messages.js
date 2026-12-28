@@ -381,6 +381,48 @@ async function recoverRun(m, action) {
   } catch (e) { showError(e.message, false); }
 }
 
+// A completed plan already remembers its open steps and keyboard focus. Reuse its
+// disclosure for the reply, keeping plans that need attention above the answer.
+const openMetrics = new WeakSet();
+function appendReplyDetails(wrap, plan, m) {
+  const s = m.stats || {};
+  const fold = plan._complete && m.finish === "stop" && m.answer && !m.limit &&
+    (!m.status || m.status === "completed") && (!m.assessment?.state || m.assessment.state === "done") &&
+    !["limited", "mixed"].includes(m.assessment?.confidence);
+  const metrics = document.createElement("dl");
+  const add = (label, value) => {
+    metrics.append(Object.assign(document.createElement("dt"), {textContent: label}),
+      Object.assign(document.createElement("dd"), {textContent: value}));
+  };
+  if (s.model) add("Model", s.model);
+  if (s.completion) add("Output", s.completion + (s.completion === 1 ? " token" : " tokens"));
+  if (s.tps) add("Speed", s.tps + " tok/s");
+  if (Number.isFinite(s.elapsedMs)) add("Total time", (s.elapsedMs / 1000).toFixed(1) + " s");
+  if (Number.isFinite(s.firstMs)) add("First output", s.firstMs + " ms");
+  if (s.total) add("Context", s.total.toLocaleString() + (s.ctx ? " of " + s.ctx.toLocaleString() : "") + " tokens");
+  if (s.autoReason) add("Reasoning", "Automatic");
+  if (!fold && !metrics.childElementCount) return;
+  const details = fold ? plan : document.createElement("details");
+  details.classList.add("replyDetails");
+  const summary = document.createElement("summary");
+  summary.textContent = "Reply details";
+  if (fold) {
+    const heading = document.createElement("div");
+    heading.className = "planHeading";
+    heading.append(...plan.firstElementChild.childNodes);
+    plan.firstElementChild.replaceWith(summary, heading);
+  } else {
+    details.append(summary);
+    details.open = openMetrics.has(m);
+    // A chat redraw can happen before the native toggle event.
+    new MutationObserver(() => {
+      if (details.open) openMetrics.add(m); else openMetrics.delete(m);
+    }).observe(details, {attributes: true, attributeFilter: ["open"]});
+  }
+  if (metrics.childElementCount) details.append(metrics);
+  wrap.append(details);
+}
+
 function assistantBubble(m, i) {
   const wrap = document.createElement("div");
   wrap.className = "msg assistant";
@@ -436,12 +478,8 @@ function assistantBubble(m, i) {
     } else if (m.finish === "length" || m.finish === "stopped")
       acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
   }
-  const foot = document.createElement("div");
-  foot.className = "foot";
-  addTime(foot, m);
-  foot.append(stats);
-  acts.append(foot);
-  wrap.append(b, acts);
+  addTime(acts, m);
+  wrap.append(b, stats, acts);
   wrap._update = (streaming, isThinking) => {
     wrap.classList.toggle("live", streaming);
     taskProgress.update(plan, m, streaming);
@@ -505,18 +543,17 @@ function assistantBubble(m, i) {
       ans.textContent = streaming && isThinking && mode === "hide" ? "Thinking…" : "";
       if (streaming && !isThinking) ans.innerHTML = '<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>';
     }
-    stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : statsText(m.stats) +
-      (!streaming && Array.isArray(m.verification) && m.verification.length ? " · " + m.verification.join(" · ") : "") +
-      (Number.isFinite(m.stats?.elapsedMs) ? " · " + (m.stats.elapsedMs / 1000).toFixed(1) + " s total" : "") +
-      (Number.isFinite(m.stats?.firstMs) ? " · " + m.stats.firstMs + " ms to first output" : "") +
-      (m.stats?.autoReason ? " · automatic reasoning" : "") +
-      (m.stats?.repeated ? " · repeated ending detected" : "") +
-      (m.status && m.status !== "completed" ? " · " + m.status.replaceAll("_", " ") : "") +
-      (m.finish === "error" ? " · incomplete reply" : "") +
-      (m.finish === "stopped" ? " · stopped" : "") +
-      (m.finish === "length" ? (m.stats ? " · " : "") + "cut off at max tokens" : "");
+    stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : [
+      ...(Array.isArray(m.verification) ? m.verification : []),
+      m.stats?.repeated && "repeated ending detected",
+      m.status && m.status !== "completed" && m.status.replaceAll("_", " "),
+      m.finish === "error" && "incomplete reply",
+      m.finish === "stopped" && "stopped",
+      m.finish === "length" && "cut off at max tokens"
+    ].filter(Boolean).join(" · ");
   };
   wrap._update(false, false);
+  if (!current._generating || i !== current.messages.length - 1) appendReplyDetails(wrap, plan, m);
   return wrap;
 }
 

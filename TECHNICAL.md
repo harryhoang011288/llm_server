@@ -2882,6 +2882,10 @@ notes and the recent unsummarized turns are unchanged.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
+- **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
+  the final redraw. Unfinished plans and review warnings remain visible. The page saves the model's
+  context limit with each new reply's measurements. The header shows the ready model and warns
+  when the last reply used more than 80% of the current context limit.
 - Read aloud strips Markdown and splits text into ≤220-character chunks for `speechSynthesis`.
   Leaving the chat or replacing the spoken answer stops playback.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
