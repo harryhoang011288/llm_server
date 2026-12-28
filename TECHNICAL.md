@@ -1883,7 +1883,14 @@ more, too: on 120 Vietnamese questions with 541,000 articles the answer was on o
 English (160 questions, 108,593 articles) 80% and 78%. SQLite also takes 10 ms to say how common a very common word is, so that is remembered for
 ten minutes.
 
-SPEEDTABLE
+With 541,000 Vietnamese articles, on four processors, each search in a thread of its own as on the server:
+
+| | Searches a second | Half answer within | 9 of 10 within |
+|---|---|---|---|
+| One at a time, before | 4.4 | 109 ms | 579 ms |
+| One at a time, now | 10.2 | 56 ms | 267 ms |
+| Ten at once, before | 7.2 | 608 ms | 3,590 ms |
+| Ten at once, now | 20.0 | 460 ms | 857 ms |
 
 After a start the server reads the file ahead, if it fits into a third of the free memory, and asks itself ten questions (`warm()`).
 
