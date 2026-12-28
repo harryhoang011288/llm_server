@@ -171,7 +171,7 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
-| `web_index.py`, `web_crawler.py`, `web_first.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_index.py`, `web_crawler.py`, `web_first.py`, `web_topics.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
 | `web_wanted.py` | `wanted()`, `says()` | What kind of thing a question wants to know (a price, a year), and whether a text says it. |
 | `web_text.py` | `html_to_text()`, `page_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
 | `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
@@ -1817,6 +1817,7 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 | `web_crawler.py` | Visits websites in a process of its own with low priority. A lock on `search/crawler.lock` keeps two servers of one data folder, as during an update, from crawling at once |
 | `robots.py` | robots.txt by RFC 9309 (`*`, `$`, the longest rule wins), `Crawl-delay`, `noindex`, `nosnippet`, and `Content-Signal`: a website that says `search=no` or `ai-input=no` isn't read |
 | `web_first.py` | A start list of 150 websites that answer questions, in English and Vietnamese, and what the name of a website says: pornography and gambling (never), sign-in pages and programs (late), other languages (last) |
+| `web_topics.py` | Topics that an admin switches on, each a ready list of websites that are then read as if they had been chosen one by one |
 | `web_pages.py` | A page's title, text, date, links and canonical address; PDFs; feeds and sitemaps |
 | `web_scripts.py` | The text that a page of JavaScript carries as data. Nothing is run |
 | `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
@@ -1825,7 +1826,8 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 | `web_wikipedia.py`, `wikitext.py` | Wikipedia from its monthly files, and its notation as text |
 | `web_settings.py`, `api_search.py` | `web_index` in `config.json`, and the admin's page |
 
-**What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. The
+**What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. They get two of three
+visits as long as something is due there, so dozens of them don't keep the wider web, and the pages that questions need, waiting. The
 wider web starts from the [million most visited websites](https://github.com/zakird/crux-top-lists) (Google's Chrome UX Report,
 CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages of many websites before many pages of one, the
 countries of the wanted languages first, and then along the links. That list alone begins with shops, sign-in pages, films and games. So the start

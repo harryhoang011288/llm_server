@@ -1,7 +1,8 @@
 """Visits websites for the server's own web index, in a process of its own with low priority.
 
-The websites that an admin chose come first. What is left of the time goes to the wider web: it starts from a public list of the
-million most visited websites, reads a few pages of each, those in the wanted languages first, and goes on along their links.
+Two of three visits go to the websites that an admin chose, one by one or as a topic (web_topics.py). The others, and all when nothing
+is due there, go to the wider web: it starts from a public list of the million most visited websites, reads a few pages of each,
+those in the wanted languages first, and goes on along their links.
 
 It goes slowly on purpose: one page at a time from each website, PAUSE seconds apart or as far apart as its robots.txt asks,
 and only what robots.txt allows. It says what it is. A website that turns it away, asks for a human or answers "too many
