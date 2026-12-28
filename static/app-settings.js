@@ -1,6 +1,104 @@
 // The Settings panel: assistants, performance, web search key, voices.
 // The chat page loads these scripts in order (see index.html); they share one global scope.
 "use strict";
+// Each result goes through its existing menu row. Search labels and aliases only,
+// never the contents of a prompt, key, account or server configuration.
+const settingsTopics = {
+  account: [["API key for this browser", "accountAdvanced", "advanced authentication"]],
+  general: [
+    ["Theme", "theme", "appearance automatic light dark mode"],
+    ["Reasoning", "reasoning", "thinking"],
+    ["Image OCR", "ocrInput", "attachments read text png jpeg"],
+    ["Voice", "voiceOptions", "dictation microphone speech read aloud"],
+    ["Keyboard shortcuts", "searchKey", "keys hotkeys search chats canvas"]
+  ],
+  answers: [
+    ["Answer plan", "planningMode", "planning"],
+    ["Edit and approve", "reviewPlan", "approval review plan"],
+    ["Background work", "backgroundRuns", "keep working leave chat"]
+  ],
+  style: [
+    ["System prompt", "system"], ["Assistants", "assistantsBtn", "presets"],
+    ["Answer profile", "qualityProfile"], ["Temperature", "temperature"], ["Max tokens", "maxTokens", "reply length"],
+    ["Sampling and document relevance", "qualityOptions", "top k min p repeat penalty cosine"]
+  ],
+  toolsBtn: [["Web search", "webSearch", "brave api key duckduckgo index wikipedia"]]
+};
+const settingsAliases = {
+  kbBtn: "documents collections folders", database: "database connection tables",
+  modelsBtn2: "download switch hugging face", performance: "cache context memory parallel gpu",
+  usersBtn: "members permissions", connectBtn: "api keys apps phone qr lan sharing tailscale",
+  usageBtn: "activity statistics", selfCheckBtn: "diagnostics health disk backups https", about: "version"
+};
+let settingsOrigin = null;
+function settingResult(row, name, title, target) {
+  const result = btn("", () => {
+    if (row.hidden) return;
+    settingsOrigin = result;
+    result.focus({preventScroll:true});
+    row.click();
+    if (!target) return;
+    const disclosure = target.closest("details");
+    if (disclosure) disclosure.open = true;
+    const control = target.matches("details") ? target.querySelector("summary") : target;
+    if (!narrow.matches) control.focus({preventScroll:true});
+    (target.closest("label") || target).scrollIntoView({block:"nearest"});
+  });
+  result.className = "row nav";
+  const label = Object.assign(document.createElement("span"), {textContent:title});
+  if (target) label.append(Object.assign(document.createElement("small"), {textContent:name}));
+  result.append(label);
+  return result;
+}
+function searchSettings() {
+  const query = $("settingsSearch").value.trim().toLowerCase();
+  const results = $("settingsResults");
+  const previous = settingsOrigin?.textContent;
+  settingsOrigin = null;
+  results.replaceChildren();
+  results.closest(".body").scrollTop = 0;
+  $("settingsIndex").hidden = !!query;
+  results.hidden = !query;
+  $("settingsMatches").textContent = "";
+  if (!query) return;
+  const words = query.split(/[\s-]+/).filter(Boolean);
+  const matches = text => words.length && words.every(w => text.toLowerCase().includes(w));
+  for (const row of $("settingsIndex").querySelectorAll("button:not([hidden])")) {
+    const key = row.dataset.pane || row.id;
+    const name = key === "account" ? "Account" : row.textContent;
+    const before = results.childElementCount;
+    for (const [title, id, aliases = ""] of settingsTopics[key] || []) {
+      const target = $(id);
+      if (id !== "webSearch" && target.closest("[hidden]:not([data-view])")) continue;
+      if (!matches(title + " " + aliases)) continue;
+      results.append(settingResult(row, name, title, target));
+    }
+    let aliases = settingsAliases[key] || "";
+    if (key === "account" && me && me.via !== "key") aliases += " password security" + (me.user.has_password ? " second step authenticator 2fa" : "");
+    if (key === "usersBtn" && canAdminister()) aliases += " roles admin log";
+    if (key === "about" && canAdminister()) aliases += " updates releases";
+    if (before === results.childElementCount && matches(name + " " + aliases)) results.append(settingResult(row, name, name));
+  }
+  if (previous) settingsOrigin = [...results.children].find(item => item.textContent === previous);
+  const total = results.childElementCount;
+  $("settingsMatches").textContent = total ? total + (total === 1 ? " result" : " results") : "No matching settings.";
+}
+$("settingsSearch").oninput = searchSettings;
+$("settingsResults").onkeydown = e => {
+  if (e.key === "ArrowUp") (e.target.previousElementSibling || $("settingsSearch")).focus();
+  else if (e.key === "ArrowDown") e.target.nextElementSibling?.focus();
+  else return;
+  e.preventDefault();
+};
+$("settingsSearch").onkeydown = e => {
+  if (e.isComposing || !e.target.value) return;
+  if (e.key === "Escape") { e.target.value = ""; searchSettings(); }
+  else if (e.key === "Enter") $("settingsResults").firstElementChild?.click();
+  else if (e.key === "ArrowDown") $("settingsResults").firstElementChild?.focus();
+  else return;
+  e.preventDefault();
+};
+
 // Settings has a list of panes. A computer shows the list beside the pane, a phone one of the two.
 function openPane(name, enter = true) {
   // Voice used to have a page of its own. Restore it inside General.
@@ -22,9 +120,12 @@ function openPane(name, enter = true) {
   store.set("llm_settings_pane", name);
 }
 function openSettings(pane = "") {
+  $("settingsSearch").value = "";
+  searchSettings();
   settingsLoading("Loading settings…");
   openSheet("settings");
   openPane(pane || store.get("llm_settings_pane", "general"), !!pane);
+  if (!pane && !narrow.matches) $("settingsSearch").focus();
   loadMe().then(() => { applyPermissions(); renderAccount(); if (canAdminister()) loadServerSettings(); });
 }
 // Opens another sheet from Settings. Only one shows at a time; Back on it returns to Settings as it was.
@@ -36,6 +137,7 @@ function fromSettings(open) {
     openSheet("settings");
     openPane(pane, inPane);
     if ($("settings").contains(origin)) origin.focus();
+    else if (!$("settingsResults").hidden) (settingsOrigin || $("settingsSearch")).focus();
   };
   try { return open(); } finally { cameFrom = null; }
 }
@@ -43,7 +145,8 @@ $("toggleSettings").onclick = () => openSettings();
 $("settingsBack").onclick = () => {
   $("settings").classList.remove("inPane");
   watchPage(null);
-  $("settings").querySelector("[data-pane][aria-current]")?.focus();
+  if (!$("settingsResults").hidden) (settingsOrigin || $("settingsSearch")).focus();
+  else $("settings").querySelector("[data-pane][aria-current]")?.focus();
 };
 for (const row of $("settings").querySelectorAll("[data-pane]")) row.onclick = () => openPane(row.dataset.pane);
 
@@ -263,6 +366,7 @@ function loadPlanning() {
   review.onchange = update;
   mode.onchange = () => {
     update();
+    if ($("settingsSearch").value) searchSettings();
     renderMessages();  // Refresh recovery actions on the last message.
   };
   update();

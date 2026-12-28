@@ -630,15 +630,17 @@ document.querySelector(".welcome").onclick = e => {
 function showAssistant() {
   const sel = $("assistant");
   sel.innerHTML = "";
-  for (const a of assistants) sel.appendChild(new Option(a.name, a.id));
+  for (const a of assistants) sel.appendChild(new Option(a.id === "default" ? "Default assistant" : a.name, a.id));
   sel.appendChild(new Option("Manage assistants…", "__manage"));
   sel.value = getAssistant(current && current.assistantId).id;
+  sel.title = sel.selectedOptions[0]?.text || "Assistant";
   showQuality();
 }
 $("assistant").onchange = () => {
   const v = $("assistant").value;
   if (v === "__manage") { showAssistant(); openAssistants(); return; }
   const a = getAssistant(v);
+  $("assistant").title = $("assistant").selectedOptions[0].text;
   current.assistantId = a.id;
   showQuality();
   store.set("llm_assistant", a.id);

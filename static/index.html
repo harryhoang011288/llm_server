@@ -24,6 +24,7 @@
 <!-- The page's icons. Use one with <svg class="icon"><use href="#i-name"/></svg>, or icon("name") in a script.
      A button or menu item that has words gets none. -->
 <svg id="icons" aria-hidden="true">
+  <symbol id="i-assistant" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1Z"/></symbol>
   <symbol id="i-sidebar" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM9.5 4.5v15"/></symbol>
   <symbol id="i-compose" viewBox="0 0 24 24"><path d="M11 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13M10 14l.7-3.2 8.2-8.2a1.4 1.4 0 0 1 2 0l.5.5a1.4 1.4 0 0 1 0 2l-8.2 8.2Z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15.3 15.3 20 20"/></symbol>
@@ -149,18 +150,22 @@
         <button id="cancelEdit" type="button" title="Cancel edit (Esc)">Cancel</button>
       </div>
       <div id="attachments"></div>
+      <div id="sourceScope" role="status"></div>
       <div id="voiceStatus" role="status"></div>
-      <textarea id="input" rows="1" aria-label="Message" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
+      <textarea id="input" rows="1" aria-label="Message" aria-describedby="sourceScope" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
       <div class="tools">
         <button id="attachBtn" class="round" type="button" title="Attach files (PDF, Word, Excel, text, code) or images. You can also paste or drop them." aria-label="Attach files"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
         <input id="fileInput" type="file" multiple hidden
                accept="image/*,.pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.cfg,.conf,.toml,.py,.js,.ts,.jsx,.tsx,.java,.kt,.swift,.c,.cc,.cpp,.h,.hpp,.m,.cs,.go,.rs,.rb,.php,.pl,.lua,.r,.sh,.ps1,.bat,.sql,.css,.scss,.tex,.rst,.srt">
         <input id="photoInput" type="file" accept="image/*" multiple hidden>
         <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
-        <button id="docs" class="pill" type="button" aria-pressed="false"
-                title="Docs: the model may search your knowledge base (uploaded documents)"></button>
+        <button id="docs" class="pill" type="button" aria-pressed="false" aria-expanded="false" aria-controls="docsPop"
+                title="Choose saved documents to search">Docs</button>
         <button id="sqlMode" class="pill" type="button" aria-pressed="false" hidden>SQL</button>
-        <label class="pill preset" title="Assistant: a saved preset with its own instructions"><select aria-label="Assistant" id="assistant"></select></label>
+        <div class="pill preset">
+          <select aria-label="Assistant" id="assistant"></select>
+          <span aria-hidden="true">Assistant</span><svg class="icon" aria-hidden="true"><use href="#i-assistant"/></svg>
+        </div>
         <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" aria-describedby="voiceStatus" hidden
                 title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
         <button id="send" class="primary" type="submit">Send</button>
@@ -172,7 +177,7 @@
   <button type="button" class="round glass" aria-label="Close preview" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   <img alt="Attached image">
 </dialog>
-<div id="docsPop" class="menu" hidden></div>
+<div id="docsPop" class="menu" role="group" aria-label="Document search" hidden></div>
 <div id="printView"></div>
 
 <!-- Sheets. openSheet(id) and closeSheet(id) in app-sheets.js; [data-view] parts inside one are its pages. -->
@@ -180,34 +185,42 @@
   <div class="panel split">
     <nav class="settingsNav" aria-label="Settings">
       <div class="head"><button id="settingsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2>Settings</h2></div>
+      <div class="searchBox">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" id="settingsSearch" placeholder="Search settings" aria-label="Search settings" aria-controls="settingsResults" autocomplete="off" spellcheck="false" enterkeyhint="go">
+      </div>
       <div class="body">
         <div id="settingsError" class="error" role="alert" hidden></div>
-        <section class="cells"><button type="button" class="row nav me" data-pane="account"><span class="avatar" aria-hidden="true"></span><span><b class="who">Account</b><small class="role"></small></span></button></section>
-        <h3 id="chatSettings">Chat</h3>
-        <section class="cells" aria-labelledby="chatSettings">
-          <button type="button" class="row nav" data-pane="general">General</button>
-          <button type="button" class="row nav" data-pane="answers">Answers</button>
-          <button type="button" class="row nav" data-pane="style">Instructions and style</button>
-        </section>
-        <h3 id="toolSettings">Tools and data</h3>
-        <section class="cells" aria-labelledby="toolSettings">
-          <button type="button" class="row nav" id="kbBtn" hidden>Knowledge base</button>
-          <button type="button" class="row nav" id="toolsBtn" data-admin hidden>Tools and web search</button>
-          <button type="button" class="row nav" data-pane="database" data-admin hidden>SQL Server</button>
-        </section>
-        <h3 id="serverSettings">Server</h3>
-        <section class="cells" aria-labelledby="serverSettings">
-          <button type="button" class="row nav" id="modelsBtn2" data-admin hidden>Models</button>
-          <button type="button" class="row nav" data-pane="performance" data-admin hidden>Performance</button>
-          <button type="button" class="row nav" id="usersBtn" hidden>Users</button>
-          <button type="button" class="row nav" id="connectBtn" data-admin hidden>Apps and devices</button>
-        </section>
-        <h3 id="supportSettings">Activity and support</h3>
-        <section class="cells" aria-labelledby="supportSettings">
-          <button type="button" class="row nav" id="usageBtn">Usage</button>
-          <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS">Self-check</button>
-          <button type="button" class="row nav" data-pane="about">About</button>
-        </section>
+        <div id="settingsMatches" role="status" class="hint"></div>
+        <div id="settingsResults" class="cells" hidden></div>
+        <div id="settingsIndex">
+          <section class="cells"><button type="button" class="row nav me" data-pane="account"><span class="avatar" aria-hidden="true"></span><span><b class="who">Account</b><small class="role"></small></span></button></section>
+          <h3 id="chatSettings">Chat</h3>
+          <section class="cells" aria-labelledby="chatSettings">
+            <button type="button" class="row nav" data-pane="general">General</button>
+            <button type="button" class="row nav" data-pane="answers">Answers</button>
+            <button type="button" class="row nav" data-pane="style">Instructions and style</button>
+          </section>
+          <h3 id="toolSettings">Tools and data</h3>
+          <section class="cells" aria-labelledby="toolSettings">
+            <button type="button" class="row nav" id="kbBtn" hidden>Knowledge base</button>
+            <button type="button" class="row nav" id="toolsBtn" data-admin hidden>Tools and web search</button>
+            <button type="button" class="row nav" data-pane="database" data-admin hidden>SQL Server</button>
+          </section>
+          <h3 id="serverSettings">Server</h3>
+          <section class="cells" aria-labelledby="serverSettings">
+            <button type="button" class="row nav" id="modelsBtn2" data-admin hidden>Models</button>
+            <button type="button" class="row nav" data-pane="performance" data-admin hidden>Performance</button>
+            <button type="button" class="row nav" id="usersBtn" hidden>Users</button>
+            <button type="button" class="row nav" id="connectBtn" data-admin hidden>Apps and devices</button>
+          </section>
+          <h3 id="supportSettings">Activity and support</h3>
+          <section class="cells" aria-labelledby="supportSettings">
+            <button type="button" class="row nav" id="usageBtn">Usage</button>
+            <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS">Self-check</button>
+            <button type="button" class="row nav" data-pane="about">About</button>
+          </section>
+        </div>
       </div>
     </nav>
     <div class="settingsPane">
@@ -266,10 +279,10 @@
           <section class="cells">
             <label class="row"><span>Edit and approve before running</span><input type="checkbox" class="switch" id="reviewPlan"></label>
             <label class="row"><span>Keep working when I leave this chat
-              <small>Reopen the chat to catch up. Background events are saved for up to 24 hours.</small></span>
+              <small>Reopen this chat to follow progress.</small></span>
               <input type="checkbox" class="switch" id="backgroundRuns"></label>
           </section>
-          <p id="planRetention" class="note" hidden>To let you resume work, the server keeps up to 32 plans and their tool results per account for 24 hours.</p>
+          <p class="note">The server keeps background activity<span id="planRetention" hidden> and up to 32 plans with their tool results per account</span> for up to 24 hours.</p>
         </div>
 
         <div data-view="style" data-title="Instructions and style" hidden>
@@ -452,7 +465,7 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
       </form>
       <h3>Tools</h3>
       <p class="note">Switch tools on or off for everyone. Manage individual access in Users.</p>
-      <input id="toolFilter" type="search" placeholder="Find a tool by name or ID" aria-label="Find a tool by name or ID" autocomplete="off" spellcheck="false" hidden>
+      <input id="toolFilter" type="search" placeholder="Find by name or ID" aria-label="Find a tool by name or ID" autocomplete="off" spellcheck="false" hidden>
       <div id="toolMatches" role="status" class="hint" hidden></div>
       <div id="toolsList" class="cells"></div>
       <p class="note">Apps can request these tools with <code>server_tools</code>. Add your own: put a Python file in the tools folder

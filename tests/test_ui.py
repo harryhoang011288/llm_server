@@ -369,6 +369,10 @@ def test_member_sees_limited_page(browser, make_server):
     ready(pg)
     vis = {i: pg.is_visible("#" + i) for i in ("web", "thinking", "attachBtn", "docs")}
     assert vis == {"web": False, "thinking": False, "attachBtn": False, "docs": True}
+    pg.click("#docs")
+    sync_api.expect(pg.locator("#docsPop")).to_contain_text("Ask an admin for access")
+    assert not pg.is_visible("#docsPop .switch") and pg.locator("#docsPop button").all_inner_texts() == ["Done"]
+    pg.keyboard.press("Escape")
     setting(pg, "account")
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
     assert pg.is_hidden("#accountAdvanced")
@@ -1085,6 +1089,51 @@ def test_knowledge_page(browser, make_server, docs, tmp_path):
     assert pg.locator("#kbDocs .n").count() == 1
 
 
+def test_composer_source_scope_and_recovery(browser, make_server):
+    s = make_server("--model", "echo")
+    ctx = browser.new_context(viewport={"width": 320, "height": 640}, has_touch=True, is_mobile=True)
+    pg, expect = page(browser, s, ctx=ctx), sync_api.expect
+    ready(pg)
+    pg.wait_for_function("myTools.length > 0")
+    pg.fill("#input", "Keep my draft")
+    pg.route("**/app/v1/kb", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+    pg.focus("#docs")
+    pg.keyboard.press("Enter")
+    expect(pg.locator("#docsPop button")).to_be_focused()
+    pg.keyboard.press("Enter")
+    expect(pg.locator("#docsPop")).to_contain_text("Open knowledge base")
+    assert not pg.is_visible("#docsPop .switch")
+    pg.click('#docsPop button:text-is("Done")')
+    expect(pg.locator("#docs")).to_be_focused()
+    assert pg.get_attribute("#docs", "aria-expanded") == "false"
+    for name in ["Annual reports", "Meetings"]:
+        s.post("/api/kb/collections", json={"name": name}).raise_for_status()
+    pg.click("#docs")
+    pg.check("#docsPop .switch")
+    expect(pg.locator("#sourceScope")).to_contain_text("All collections")
+    pg.uncheck('#docsPop .cols label:has-text("Meetings") input')
+    assert pg.get_attribute("#docs", "aria-expanded") == "true"
+    pg.keyboard.press("Escape")
+    expect(pg.locator("#sourceScope")).to_contain_text("Annual reports")
+    pg.evaluate("""() => {
+        myTools.push({name:"query_database"});
+        showSqlMode();
+        $("micBtn").hidden = false;
+        document.documentElement.style.fontSize = "21px";
+    }""")
+    assert pg.locator("#form .tools").evaluate("el => el.scrollWidth <= el.clientWidth")
+    for control in ["attachBtn", "docs", "sqlMode", "assistant", "micBtn", "send"]:
+        box = pg.locator("#" + control).bounding_box()
+        assert min(box["width"], box["height"]) >= 44, (control, box)
+    pg.select_option("#assistant", "coder")
+    assert pg.get_attribute("#assistant", "title") == "Coder"
+    pg.click("#sqlMode")
+    expect(pg.locator("#sourceScope")).to_have_text("SQL Server tables only")
+    pg.click("#sqlMode")
+    expect(pg.locator("#sourceScope")).to_contain_text("Annual reports")
+    assert pg.input_value("#input") == "Keep my draft" and not pg.errors
+
+
 def test_document_answer_has_citations(browser, make_server, docs):
     s = make_server("--model", "echo", "--embed-model", "echo")
     s.post("/api/kb/collections", json={"name": "Work"})
@@ -1095,9 +1144,15 @@ def test_document_answer_has_citations(browser, make_server, docs):
     ready(pg)
     pg.click("#docs")
     pg.wait_for_selector("#docsPop:not([hidden])")
-    pg.locator("#docsPop > label input").check()
-    pg.mouse.click(600, 500)
-    send(pg, "docs vacation days")
+    switch = pg.locator("#docsPop > label input")
+    position = switch.bounding_box()
+    switch.check()
+    sync_api.expect(pg.locator("#sourceScope")).to_contain_text("All collections")
+    assert switch.bounding_box() == position
+    pg.click('#docsPop button:text-is("Done")')
+    with pg.expect_request("**/app/v1/chat/completions") as request:
+        send(pg, "docs vacation days")
+    assert request.value.post_data_json["knowledge_base"] is True
     a = pg.locator(".msg.assistant").last
     assert "Searched your documents" in a.locator(".searches").inner_text()
     assert a.locator(".sources a").first.inner_text().startswith("[1] handbook.txt")
@@ -1864,6 +1919,48 @@ def test_chat_menu_names_and_deletes(browser, make_server):
     assert s.get("/api/chats").json()["chats"] == [] and pg.inner_text("#titleText") == "New chat"
     ages = pg.evaluate("[0, 1, 3, 20].map(days => { const d = new Date(); d.setDate(d.getDate() - days); return chatAge(+d); })")
     assert ages == ["Today", "Yesterday", "Previous 7 days", "Previous 30 days"]
+    assert not pg.errors
+
+
+def test_large_text_and_accessibility_on_a_narrow_phone(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 320, "height": 640}, is_mobile=True, has_touch=True, reduced_motion="reduce")
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate('document.documentElement.style.fontSize = "21px"')
+    sync_api.expect(pg.locator(".welcome")).to_have_css("font-size", "21px")
+    assert pg.locator(".starters button").first.bounding_box()["width"] > 250
+    fits = "el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight"
+    for title in pg.locator(".starters b:visible").all():
+        assert title.evaluate(fits)
+    pg.emulate_media(forced_colors="active")
+    assert pg.is_visible("#assistant") and pg.is_hidden(".preset .icon") and pg.is_hidden(".preset span")
+    pg.select_option("#assistant", "translator")
+    assert pg.input_value("#assistant") == "translator"
+    pg.emulate_media(forced_colors="none", reduced_motion="reduce")
+    send(pg, "Hello")
+    summary = pg.locator(".replyDetails > summary")
+    assert summary.bounding_box()["height"] >= 44
+    summary.focus()
+    pg.keyboard.press("Enter")
+    assert pg.locator(".replyDetails dl").evaluate(fits)
+    pg.keyboard.press("Control+,")
+    pg.fill("#settingsSearch", "approval")
+    pg.keyboard.press("ArrowDown")
+    result = pg.locator("#settingsResults button")
+    sync_api.expect(result).to_be_focused()
+    assert result.evaluate("el => parseFloat(getComputedStyle(el).outlineOffset) < 0")
+    pg.keyboard.press("Enter")
+    pg.select_option("#planningMode", "off")
+    pg.click("#settingsBack")
+    sync_api.expect(pg.locator("#settingsSearch")).to_be_focused()
+    pg.keyboard.press("Escape")
+    setting(pg, "#toolsBtn")
+    pg.wait_for_selector("#toolFilter")
+    assert pg.locator("#toolsTitle").evaluate(fits)
+    assert pg.locator("#toolsPanel .body").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.click("#toolsPanel .back")
+    setting(pg, "answers")
+    assert pg.locator('[data-view="answers"]').inner_text().count("24 hours") == 1
     assert not pg.errors
 
 
@@ -3570,6 +3667,78 @@ def test_find_reveals_folded_code(browser, make_server):
             rect.top >= document.querySelector('#bars').getBoundingClientRect().bottom &&
             rect.bottom <= document.querySelector('#form').getBoundingClientRect().top;
     }""")
+
+
+@pytest.mark.parametrize("width", [375, 1100])
+def test_settings_search_navigation(browser, make_server, width):
+    pg, expect = page(browser, make_server("--model", "echo"), width=width), sync_api.expect
+    ready(pg)
+    pg.keyboard.press("Control+,")
+    search, results = pg.locator("#settingsSearch"), pg.locator("#settingsResults")
+    expect(pg.locator("#toolsBtn")).to_be_visible()
+    if width > 800:
+        expect(search).to_be_focused()
+    pg.evaluate('document.querySelector("#system").value = "unlisted words"')
+    search.fill("unlisted words")
+    expect(pg.locator("#settingsMatches")).to_have_text("No matching settings.")
+    search.press("Escape")
+    expect(search).to_have_value("")
+    expect(pg.locator("#settingsIndex")).to_be_visible()
+    search.fill("API key")
+    expect(results.locator("button")).to_have_count(3)
+    search.press("ArrowDown")
+    pg.keyboard.press("ArrowDown")
+    expect(results.locator("button").nth(1)).to_be_focused()
+    pg.keyboard.press("ArrowUp")
+    pg.keyboard.press("ArrowUp")
+    expect(search).to_be_focused()
+    search.fill("TOP K")
+    search.press("Enter")
+    expect(pg.locator("#top_k")).to_be_visible()
+    assert pg.inner_text("#settingsTitle") == "Instructions and style"
+    if width <= 800:
+        pg.keyboard.press("Escape")
+        expect(results.locator("button")).to_be_focused()
+        expect(search).to_have_value("TOP K")
+    search.fill("brave")
+    search.press("ArrowDown")
+    expect(results.locator("button")).to_be_focused()
+    pg.keyboard.press("Enter")
+    expect(pg.locator("#braveKey")).to_be_visible()
+    pg.click("#toolsPanel .back")
+    expect(search).to_have_value("brave")
+    expect(results.locator("button")).to_be_focused()
+    search.fill("ocr")
+    search.press("Enter")
+    expect(pg.locator("#ocrInput")).to_be_visible()
+    close_settings(pg)
+    pg.click("#toggleSettings")
+    expect(search).to_have_value("")
+    expect(pg.locator("#settingsIndex")).to_be_visible()
+    assert not pg.errors
+
+
+def test_settings_search_tracks_permissions(browser, make_server):
+    s = make_server("--model", "echo")
+    pg, expect = page(browser, s), sync_api.expect
+    ready(pg)
+    account = s.get("/api/me").json()
+    account["user"].update(role="member", manages={"documents": ["Team"]}, limits={"uploads": False})
+    held = []
+    pg.route("**/api/me", lambda r: held.append(r), times=1)
+    with pg.expect_request("**/api/me"):
+        pg.click("#toggleSettings")
+    search, results = pg.locator("#settingsSearch"), pg.locator("#settingsResults")
+    search.fill("Brave")
+    expect(results).to_contain_text("Web search")
+    held[0].fulfill(json=account)
+    expect(results.locator("button")).to_have_count(0)
+    for q in ["OCR", "api key", "roles", "SQL", "Performance", "Self-check", "updates"]:
+        search.fill(q)
+        expect(pg.locator("#settingsMatches")).to_have_text("No matching settings.")
+    search.fill("collections")
+    expect(results).to_contain_text("Knowledge base")
+    assert not pg.errors
 
 
 def test_settings_phone_focus_and_return(browser, make_server):

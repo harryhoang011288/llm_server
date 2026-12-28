@@ -2786,7 +2786,10 @@ give-up.
 ### 14.1 Structure
 
 `index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
-sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
+sidebar (chats, search). The message box keeps attachments, Docs, SQL when available, the native assistant
+picker, voice and Send on one line. A container query shortens the assistant label when space is tight.
+The source line names the selected document collections. SQL mode temporarily replaces it and leaves
+the selection intact. The Docs menu loads collections on demand and closes on Done, Escape or leaving it.
 Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools and web search, Users, Apps and devices,
 Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
 
@@ -2808,12 +2811,16 @@ SF Symbols. The rules that keep new parts in line:
   a phone, where a pull down on the title closes them. One shows at a time: a row in Settings closes
   Settings and opens the other sheet with a Back button (`fromSettings`). Pages inside a sheet are its
   `[data-view]` parts (`showView`). Esc, or Back on Android, goes one step back.
+- **Settings search** matches menu names and the labels and aliases in `app-settings.js`. It uses
+  the existing menu buttons after permission checks, expands matching sections and keeps the search
+  until Settings closes. Search terms and field values stay out of the search index and server requests.
 - **Lists** in sheets are `.cells` with `.row`s, or `listRow()` for a name with details and buttons. What isn't
   needed often is in the row's `⋯` menu (`moreBtn`).
 - **Questions** use `ask()` and `say()`, never the browser's `alert`, `confirm` or `prompt`. The button names
   the action, and something that deletes never has the focus.
 - Motion, transparency, contrast and Windows' contrast themes follow the device's settings (the end of
-  `app.css`).
+  `app.css`). In forced colors the assistant picker uses the native control. Sheet headings wrap on
+  phones and the welcome screen switches to a single column when two examples no longer fit.
 
 ### 14.2 State and persistence
 
