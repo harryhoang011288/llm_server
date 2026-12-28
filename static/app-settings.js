@@ -137,6 +137,7 @@ function fromSettings(open) {
     openSheet("settings");
     openPane(pane, inPane);
     if ($("settings").contains(origin)) origin.focus();
+    else if (!$("settingsResults").hidden) (settingsOrigin || $("settingsSearch")).focus();
   };
   try { return open(); } finally { cameFrom = null; }
 }
@@ -144,7 +145,8 @@ $("toggleSettings").onclick = () => openSettings();
 $("settingsBack").onclick = () => {
   $("settings").classList.remove("inPane");
   watchPage(null);
-  (settingsOrigin || $("settings").querySelector("[data-pane][aria-current]"))?.focus();
+  if (!$("settingsResults").hidden) (settingsOrigin || $("settingsSearch")).focus();
+  else $("settings").querySelector("[data-pane][aria-current]")?.focus();
 };
 for (const row of $("settings").querySelectorAll("[data-pane]")) row.onclick = () => openPane(row.dataset.pane);
 

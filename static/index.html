@@ -279,10 +279,10 @@
           <section class="cells">
             <label class="row"><span>Edit and approve before running</span><input type="checkbox" class="switch" id="reviewPlan"></label>
             <label class="row"><span>Keep working when I leave this chat
-              <small>Reopen the chat to catch up. Background events are saved for up to 24 hours.</small></span>
+              <small>Reopen this chat to follow progress.</small></span>
               <input type="checkbox" class="switch" id="backgroundRuns"></label>
           </section>
-          <p id="planRetention" class="note" hidden>To let you resume work, the server keeps up to 32 plans and their tool results per account for 24 hours.</p>
+          <p class="note">The server keeps background activity<span id="planRetention" hidden> and up to 32 plans with their tool results per account</span> for up to 24 hours.</p>
         </div>
 
         <div data-view="style" data-title="Instructions and style" hidden>
@@ -465,7 +465,7 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
       </form>
       <h3>Tools</h3>
       <p class="note">Switch tools on or off for everyone. Manage individual access in Users.</p>
-      <input id="toolFilter" type="search" placeholder="Find a tool by name or ID" aria-label="Find a tool by name or ID" autocomplete="off" spellcheck="false" hidden>
+      <input id="toolFilter" type="search" placeholder="Find by name or ID" aria-label="Find a tool by name or ID" autocomplete="off" spellcheck="false" hidden>
       <div id="toolMatches" role="status" class="hint" hidden></div>
       <div id="toolsList" class="cells"></div>
       <p class="note">Apps can request these tools with <code>server_tools</code>. Add your own: put a Python file in the tools folder

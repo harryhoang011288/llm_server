@@ -2819,7 +2819,8 @@ SF Symbols. The rules that keep new parts in line:
 - **Questions** use `ask()` and `say()`, never the browser's `alert`, `confirm` or `prompt`. The button names
   the action, and something that deletes never has the focus.
 - Motion, transparency, contrast and Windows' contrast themes follow the device's settings (the end of
-  `app.css`).
+  `app.css`). In forced colors the assistant picker uses the native control. Sheet headings wrap on
+  phones and the welcome screen switches to a single column when two examples no longer fit.
 
 ### 14.2 State and persistence
 

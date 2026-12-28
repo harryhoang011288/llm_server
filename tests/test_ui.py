@@ -1916,6 +1916,47 @@ def test_chat_menu_names_and_deletes(browser, make_server):
     assert not pg.errors
 
 
+def test_large_text_and_accessibility_on_a_narrow_phone(browser, make_server):
+    ctx = browser.new_context(viewport={"width": 320, "height": 640}, is_mobile=True, has_touch=True, reduced_motion="reduce")
+    pg = page(browser, make_server("--model", "echo"), ctx=ctx)
+    ready(pg)
+    pg.evaluate('document.documentElement.style.fontSize = "21px"')
+    assert pg.locator(".starters button").first.bounding_box()["width"] > 250
+    fits = "el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight"
+    for title in pg.locator(".starters b:visible").all():
+        assert title.evaluate(fits)
+    pg.emulate_media(forced_colors="active")
+    assert pg.is_visible("#assistant") and pg.is_hidden(".preset .icon") and pg.is_hidden(".preset span")
+    pg.select_option("#assistant", "translator")
+    assert pg.input_value("#assistant") == "translator"
+    pg.emulate_media(forced_colors="none", reduced_motion="reduce")
+    send(pg, "Hello")
+    summary = pg.locator(".replyDetails > summary")
+    assert summary.bounding_box()["height"] >= 44
+    summary.focus()
+    pg.keyboard.press("Enter")
+    assert pg.locator(".replyDetails dl").evaluate(fits)
+    pg.keyboard.press("Control+,")
+    pg.fill("#settingsSearch", "approval")
+    pg.keyboard.press("ArrowDown")
+    result = pg.locator("#settingsResults button")
+    sync_api.expect(result).to_be_focused()
+    assert result.evaluate("el => parseFloat(getComputedStyle(el).outlineOffset) < 0")
+    pg.keyboard.press("Enter")
+    pg.select_option("#planningMode", "off")
+    pg.click("#settingsBack")
+    sync_api.expect(pg.locator("#settingsSearch")).to_be_focused()
+    pg.keyboard.press("Escape")
+    setting(pg, "#toolsBtn")
+    pg.wait_for_selector("#toolFilter")
+    assert pg.locator("#toolsTitle").evaluate(fits)
+    assert pg.locator("#toolsPanel .body").evaluate("el => el.scrollWidth <= el.clientWidth")
+    pg.click("#toolsPanel .back")
+    setting(pg, "answers")
+    assert pg.locator('[data-view="answers"]').inner_text().count("24 hours") == 1
+    assert not pg.errors
+
+
 def test_every_sheet_fits_a_small_phone(browser, make_server):
     """One thing at a time: a page or another sheet has a way back to the list, Esc (Back on Android) goes the same way."""
     s = make_server("--model", "echo")
