@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Search the web with an index of your own. **Settings → Tools and web search → Web search → Build your own web index** has the server visit the most visited websites and those that you add, and answers from their pages first. DuckDuckGo, or Brave with a key, is asked when the index finds too little, and you can switch that off. Each result says who found it. Nothing changes until you start it.
+- Search a big web index two to three times as fast, with many people at once too, and find more in it. The first question after a restart no longer waits for the disk.
+- Keep the pages that have answered questions when the web index is full. The least useful ones go first.
+- See in **Settings → Self-check** whether the web index works. Four times a day it looks for 20 of its own pages, and it says when its visits have stopped or a website that you added can't be read.
+- Lose no request when an update takes over at the very moment in which an app sends its next one on an open connection. It could end with “connection reset”.
 - Read PDFs in a web search, and pages whose text only JavaScript shows, as far as they carry it as data. The web index reads the PDFs of the websites that you add, too.
 - Fill your own web index with useful websites first: encyclopedias, news, authorities, health, money and technology in your languages. Gambling and pornography are left out, and sign-in pages come last.
 - See why a website that you added has no pages: it wants to see a human first, it answers with an error, or its start page is made by JavaScript. A part of a website that has moved, such as support.microsoft.com/en-us/office/, is read from its new place.

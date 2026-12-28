@@ -1876,6 +1876,21 @@ versions must match. Vietnamese words with accents count in full only for the sa
 The weights were fitted on 640 questions with a known answer (Natural Questions with 108,593 Wikipedia articles, and an index of
 350,000 English and Vietnamese ones) and checked on 500 others.
 
+**Speed.** SQLite's ranking takes time for each page that has any word of the question, and with all of Vietnamese Wikipedia that can be half of
+them. But a page needs 60% of the question, counted by how rare its words are (`NEEDED`). One without any of the rarest words can't have that, so
+those are put first: `("saigon" OR "founded") AND (all words and pairs)`. They then stand in the search twice and count more, which finds
+more, too: on 120 Vietnamese questions with 541,000 articles the answer was on one of the first six pages for 49%, and for 41% before. In
+English (160 questions, 108,593 articles) 79% and 78%. Each search comes in a thread of its own, so connections are kept for the next one, the
+file is mapped into the memory, and how common a common word is is remembered for ten minutes.
+
+SPEEDTABLE
+
+After a start the server reads the file ahead, if it fits into a third of the free memory, and asks itself ten questions (`warm()`).
+
+**Over months.** When the disk space is used up, pages with the highest `rank` go first. A page that has answered a question gets a low one
+(`USED`), so it stays. Four times a day the crawler's process looks for 20 of the pages by their titles (`test_itself()`), and the self-check
+(§26.2) warns when fewer than 60% are found.
+
 **When it is enough.** All of these must hold, or the backup is asked:
 
 - The best page scores at least 3, and either its title says half of the question (rare words count more) or the next page is clearly behind.
@@ -2952,8 +2967,9 @@ notes and the recent unsummarized turns are unchanged.
    creates its own socket helper under its virtual account. The installer monitors cancellation
    through an authenticated loopback connection, so Winsock never has to transfer a listener to
    the administrator. Desktop mode uses a private pipe or Unix socket.
-   `Door.pause` finishes pending accepts. The server retires keep-alives, waits up to a second for the first request of a new connection, and checks requests through final
-   delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
+   `Door.pause` finishes pending accepts. From then on every reply says `Connection: close`. `Server.retire()` waits up to a second for
+   the first request of a new connection and half a second for the next one of an open connection, then closes those that nobody uses, but none
+   in which a request has already arrived: closing it would reset it. The server checks requests through final delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
    acknowledgement, release the helper and keep the existing server. See [update limits](INSTALL.md#live-upgrade-limits).
    New connections wait in the OS backlog. The replacement inherits the listeners but does not accept until
    the configured engine produces a nonempty reply with a finish reason. The helper retains its copy during rollback.
@@ -3189,6 +3205,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
+| `test_web_long_use.py` | Many questions at once, a full disk, the index's own test and what the self-check says about it |
 | `test_web_first.py` | Which websites are visited first, late and never, by their names |
 | `test_wikipedia.py` | Wikipedia's notation as text, its file part by part, stops, new editions, errors, and what a question finds |
 | `test_plan_facts.py` | Which questions about facts are looked up first, in English and Vietnamese, and what is left alone. Invented source numbers |
@@ -3639,7 +3656,8 @@ of the data, models and backups folders; warn below 10 GB, fail below 2 GB), bac
 yet; unreadable or failed ZIP integrity check; newest older than 26 h; the row offers **Back up now**), HTTPS certificate on a public server (Caddy on
 `127.0.0.1:443` asked for the public name: not answering, expired, untrusted, `tls internal`, under 14
 days left; then whether the domain resolves and reaches the server from itself, a warning only since some
-clouds block that), the SQL Server connection and its rights (§9.5), and tool files that failed to load. Restart and log hints follow the platform
+clouds block that), the SQL Server connection and its rights (§9.5), the web index (its last test, whether its visits go on, websites that
+can't be read, §9.3), and tool files that failed to load. Restart and log hints follow the platform
 (services, systemd, tray, run.sh). Live numbers (queue, GPU memory, restarts over time) stay in Usage >
 Server performance (added in pull request 18); the self-check points there. The certificate is decoded with Python's
 own `ssl._ssl._test_decode_cert` (no extra package). Tests use a local TLS server with an openssl-made
