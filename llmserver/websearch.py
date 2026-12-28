@@ -12,6 +12,7 @@ from typing import Callable, Dict, List, Optional
 
 from . import state as shared
 from .grounding import identifiers, normalize, patterns
+from .web_text import FULL_PAGE, html_to_text
 
 
 BRAVE_ENDPOINT = os.environ.get("BRAVE_ENDPOINT", "https://api.search.brave.com/res/v1/web/search")
@@ -19,11 +20,11 @@ DDG_ENDPOINT = os.environ.get("DDG_ENDPOINT", "https://html.duckduckgo.com/html/
 
 MAX_QUERIES = 2       # searches per web_search call
 MAX_RESULTS = 6       # results given to the model per call (both queries together)
-READ_PAGES = 3        # how many of them come with text from their page
-PAGES_TEXT = 4500     # characters of that text in all: when fewer pages open, the model gets more of each
-FULL_PAGE = 200       # characters; a page with less didn't really open ("turn on JavaScript"): used if nothing better is there
+READ_PAGES = 3        # so many pages with text are waited for
+PAGES_TEXT = 4500     # characters that the model gets of all pages together: the pieces that say most (web_parts.py)
 PAGES_WAIT = 6        # seconds to wait for the pages at most
 PAGES_GRACE = 2       # seconds that better results still get once READ_PAGES pages are in
+FULL_TEXT = 100_000   # characters of a page that are looked through
 DDG_RETRY_PAUSE = float(os.environ.get("LLM_DDG_RETRY_PAUSE", 1.5))  # seconds before asking again after a bot check
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) llm-server/1.0"}
 _certificates = None
@@ -36,51 +37,6 @@ def certificates():
         import httpx
         _certificates = httpx.create_ssl_context()
     return _certificates
-
-
-_TAG_NAME = re.compile(r"/?[a-z][a-z0-9]*", re.I)
-_SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
-            ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
-_NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
-_ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
-
-
-def html_to_text(html: str, main: bool = False) -> str:
-    """The readable text of a page; with main, only from where its content starts: at the title (<h1>), or
-    else at the marked main part (menus come before them).
-    One pass, never searching the same part twice: a regex such as <form.*?</form> takes minutes on a
-    page of unclosed tags, and stops every other request meanwhile."""
-    import html as htmllib
-
-    def tidy(parts):
-        text = re.sub(r"[ \t\r\f\v]+", " ", htmllib.unescape("".join(parts)))
-        return re.sub(r"\n\s*\n+", "\n", text).strip()
-
-    out, pos, unclosed, begin, title = [], 0, set(), 0, 0
-    while (start := html.find("<", pos)) >= 0:
-        end = html.find(">", start)
-        if end < 0:
-            break
-        out.append(html[pos:start])
-        m = _TAG_NAME.match(html, start + 1, end)
-        name = m.group().lower() if m else ""
-        pos = end + 1
-        if main and not begin and (name in ("main", "article") or _ROLE_MAIN.search(html, start, end)):
-            begin, title = len(out), 0  # a heading further up is the site's name
-        elif main and not title and name == "h1":
-            title = len(out)
-        if name in _SKIPPED and name not in unclosed:
-            close = _SKIPPED[name].search(html, pos)
-            if close:
-                pos = close.end()
-            else:
-                unclosed.add(name)
-        out.append("\n" if _NEW_LINE.fullmatch(name) else " ")
-    out.append(html[pos:])
-    for start, least in ((title, PAGES_TEXT // READ_PAGES), (begin, FULL_PAGE)):
-        if start and len(text := tidy(out[start:])) >= least:
-            return text
-    return tidy(out)
 
 
 # Words that ask for something recent. Such a query gets the month and year added when it has no
@@ -352,10 +308,9 @@ def fetch_page_text(url: str) -> str:
 
 
 def read_pages(results: list, recent: bool = False) -> Dict[int, str]:
-    """`results`: search results, or just addresses. Reads all pages side by side; returns the text of READ_PAGES of them by position, the first ones that
-    have text. Many sites refuse programs or need JavaScript: the next results stand in for them. Once enough
-    pages are in, only better-ranked ones are waited for, and only for PAGES_GRACE. They share PAGES_TEXT
-    equally; what a short page doesn't need goes to the longer ones."""
+    """`results`: search results, or just addresses. Reads all pages side by side; returns the texts that came in, by position.
+    Many sites refuse programs or need JavaScript: the next results stand in for them. Once READ_PAGES pages are in, only
+    better-ranked ones are waited for, and only for PAGES_GRACE. A page that didn't really open only counts if there are fewer."""
     results = [{"url": r} if isinstance(r, str) else r for r in results]
     pages, news, own = {}, threading.Condition(), shared.OWN_SEARCH
 
@@ -385,17 +340,17 @@ def read_pages(results: list, recent: bool = False) -> Dict[int, str]:
         for i, r in enumerate(results):     # a slow website: its stored text is better than nothing
             if i not in pages and r.get("page"):
                 pages[i] = r["page"]
-        best = full()
-        best += [i for i in sorted(pages) if pages[i] and i not in best][:READ_PAGES - len(best)]
-        texts, left = {i: pages[i] for i in sorted(best)}, PAGES_TEXT
-    for n, i in enumerate(sorted(texts, key=lambda i: len(texts[i]))):
-        room = left // (len(texts) - n)
-        left -= min(room, len(texts[i]))
-        if len(texts[i]) > room:
-            if results[i].get("source") == "index":
-                texts[i] = own.parts(results[i], texts[i], room)
-            texts[i] = texts[i][:room].rstrip("0123456789.,")  # half a number would be a wrong one
-    return texts
+        best = [i for i in sorted(pages) if len(pages[i]) >= FULL_PAGE]
+        best += [i for i in sorted(pages) if pages[i] and i not in best][:max(0, READ_PAGES - len(best))]
+        return {i: pages[i][:FULL_TEXT] for i in sorted(best)}
+
+
+def best_parts(questions: List[str], results: List[dict], texts: Dict[int, str]) -> Dict[int, str]:
+    """What the model gets of these pages."""
+    from . import web_parts
+    parts = web_parts.choose(questions, {i: {"title": results[i]["title"], "text": text, "weight": results[i].get("weight")} for i, text in texts.items()},
+                             PAGES_TEXT, web_parts.model())
+    return {i: text if len(text) == len(texts[i]) else text.rstrip("0123456789.,") for i, text in parts.items()}     # half a number would be a wrong one
 
 
 def search_backup(query: str, **region) -> List[dict]:
@@ -502,7 +457,7 @@ def web_search(queries) -> List[dict]:
             texts = read_pages(results, recent)
         except Exception as e:
             print("The backup search failed:", e)
-    for i, text in texts.items():
+    for i, text in best_parts([p["plain"] for p in plan], results, texts).items():
         results[i]["text"] = text
         if results[i].get("source") == "index":
             results[i]["snippet"] = ""      # these are parts of the text

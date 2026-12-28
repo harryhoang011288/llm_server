@@ -6,7 +6,7 @@ from typing import List
 from . import sql_tool, state as shared
 from .workers import document
 from .tools import Tool
-from .websearch import html_to_text
+from .web_text import html_to_text
 
 
 # ---------------------------------------------------------- starter tools

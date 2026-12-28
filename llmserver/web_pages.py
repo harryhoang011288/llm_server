@@ -8,7 +8,7 @@ from typing import NamedTuple, Optional
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit
 
 from .robots import NAME, no_follow
-from .websearch import html_to_text
+from .web_text import html_to_text
 
 MAX_URL = 300
 MAX_LINKS = 400             # of one page

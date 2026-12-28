@@ -240,45 +240,57 @@ def score(query: Query, c: Candidate, weight, now=None) -> float:
     return points
 
 
-def focus(text: str, words, room: int, weight=None) -> str:
-    """At most `room` characters of a page: its beginning and the parts that say most about the words, in their order.
-    weight: how rare the words are on the web."""
-    if len(text) <= room:
-        return text
-    lead, size = min(200, room // 5), max(200, min(450, room // 3))
-    # Pieces of whole lines and sentences, about `size` characters long.
+def pieces(text: str, size: int = 450) -> list:
+    """(start, end) of pieces of whole lines and sentences, about `size` characters long."""
     parts, start = [], 0
     for m in re.finditer(r"\n|(?<=[.!?])\s", text):
         if m.end() - start >= size:
             parts.append((start, m.end()))
             start = m.end()
     parts.append((start, len(text)))
-    cut = []
-    for a, b in parts:      # a table or list without sentences can be one very long piece
-        cut += [(i, min(i + 2 * size, b)) for i in range(a, b, 2 * size)]
-    said = [tokens(text[a:b]) for a, b in cut]
-    # On a page about Da Nang most parts name it. The parts with the other words of the question say more.
-    here = weights(words, len(cut), {w: sum(w in part for part in said) for w in words})
-    here = {w: (here[w] * (weight or here)[w]) ** .5 for w in words}
+    # A table or list without sentences can be one very long piece.
+    return [(i, min(i + 2 * size, b)) for a, b in parts for i in range(a, b, 2 * size)]
 
-    def worth(i):
-        often = sum(here[w] * n / (n + 1.2) for w in words if (n := said[i].count(w))) / (sum(here.values()) or 1)
-        found = share(words, set(said[i]), here)
+
+def worth(said, words, weight=None) -> list:
+    """How much each piece of a page says about the words of a query: 0 for one without any. said: the words of each piece.
+    weight: how rare the query's words are on the web."""
+    # On a page about Da Nang most pieces name it. The pieces with the other words of the question say more.
+    here = weights(words, len(said), {w: sum(w in piece for piece in said) for w in words})
+    here = {w: (here[w] * (weight or {}).get(w, here[w])) ** .5 for w in words}
+    total, out = sum(here.values()) or 1, []
+    for i, piece in enumerate(said):
+        often = sum(here[w] * n / (n + 1.2) for w in words if (n := piece.count(w))) / total
+        found = share(words, set(piece), here)
         # What a page is about, it often says early.
-        return found and found + .3 * windows(said[i], here, 12)[0] + .3 * often + .6 / (1 + i)
-    ranked = sorted(((worth(i), -a, (a, b)) for i, (a, b) in enumerate(cut)), reverse=True)
+        out.append(found and found + .3 * windows(piece, here, 12)[0] + .3 * often + .6 / (1 + i))
+    return out
+
+
+def joined(text: str, parts) -> str:
+    """Pieces of a text in their order, with a mark where something is left out."""
+    out, end = "", 0
+    for a, b in sorted(parts):
+        out += ("" if a <= end else " … ") + text[max(a, end):b]
+        end = max(end, b)
+    return out.strip()
+
+
+def focus(text: str, words, room: int, weight=None) -> str:
+    """At most `room` characters of a page: its beginning and the pieces that say most about the words, in their order."""
+    if len(text) <= room:
+        return text
+    lead = min(200, room // 5)
+    cut = pieces(text, max(200, min(450, room // 3)))
+    points = worth([tokens(text[a:b]) for a, b in cut], words, weight)
     chosen, left = [(0, lead)], room - lead
-    for points, _, (a, b) in ranked:
+    for n, _, (a, b) in sorted(((n, -a, (a, b)) for n, (a, b) in zip(points, cut)), reverse=True):
         a = max(a, lead)
-        if points <= 0 or left < 120:
+        if n <= 0 or left < 120:
             break
         if b - a < 20:
             continue
         b = min(b, a + left - 3)
         chosen.append((a, b))
         left -= b - a + 3
-    out, end = "", 0
-    for a, b in sorted(chosen):
-        out += ("" if a <= end else " … ") + text[max(a, end):b]
-        end = max(end, b)
-    return out.strip()[:room]
+    return joined(text, chosen)[:room]

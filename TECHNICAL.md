@@ -172,6 +172,8 @@ It also holds the names that the tests take from it. A script imports from the m
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `web_index.py`, `web_crawler.py`, `robots.py`, `web_pages.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_text.py` | `html_to_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
+| `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
 | `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
 | `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
@@ -1739,7 +1741,7 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 
 | Tool | Parameters | Result content given to the model |
 |---|---|---|
-| `web_search` | `queries` (1–2 short keyword queries; `query` still accepted) | `[n] Title\nURL: …\nsnippet\npage text (≤1500 chars)`; both queries run in parallel, results interleaved, at most 6, month and year added to news queries |
+| `web_search` | `queries` (1–2 short keyword queries; `query` still accepted) | `[n] Title\nURL: …\nsnippet\nthe best pieces of its text` (4500 characters for all pages); both queries run in parallel, results interleaved, at most 6, month and year added to news queries |
 | `search_documents` | `query`, optional `collection` (enum of allowed) | `[n] file (collection, page p)\nheadings\npassage` |
 | `read_document` | `document` (enum of names, up to 25), optional `from_part` | The whole text, or the model's notes on each part of a long one |
 | `analyze_table` | As for attached files, with `file` = a spreadsheet in the knowledge base | `[n]` and the exact figures |
@@ -1749,13 +1751,38 @@ otherwise or on Brave failure, DuckDuckGo HTML (`POST html.duckduckgo.com/html/`
 decoded, ads skipped). A failed search tells the model not to retry or guess, and `web_search` is
 dropped for the next round.
 
-`read_pages()` reads all result pages (at most 6) side by side, public addresses only (§5.7), and gives
-the model the text of 3: the best-ranked ones with at least 200 characters. About a quarter of all pages
-can't be read (they refuse programs or need JavaScript), so later results stand in for them. Once 3 are in,
+`read_pages()` reads all result pages (at most 6) side by side, public addresses only (§5.7). About a quarter
+of all pages can't be read (they refuse programs or need JavaScript). Once 3 with at least 200 characters are in,
 better-ranked pages that are still loading get 2 more seconds; after 6 s it goes on with what is there.
-The pages share 4500 characters (`PAGES_TEXT`): 1500 each, more when fewer pages open or one is short. A
-number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text
-as the model. `html_to_text(main=True)` starts at the title (`<h1>`) if at least 1500 characters follow, or
+
+`web_parts.choose()` cuts the texts into pieces of whole lines and sentences, about 450 characters long, and the model gets
+the best ones of all pages, 4500 characters together (`PAGES_TEXT`), in the order in which they stand on their page, with a "…"
+where something is left out. Two queries take turns.
+
+1. Words: how many of the question's words a piece has, how rare they are among the pieces, how close together, how early on the page.
+   A page loses a little for each better result before it.
+2. Meaning: if the embedding model of the knowledge base is ready (§10), it reads the question and the 32 best pieces, 8 at a time. A
+   piece that says the answer in other words, or in another language, moves up. After 1.5 s it starts no other call, and after 3 s the search
+   goes on without it. So a busy model costs at most 3 s, and one that fails nothing.
+3. Order: the piece after a chosen one gets half a point. If the question wants a list ("G20 countries", "bảng xếp hạng", "giá vàng hôm nay")
+   and both are part of a table or list (four lines under 90 characters), it gets 5, so the list goes on to its end or the room's.
+
+| The text that the model gets has the answer | English (220 questions) | Vietnamese (100) |
+|---|---|---|
+| The best parts of the first 3 pages, 1500 characters each (before) | 49% | 46% |
+| The best pieces of all pages by words | 56% | 49% |
+| By words and meaning (now) | 68% | 52% |
+| The full texts of all 6 pages, for comparison: 100,000 characters and more | 81% | 60% |
+
+On the pages of 173 real searches (December 2026; the ways were compared on the same questions) the text has the answer for 95% of 140
+questions, and 91% before. For 33 questions about a list it has 74% of the entries, and 61% before. Without the rule for lists it would
+have 65%, because no row of a table says what the question says.
+
+English: Natural Questions with 108,593 Wikipedia articles. Vietnamese: ViQuAD with 350,000 articles. More room helps little: with 6000
+characters Vietnamese comes to 53%, and 8 pages instead of 6 give the same. The model (bekko-embedding-v1-a25m, Q8) reads 32 pieces in
+0.9 s on 3 processor cores.
+
+A number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text as the model. `html_to_text(main=True)` puts each row of a table on a line of its own ("1 | Hanoi | 31°"), and starts at the title (`<h1>`) if at least 1500 characters follow, or
 else at `<main>`, `<article>` or `role="main"`, because a page's first characters are often menus. It drops
 `script/style/nav/head/footer/form/svg`.
 
