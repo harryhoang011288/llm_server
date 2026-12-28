@@ -329,6 +329,39 @@ def check_database(database) -> Optional[dict]:
     return item("database", "SQL Server", "fail", wrong, "Questions about its tables can't be answered. Look at Settings > SQL Server.")
 
 
+def check_web_index(own) -> Optional[dict]:
+    """The server's own web index, once an admin has started it."""
+    if not own:
+        return None
+    name, index = "Web index", own.index
+    try:
+        sites, now = [s for s in index.sites() if not s["gone"]], index.options()
+        if not sites:
+            return None
+        size = index.bytes()
+    except Exception as e:
+        return item("web_index", name, "fail", f"Its file can't be read: {e}",
+                    "Stop the server, delete the folder search in the data folder, and start it again. The index then fills anew.")
+    test, alive, said = now.get("test") or {}, now.get("alive") or 0, [f"{size / 1e9:.1f} of {now.get('max_gb', 5):g} GB used."]
+    if test.get("asked"):
+        said.append(f"It found {test['found']} of {test['asked']} of its own pages by their titles, in {test['ms'] / 1000:.1f} s each ({_ago(time.time() - test['at'])}).")
+    if test.get("problem") or test.get("asked", 0) >= 10 and test["found"] < .6 * test["asked"]:
+        return item("web_index", name, "warn", " ".join(said) + (f" The last test failed: {test['problem']}" if test.get("problem") else ""),
+                    "Its list of words may be damaged. Web search still asks the backup search engine. To fill it anew, stop the server, delete the folder "
+                    "search in the data folder, and start it again.")
+    if not now.get("paused") and time.time() - alive > 1800:
+        return item("web_index", name, "warn", f"{' '.join(said)} Nothing has visited websites for {_ago(time.time() - alive).removesuffix(' ago') if alive else 'a while'}.",
+                    "Look for lines with “Web index” in the server's log, and restart the server.")
+    noted = [s for s in sites if s.get("note")]
+    if noted:
+        first = noted[0]["url"].partition("://")[2].strip("/") or {"*": "The wider web"}.get(noted[0]["url"], noted[0]["url"])
+        return item("web_index", name, "warn", f"{' '.join(said)} {first}: {noted[0]['note']}." + (f" {len(noted) - 1} more can't be read either." if noted[1:] else ""),
+                    "See Settings > Tools and web search > Web search.")
+    if now.get("full"):
+        said.append("It is full, so new pages take the place of the least useful ones. More disk space keeps more.")
+    return item("web_index", name, "ok", " ".join(said))
+
+
 def run_all(checks: List[Callable[[], Optional[dict]]]) -> List[dict]:
     """Runs each check; a check that crashes becomes a warning instead of breaking the page."""
     out = []
