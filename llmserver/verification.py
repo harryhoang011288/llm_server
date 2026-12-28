@@ -104,6 +104,7 @@ class AnswerCheck:
         self.normalize_bullets = False
         self.completed_tools = set()
         self.actions = []
+        self.web_calculation = None
         self.failed = set()
         self.missing = set()
         self.results = []
@@ -237,6 +238,9 @@ class AnswerCheck:
                    for n, v in values.items()):
                 notes.append("Sources disagree. Report each conflicting value with its own citation.")
                 break
+        if self.web_calculation and text.strip() == self.web_calculation.answer:
+            # The bound resolver validates units and attribution, including grouped or rounded numbers.
+            return notes
         cited = False
         for line in text.splitlines():
             ids = {int(i) for i in re.findall(r"\[(\d{1,6})\]", line)}

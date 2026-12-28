@@ -3744,3 +3744,23 @@ and statistics modules support a limited set of explicit English and
 Vietnamese expressions, time windows and statistical operations. They never
 execute text from a question or a cell. An unfamiliar metric can still
 reach the writer with the selected rows and an unverified outcome.
+
+### Calculations with two web inputs
+
+For a plain automatic request to look up both inputs, cite each, and end with
+a numeric result, the server can search before invoking the writer. It sends
+up to two queries in one normal web call. The calendar, measurement and score
+resolvers accept only specific relations in numbered passages from this turn.
+They check the subject, event or attribute, relevant period and applicable unit.
+If one of two targeted queries lacks evidence the plan may retry that input once.
+
+For recognized relations the server preserves operand order, distinguishes
+a positive gap from signed subtraction, and requires an exact finite decimal.
+An explicit calculator request also requires a successful dispatch after
+search and a result matching the expression. The final answer cites each
+input separately. Missing or conflicting support yields an insufficient
+assessment. With an unfamiliar relationship the writer can use the search
+results and further tools, but the plan cannot certify the attribution.
+A numeric final line without the required citations or calculator is withheld.
+Custom instructions, application tools and external data contexts keep their
+existing paths.
