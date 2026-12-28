@@ -172,6 +172,8 @@ It also holds the names that the tests take from it. A script imports from the m
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `web_index.py`, `web_crawler.py`, `robots.py`, `web_pages.py`, `web_ranking.py`, `web_answers.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
+| `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase` | Collections, upload, background indexing, hybrid search. |
 | `scans.py` | `ScanReader` | Has the chat model read scanned pages for the knowledge base, in the background. |
@@ -1815,9 +1817,16 @@ versions must match. Vietnamese words with accents count in full only for the sa
 The weights were fitted on 640 questions with a known answer (Natural Questions with 108,593 Wikipedia articles, and an index of
 350,000 English and Vietnamese ones) and checked on 500 others.
 
-**When it is enough.** The best page scores at least 2.6, and either its title says half of the question (rare words count more) or
-the next page is clearly behind. A website asked for by its name is enough. For something new, one of the best three pages must be at
-most three days old. Otherwise the backup is asked, and also when the best page was only known by a link and can't be opened now.
+**When it is enough.** All of these must hold, or the backup is asked:
+
+- The best page scores at least 3, and either its title says half of the question (rare words count more) or the next page is clearly behind.
+- At least half of the pages found have been read. The others are only known by the words of their links.
+- The page has what the question wants near its words: a temperature for the weather, a year for "when", a number for "how many", a price or a
+  population (`says_it()`). Else it is about the subject, but doesn't say it.
+- For something new, one of the best three pages is at most three days old.
+
+A website asked for by its name is enough, if it is well known: among the 100,000 most visited, or on that list and from a country of the wanted
+languages ("lazada" is lazada.vn in Vietnam). The backup is also asked when the best page was only known by a link and can't be opened now.
 
 | Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
 |---|---|---|---|
@@ -1825,10 +1834,10 @@ most three days old. Otherwise the backup is asked, and also when the best page 
 | The same with SQLite's own order (BM25) | 42 to 49% | 64 to 67% | 75% |
 | 120 Vietnamese questions (ViQuAD), 350,000 articles | 47% | 58% | 60% |
 
-"Enough" was said for 56% of the English and 20% of the Vietnamese questions, and then the right article was among the first three
-in 90% and 80%. Vietnamese questions of that set often name what they are about only by the text they were written for. The score
-alone was a worse sign: pages with 3.4 and more were right in 87% and 57%. A search takes about half a second (four processes at
-the same time on 4 processors).
+"Enough" is said for 35% of the English and 12% of the Vietnamese questions, and then the right article is among the first three in 95% of
+the English ones. (With a score of 2.6 and without the other conditions it was 56% and 20%, right in 90% and 80%.) Vietnamese questions of that
+set often name what they are about only by the text they were written for. A search takes about half a second (four processes at the same time
+on 4 processors).
 
 **On real websites** (GitHub's machine in the USA, 27 December 2026, `tools/benchmark_search.py`): 71 minutes at the speed "fast" with
 English and Vietnamese, the wider web and four chosen websites (docs.python.org/3, learn.microsoft.com/en-us/sql/t-sql, vnexpress.net,
@@ -1870,6 +1879,35 @@ decided itself when to search. Its answers were right for 21 of 23 with the inde
 Python's `zip(strict=True)`, because the model answered without a search. With the index, "weather in London today" came without
 figures, from a newspaper's article. With DuckDuckGo, one question met the human check, and the model said that it can't search.
 
+**With 189 questions** (`tools/search_questions_2.tsv` has the 123 new ones: work in Vietnam, technology, typing mistakes, questions
+without an answer), on an index from 50 minutes of visits (13,258 texts, 448 MB, 28 December 2026):
+
+| Questions | | Index | DuckDuckGo | Both, before | Both |
+|---|---|---|---|---|---|
+| Facts, English | 28 | 6 | 25 | 26 | 26 |
+| Facts, Vietnamese | 28 | 15 | 21 | 24 | 26 |
+| Work and technology | 37 | 16 | 23 | 29 | 29 |
+| Documentation | 12 | 10 | 7 | 12 | 12 |
+| Websites and things to find | 26 | 23 | 24 | 20 | 24 |
+| Weather, prices, newest versions | 34 | 30 | 32 | 32 | 33 |
+| Headlines, typing mistakes, no answer | 24 | 20 | 15 | 23 | 23 |
+| All | 189 | 120 | 147 | 166 | 173 |
+
+"Before" had the looser rule for "enough" (a score of 2.6, and no other condition). DuckDuckGo asked for a human check 39 times. Of the 150
+questions that it answered, both together got 145 right, 138 before. It alone got 146.
+
+**Facts are looked up first.** A small model answers "Who painted the Mona Lisa?" from memory and is often right, and "population of Da Nang"
+just as surely and wrong. So `tool_loop.Reply.choose_first_search()` searches such a question itself before the model writes: `plan_facts.fact_question()`
+knows them by their form, in English and Vietnamese (who, when, how many, the capital, the price, the newest version, "là ai", "bao nhiêu",
+"năm nào"). It leaves out what needs no search: greetings, sums, translations, requests to write, and questions about this chat, its files or
+the company. With a SQL Server connected it only takes what can't be in its tables. The model may still search again.
+
+**No invented sources.** `citations.RealSources` takes "[n]" out of the answer while it is written, if no source of this chat has that number, as
+long as nothing else checks the answer. Code, links and lists that start with a number stay.
+
+With both, a real model (Qwen3.5-4B, 31 questions of the kinds above) got 29 right, and 28 before. It answered 7 without a search instead of 12,
+and invented no source. Before, 5 answers had one.
+
 **Why its own index and not one of these** (looked up in December 2026):
 
 | Alternative | Why not |
@@ -1881,7 +1919,7 @@ figures, from a newspaper's article. With DuckDuckGo, one question met the human
 
 After streaming, the browser resolves numeric citations against returned URLs in
 sanitized Markdown, skips code, and marks missing numbers as unverified. This checks
-the source number only. Raw response text stays unchanged. Document results link to
+the source number only. Document results link to
 `/api/kb/file/{id}#page=p`. Plugin results aren't numbered (no citations).
 
 ---
@@ -3092,6 +3130,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
+| `test_plan_facts.py` | Which questions about facts are looked up first, in English and Vietnamese, and what is left alone. Invented source numbers |
 | `test_web_index.py` | The web index: robots.txt, visits, pauses after refusals, what is stored and deleted, order of results, when the backup is asked, settings and who may change them |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |

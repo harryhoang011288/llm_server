@@ -135,6 +135,7 @@ class Candidate(NamedTuple):
     address: str = ""   # the words in its address
     host: str = ""      # the name of its website
     fame: int = 70      # 0 for the most visited websites, 70 for one that isn't on their list
+    local: bool = False     # its website is from a country of the languages that this index is for
 
 
 def weights(words, total, found_in):
@@ -150,6 +151,19 @@ def share(words, has, weight):
 def titled(query: Query, c: Candidate, weight) -> float:
     """How much of the query its title says, from 0 to 1. A page is about its title; other words can stand there by the way."""
     return share(query.words, set(_heard(c.title or c.near, query)) | set(tokens(c.host)), weight)
+
+
+def names_website(query: Query, c: Candidate) -> bool:
+    """Whether the query is just the name of a website and this is its start page: "agribank" for www.agribank.com.vn."""
+    if not query.words or urlsplit(c.url).path not in ("", "/"):
+        return False
+    host = tokens(c.host)
+    return host == [query.joined] or set(host) == set(query.words)
+
+
+def well_known(c: Candidate) -> bool:
+    """Among the most visited websites, or on their list and from a country that this index is for."""
+    return c.fame <= WELL_KNOWN or c.local and c.fame < UNLISTED
 
 
 def windows(found, weight, width=40):
@@ -177,7 +191,7 @@ def _pairs(words):
 
 NEEDED = .6     # share of the query's words, by weight, that a page must have
 HOME = 3        # the score of a website that is asked for by its name
-WELL_KNOWN = 26     # web_index.FAME of the 100,000 most visited websites
+WELL_KNOWN, UNLISTED = 26, 70     # web_index.FAME of the 100,000 most visited websites, and of one that isn't on their list
 UNSURE = 1.5    # the most that a page without the query's numbers can get
 
 
@@ -192,9 +206,9 @@ def score(query: Query, c: Candidate, weight, now=None) -> float:
     words, title, host = query.words, _heard(c.title, query), tokens(c.host)
     if not words:       # only "news today": the newest pages
         return fresh and fresh + known
-    if urlsplit(c.url).path in ("", "/") and (host == [query.joined] or set(host) == set(words)):
+    if names_website(query, c):
         # Somebody asks for that website. A well-known one comes before every page that only writes about it.
-        return HOME + known + (3 if c.fame <= WELL_KNOWN else 0)
+        return HOME + known + 3 * well_known(c) + c.local / 2
     near = _heard(c.near, query) + tokens(c.address)
     body = [*title, *near, *_heard(c.about, query), *_heard(c.text[:40_000], query)]
     named = set(title) | set(near) | set(host)

@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from . import robots
 from .web_pages import Entry, adult_host, clean_url, for_readers, host_words, words_of
-from .web_ranking import Candidate, focus, read_query, score, titled, tokens, weights
+from .web_ranking import Candidate, UNLISTED, focus, names_website, read_query, score, titled, tokens, weights, well_known
 
 KNOWN, READ, OUT = 0, 1, 2
 SIZES = {"small": (300, 30_000), "medium": (3_000, 300_000), "large": (30_000, 8_000_000)}     # pages read, addresses known
@@ -26,7 +26,7 @@ WIDE = "*"          # the "website" that stands for the wider web
 # How many people visit a website, as the list of the most visited ones says it (1000: among the first thousand) ->
 # (its place in the order of visits, pages read there). Ten times as many addresses are known.
 FAME = {1000: (0, 200), 5000: (6, 100), 10_000: (10, 60), 50_000: (20, 25), 100_000: (26, 15), 500_000: (45, 6), 1_000_000: (55, 3)}
-UNKNOWN = (70, 3)   # a website that isn't on the list
+UNKNOWN = (UNLISTED, 3)   # a website that isn't on the list
 WORDS = 1           # raise it when tokens() changes: the words are then indexed again at start
 ROBOTS_KEEP = 86400
 NEVER = 4e9
@@ -329,9 +329,10 @@ class WebIndex:
         query = query._replace(recent=query.recent or recent)
         if not db.execute("SELECT 1 FROM pages LIMIT 1").fetchone():
             raise NoSites("this server's own web index is still empty. An admin starts it under Settings, Tools and web search")
-        found = self._candidates(db, query)
+        found, languages = self._candidates(db, query), self.options().get("languages")
         for i, c in enumerate(found):
-            found[i] = c._replace(fame=self.fame(urlsplit(c.url).netloc, db)[0])
+            host = urlsplit(c.url).netloc
+            found[i] = c._replace(fame=self.fame(host, db)[0], local=_far(host, languages) < 0)
         now = time.time()
         weight = self._weights(db, query.words)
         scored = [(score(query, c, weight, now), c) for c in found]
@@ -351,7 +352,7 @@ class WebIndex:
         return [{"title": c.title or c.near or words_of(c.url).capitalize() or urlsplit(c.url).netloc, "url": c.url,
                  "snippet": focus(c.about + "\n" + c.text if c.text else c.about, query.words, 400, weight), "weight": weight,
                  "page": c.text, "fetched": c.fetched, "published": c.published, "score": round(points, 3),
-                 "titled": round(titled(query, c, weight), 3)} for points, c in out]
+                 "titled": round(titled(query, c, weight), 3), "named": names_website(query, c) and well_known(c)} for points, c in out]
 
     def _weights(self, db, words):
         """How rare each word is, among the pages or among the known addresses, wherever it's more common."""
