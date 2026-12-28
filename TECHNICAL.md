@@ -1896,8 +1896,8 @@ them anything. If one of them answers, it's the host's fault. If none does, it i
 again every 20 seconds. The self-check says so meanwhile. (Before, each page that was due then lost its text and rested for 7 to 30 days.)
 
 **What a page costs.** About 10 KB on the disk for a read page and 0.23 KB for a known address (each page brings about 20 new ones), and
-0.1 MB of downloads. When the disk space from the settings is used up, or
-less than 2 GB are free, the least useful known addresses go first, then the wider web's pages. Chosen websites stay.
+0.1 MB of downloads. When the disk space from the settings is used up,
+the least useful known addresses go first, then the wider web's pages. Chosen websites stay.
 
 **Order.** SQLite gives 60 candidates from each of the two word indexes, for any of the words and for pairs of neighbours. The score then
 counts how much of the query's rare words the page has: in its title and first lines, close together, in the same order. Numbers and
