@@ -37,6 +37,9 @@ _LISTS = {"ubl", "ublist", "unbulleted list", "plainlist", "flatlist", "hlist", 
 _DATES = {"birth date", "birth date and age", "birth-date and age", "death date", "death date and age", "start date", "end date", "start date and age", "film date", "date", "dts",
           "birth year and age", "ngày sinh", "ngày sinh và tuổi", "ngày mất", "ngày mất và tuổi", "ngày bắt đầu", "ngày kết thúc", "bda", "dda", "launch date"}
 
+_DASHES = {**dict.fromkeys(("snd", "sndash", "spnd", "spndash", "spaced ndash", "spaced en dash"), " – "), **dict.fromkeys(("ndash", "en dash", "nd"), "–"),
+           **dict.fromkeys(("mdash", "em dash", "emdash"), "—"), "spaced mdash": " — ", "·": " · ", "dot": " · ", "middot": " · ", "bullet": " · "}
+
 
 def _without(text):
     """The text without the elements whose content isn't said."""
@@ -77,6 +80,8 @@ def _template(match, boxes):
     if name in _DATES:
         numbers = [p for p in bare if re.fullmatch(r"\d{1,4}", p)][:3]
         return "-".join(n.zfill(2) for n in numbers) or (bare[0] if bare else "")
+    if name in _DASHES:
+        return _DASHES[name]
     if name in _LISTS:
         return ", ".join(re.sub(r"\s*\n\s*[*#]?\s*", ", ", p).strip(", ") for p in bare)
     if name in ("convert", "cvt", "chuyển", "đổi") and len(bare) > 1:

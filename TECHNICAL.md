@@ -1865,8 +1865,17 @@ of each part, and notes where the next one starts: nothing big is kept on the di
 
 Measured with files made from [the texts of November 2023](https://huggingface.co/datasets/wikimedia/wikipedia), on one processor core: 541,000
 Vietnamese articles in 7.5 minutes and 1.4 GB, 195,000 of Simple English in 95 seconds and 0.33 GB. At the speeds "normal" and "slow" it rests in
-between and takes 1.5 and 4 times as long, plus the download. The real files also have boxes and tables. The notation was tested on 100 articles of a
-real English file. The download from Wikipedia itself wasn't tested.
+between and takes 1.5 and 4 times as long, plus the download. The real files also have boxes and tables.
+
+The start of the real files was read from GitHub's machines on December 28, 2026, without a contact in the program's name, and with a stop in between:
+
+| | Read | Time | Articles | The whole language in the index, if it goes on like this |
+|---|---|---|---|---|
+| Vietnamese | 80 of 1,248 MB | 78 s | 12,783 | 2.7 GB |
+| Simple English | 80 of 392 MB | 75 s | 39,539 | 0.7 GB |
+| English | 41 of 27,131 MB | 40 s | 2,408 | 53 GB |
+
+In 1% of the articles some notation was left. The first articles are longer than later ones, so the whole takes rather less.
 
 With these two languages alone, and nobody else asked, the text that the model gets has the answer to 41 of the 56 questions about facts: 21 of 28
 in English and 20 of 28 in Vietnamese. The index from 50 minutes of visits had 21 of them. The files of 2023 don't have what is newer, and the test had
