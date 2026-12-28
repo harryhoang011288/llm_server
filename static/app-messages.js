@@ -652,8 +652,9 @@ function usesPreview(f) { return !!f.preview && (f.previewOnly || tableToolOn())
 function fileText(f) { return usesPreview(f) ? f.preview : f.text; }
 function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
 
-function replyStatus(text = "") {
+function replyStatus(text = "", inPlan = false) {
   $("replyStatus").textContent = text;
+  $("replyStatus").classList.toggle("inPlan", inPlan);
   $("replyStatus").hidden = !text;
 }
 function setBusy(busy) {

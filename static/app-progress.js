@@ -378,14 +378,10 @@ const taskProgress = (() => {
       if (!m.assessment.notes.length) lines.push("No issues flagged by these checks.");
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
-    const controls = [];
-    if (planningOn() && m.planId && row.id && !messageEdit && m === current?.messages.at(-1) && (m._pause || !controller)
-        && m.progress.findLast(r => r.id === row.id) === row) {
-      const add = (text, action) => controls.push(btn(text, () => changePlan(m, action, row)));
-      if (running(row) && m._pause) add("Pause here", "pause");
-      if (!local(row.tool) && available(row)) add("Cancel step", "cancel");
-    }
-    if (!lines.length && !controls.length) return null;
+    const canCancel = !local(row.tool) && available(row) && planningOn() && m.planId && row.id &&
+      !messageEdit && m === current?.messages.at(-1) && (m._pause || !controller) &&
+      m.progress.findLast(r => r.id === row.id) === row;
+    if (!lines.length && !canCancel) return null;
     title.append(label);
     box.append(title);
     for (const line of lines) {
@@ -393,10 +389,10 @@ const taskProgress = (() => {
       p.append(line);
       box.append(p);
     }
-    if (controls.length) {
+    if (canCancel) {
       const bar = document.createElement("div");
       bar.className = "planTools";
-      bar.append(...controls);
+      bar.append(btn("Cancel step", () => changePlan(m, "cancel", row)));
       box.append(bar);
     }
     return box;
@@ -414,6 +410,13 @@ const taskProgress = (() => {
   // A step can move when the server revises the plan. Follow its identity, not its list position.
   function rememberFocus(root) {
     const active = document.activeElement;
+    const pause = active?.closest(".planBar");
+    if (pause && root.contains(pause)) {
+      return () => {
+        const replacement = root.querySelector(".planBar");
+        if (replacement?._step === pause._step) replacement.firstElementChild.focus({preventScroll:true});
+      };
+    }
     const panel = active?.closest(".taskPlan");
     const step = panel && active.closest("details")?._step;
     if (!step || !root.contains(active)) return;
@@ -456,6 +459,32 @@ const taskProgress = (() => {
     if (m.finish) finish(m);
   }
 
+  // Keep Pause outside the disclosure so it stays available when the list is closed.
+  function pauseControls(panel, m) {
+    if (!planningOn() || !m.planId || !m._pause || m !== current?.messages.at(-1)) {
+      panel._pauseBar?.remove();
+      delete panel._pauseBar;
+      return;
+    }
+    if (!panel._pauseBar) {
+      const bar = document.createElement("div");
+      bar.className = "planBar";
+      bar._step = m;
+      bar.append(btn("Pause plan", () => changePlan(m, "pause")));
+      panel.after(bar);
+      panel._pauseBar = bar;
+    }
+    if (!m.estimateEnd || panel._pauseBar.querySelector("small")) return;
+    const eta = document.createElement("small");
+    panel._pauseBar.append(eta);
+    const tick = () => {
+      const seconds = Math.ceil((m.estimateEnd - Date.now()) / 1000);
+      eta.textContent = seconds > 0 ? "About " + seconds + " s left" : "Taking longer than usual";
+      if (seconds > 0) setTimeout(() => { if (eta.isConnected && m._pause) tick(); }, 1000);
+    };
+    tick();
+  }
+
   function update(panel, m, streaming) {
     if (!streaming) restore(m);
     if (!m.plans?.length) return;
@@ -467,14 +496,14 @@ const taskProgress = (() => {
     const version = m.plans.length - 1;
     const rows = m.progress || m.plans[version].map(label => ({label}));
     const states = rows.map(row => displayState(m, row));
-    const key = [version, m.stage, m.finish, !!m._pause, m.planId, m.searches?.length, ...states].join(",");
+    const key = [version, m.stage, m.finish, !!m._pause, m.planId, m.estimateEnd, m.searches?.length, ...states].join(",");
     const active = rows.findIndex(running);
     if (streaming && active >= 0) {
       const status = {continuing:"Continuing the answer…",
         recovering:"Checking missing results", escalating:"Reviewing the draft",
         correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
-      const text = (status[m.stage] || rows[active].label);
-      if ($("replyStatus").textContent !== text) replyStatus(text);
+      const text = status[m.stage] || rows[active].label;
+      if ($("replyStatus").textContent !== text) replyStatus(text, !status[m.stage]);
     }
     if (panel.dataset.version === key) return;
     const refocus = rememberFocus(panel);
@@ -513,7 +542,14 @@ const taskProgress = (() => {
       m.status === "interrupted" ? " · Interrupted" :
       m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
     title.textContent = prefix + " · " + count + notice;
-    if (!streaming && (m.assessment?.state === "waiting" || m.stage === "waiting")) {
+    if (active >= 0 && !m.finish) {
+      const currentStep = document.createElement("span");
+      currentStep.className = "planCurrent";
+      const others = rows.filter(running).length - 1;
+      const label = rows[active].label + (others ? " and " + others + " more" : "");
+      currentStep.append(indicator(rows[active].state), document.createTextNode(label));
+      title.append(currentStep);
+    } else if (!streaming && (m.assessment?.state === "waiting" || m.stage === "waiting")) {
       title.textContent += " · Waiting for input";
     } else if (!streaming && m.assessment?.confidence && m.assessment.confidence !== "unassessed") {
       title.textContent += " · " + ({matched:"Evidence matched", limited:"Limited evidence",
@@ -541,22 +577,7 @@ const taskProgress = (() => {
       item.setAttribute("aria-label", row.label + ", " + description);
       list.appendChild(item);
     }
-    if (planningOn() && m.planId && m._pause && m === current?.messages.at(-1)) {
-      const bar = document.createElement("li");
-      bar.className = "planBar";
-      bar.append(btn("Pause plan", () => changePlan(m, "pause")));
-      if (m.estimateEnd) {
-        const eta = document.createElement("small");
-        bar.append(eta);
-        const tick = () => {
-          const seconds = Math.ceil((m.estimateEnd - Date.now()) / 1000);
-          eta.textContent = seconds > 0 ? "About " + seconds + " s left" : "Taking longer than usual";
-          if (seconds > 0) setTimeout(() => { if (eta.isConnected && m._pause) tick(); }, 1000);
-        };
-        tick();
-      }
-      list.append(bar);
-    }
+    pauseControls(panel, m);
     if (first) panel.append(title, list);
     else {
       panel.firstElementChild.replaceChildren(...title.childNodes);

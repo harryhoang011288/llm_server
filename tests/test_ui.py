@@ -2777,7 +2777,7 @@ def test_live_step_progress(browser, make_server):
     assert panel.locator('[aria-label$=", Not done"]').count() == 1
     spinner = panel.locator('[aria-label$=", In progress"] .stepArc')
     assert spinner.evaluate("el => getComputedStyle(el).animationName") == "stepSpin"
-    assert panel.locator(".stepTrack").evaluate("el => 0 < getComputedStyle(el).opacity && getComputedStyle(el).opacity < 1")
+    assert panel.locator("li .stepTrack").evaluate("el => 0 < getComputedStyle(el).opacity && getComputedStyle(el).opacity < 1")
     assert panel.locator('[aria-label$=", Done"]').count() == 1
     assert panel.locator("li:not([data-state=done]) svg.stepBadge path").count() == 0
     pending = panel.locator("[data-state=pending] svg.stepBadge circle")
@@ -2785,7 +2785,7 @@ def test_live_step_progress(browser, make_server):
     done, active, upcoming = panel.locator("li[data-state]").evaluate_all(
         "rows => rows.map(row => getComputedStyle(row.querySelector('span')).color)")
     assert done == upcoming != active
-    assert panel.locator('.stepBadge[aria-hidden="true"]').count() == 3
+    assert panel.locator('li .stepBadge[aria-hidden="true"]').count() == 3
     assert all(not text for text in panel.locator(".stepBadge").all_text_contents())
     pg.emulate_media(reduced_motion="reduce")
     assert spinner.evaluate("el => getComputedStyle(el).animationName") == "none"
@@ -2820,6 +2820,48 @@ def test_live_step_progress(browser, make_server):
     pg.wait_for_selector("[data-state=stopped]")
     assert panel.evaluate("p => p.open")
     assert panel.locator("[data-state=done]").count() == 0
+    assert not pg.errors
+
+
+def test_collapsed_plan_follows_the_active_step_and_can_pause(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=320)
+    emit = start_step_stream(pg, "Check installer requirements")
+    label = "Compare installer requirements for Windows and Linux before deciding what to test"
+    emit({"planning_mode": "standard", "estimate_ms": 30000})
+    emit({"plan": ["Read the request", label, "Summarize"], "plan_id": "installer",
+          "plan_tools": ["prepare", "web_search", "answer"]})
+    panel = pg.locator(".taskPlan").last
+    heading = panel.locator(":scope > summary")
+    pause = pg.get_by_role("button", name="Pause plan", exact=True)
+    pause.wait_for()
+    assert panel.locator(".stepArc:visible").count() == 1 and pg.is_hidden(".planCurrent")
+    heading.press("Enter")
+    assert "Read the request" in heading.inner_text()
+    assert pg.is_visible(".planBar small") and pause.is_visible()
+    pause.focus()
+    emit({"search": {"kind": "web", "query": "installer", "status": "searching"}})
+    sync_api.expect(panel.locator(".planCurrent")).to_have_text(label)
+    assert "1 of 3 complete" in heading.inner_text()
+    status = pg.locator("#replyStatus")
+    assert status.get_attribute("role") == "status" and status.inner_text() == label
+    assert status.bounding_box()["height"] == 1 and pg.is_hidden(".typing")
+    sync_api.expect(pause).to_be_focused()
+    assert panel.locator(".stepArc:visible").count() == 1
+    assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
+    spinner = heading.locator(".stepArc")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "stepSpin"
+    pg.emulate_media(reduced_motion="reduce")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "none"
+    pg.evaluate("renderMessages()")
+    sync_api.expect(pause).to_be_focused()
+    pause.press("Enter")
+    pg.get_by_role("button", name="Resume plan", exact=True).wait_for()
+    assert not panel.evaluate("p => p.open")
+    assert "Paused" in heading.inner_text()
+    assert pg.locator(".planBar, .planCurrent, .stepArc").count() == 0
+    heading.click()
+    assert panel.locator('li[data-state="paused"] .stepBadge path').count() == 1
+    assert "Interrupted" not in panel.text_content()
     assert not pg.errors
 
 
@@ -3082,7 +3124,12 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
     }""")
     plan = pg.locator(".taskPlan").last
     assert plan.locator("[data-state=active]").count() == 2
+    plan.locator(":scope > summary").click()
+    assert "Find prices and 1 more" in plan.inner_text()
+    assert plan.locator(".stepArc:visible").count() == 1
     pg.evaluate("readResult(1, 'done')")
+    assert plan.locator(".planCurrent").inner_text() == "Find prices"
+    plan.locator(":scope > summary").click()
     assert "Find fees" in plan.locator("[data-state=done]").inner_text()
     assert "45 ms" not in plan.inner_text()
     plan.locator("[data-state=done] summary").click()
@@ -3201,7 +3248,8 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     panel = pg.locator(".taskPlan").last
     search = panel.locator('li:has-text("Find release news")')
     search.locator("summary").click()
-    assert search.locator(".planTools button").all_inner_texts() == ["Pause here", "Cancel step"]
+    assert search.locator(".planTools button").all_inner_texts() == ["Cancel step"]
+    assert pg.get_by_role("button", name="Pause plan", exact=True).count() == 1
     with pg.expect_request("**/app/v1/chat/completions") as req:
         search.get_by_role("button", name="Cancel step").click()
     command = req.value.post_data_json["resume_plan"]

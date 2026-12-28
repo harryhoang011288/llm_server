@@ -191,7 +191,7 @@ For short prose, a repeated passage can also stop generation when recent phrases
 
 ## Recovery and limits
 
-With Answer plan On, you can pause a planned reply in the chat. Expand a step to see its completion criterion and actions. Pause stops generation and releases the inference slot. Use **Resume plan** on the latest reply after stopping or reopening a chat. A restart never triggers an unattended tool call.
+Collapse the plan to see the current step and the number of finished steps. **Pause plan** stays available in both views when recovery is enabled. It stops generation and releases the inference slot. Expand a step to see its completion criterion and actions. Use **Resume plan** on the latest reply after stopping or reopening a chat. If planning is off, choose **Turn on Answer plan** first. A restart never triggers an unattended tool call.
 
 - **Cancel step** skips a tool step that is running or waiting. It stays cancelled when the plan resumes, and steps that depend on it stay blocked. Resuming runs failed lookups and calculations again and regenerates the answer and its verification. To start over, use **Retry** on the reply.
 - A tool already running may finish after a stop. File writes and unknown plugins are marked before dispatch. If interrupted they cannot be replayed by recovery. Check downloads before starting another request.
