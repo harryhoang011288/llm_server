@@ -212,6 +212,20 @@ def test_a_website_is_found_by_its_name(index):
     assert [r["url"] for r in index.search("the gioi di dong")[:2]] == ["https://www.thegioididong.com/", "https://a.org/tgdd"]
 
 
+def test_a_website_of_this_country_comes_first(own, index):
+    index.set_sites([{"url": "https://a.org/", "size": "small"}], wide=True)
+    index.set_options(languages=["vi", "en"])
+    wide, = [s["id"] for s in index.sites() if s["url"] == WIDE]
+    names = ["www.lazada.com.ph", "www.lazada.vn", "www.agribank.com.vn", "smallshop.net"]
+    index.add_known(wide, [Entry(f"https://{n}/") for n in names], 0, wide=True)
+    with index.db:
+        index.db.executemany("INSERT INTO fame VALUES (?, ?)", [("lazada.com.ph", 5000), ("lazada.vn", 5000), ("agribank.com.vn", 500_000)])
+    put(index, "https://a.org/bank", "Agribank", "Agribank có lãi suất mới. Agribank là ngân hàng lớn. " * 9)
+    assert index.search("lazada")[0]["url"] == "https://www.lazada.vn/" and index.search("agribank")[0]["url"] == "https://www.agribank.com.vn/"
+    assert own.find("lazada", 6).enough and own.find("agribank", 6).enough
+    assert not own.find("smallshop", 6).enough       # nobody knows whether that is the one
+
+
 def test_a_website_that_turns_programs_away_is_found_by_its_name(tmp_path, web, monkeypatch):
     site = web({"/robots.txt": "User-agent: *\nDisallow: /", "/": html("Shop")})
     away = web({"/": (403, {}, "no")})
@@ -528,6 +542,23 @@ def test_a_page_about_something_else_is_not_enough(own, index):
     assert own.find("president of France", 6).enough
 
 
+def test_a_page_only_known_by_a_link_is_not_enough(own, index):
+    index.add_known(1, [Entry(f"https://a.org/{n}", "Bleed a radiator at home") for n in range(3)], 1)
+    assert index.search("bleed a radiator at home") and not own.find("bleed a radiator at home", 6).enough
+
+
+@pytest.mark.parametrize("question,without,answer", [
+    ("Việt Nam gia nhập ASEAN năm nào", "Việt Nam gia nhập ASEAN và thúc đẩy hợp tác trong khu vực. ", "Việt Nam gia nhập ASEAN ngày 28/7/1995. "),
+    ("weather in Hue today", "The weather in Hue today is on everybody's mind after 3 storms. ", "The weather in Hue today is 27 °C. "),
+    ("How tall is the Hue tower?", "The Hue tower is very tall and people like how the tower looks. ", "The Hue tower is 37 metres tall. "),
+])
+def test_a_page_without_the_figure_is_not_enough(own, index, question, without, answer):
+    put(index, "https://a.org/x", question, without * 9, age=.1)
+    assert not own.find(question, 6).enough
+    put(index, "https://a.org/x", question, without * 9 + answer, age=.1)
+    assert own.find(question, 6).enough
+
+
 def test_the_backup_can_be_off(own, index, monkeypatch):
     monkeypatch.setitem(state.SETTINGS, "search_backup", False)
     with pytest.raises(websearch.NothingToSearch, match="still empty"):
@@ -549,7 +580,8 @@ def test_what_the_index_found_stays_when_the_backup_fails(own, index, monkeypatc
         websearch.web_search("something else entirely")
 
 
-def test_a_page_is_read_as_it_is_now(own, index, web):
+def test_a_page_is_read_as_it_is_now(own, index, web, monkeypatch):
+    monkeypatch.setitem(state.SETTINGS, "search_backup", False)
     site = web({"/gold": html("Gold price", "Gold costs 152 million dong now."), "/refuses": (403, {}, "no")})
     index.add_known(1, [Entry(site.url + "/gold", "Gold price today in dong")], 1)
     assert "152 million" in websearch.web_search("gold price dong")[0]["text"]     # it was only known by a link
@@ -564,9 +596,11 @@ def test_a_page_is_read_as_it_is_now(own, index, web):
 
 def test_a_page_that_does_not_open_is_not_enough(own, index, web):
     site = web({"/gold": (403, {}, "no")})
-    index.add_known(1, [Entry(site.url + "/gold", "Gold price today in dong")], 1)
+    put(index, "https://a.org/x", "Gold price in dong", "The gold price in dong is 152 million. " * 9)
+    index.db.execute("UPDATE pages SET links=links+50")
+    index.add_known(1, [Entry(site.url + "/gold", "Gold price dong")], 0)
     assert own.find("gold price dong", 6).enough
-    assert [r["source"] for r in websearch.web_search("gold price dong")] == ["duckduckgo"] and own.asked == ["gold price dong"]
+    assert [r["source"] for r in websearch.web_search("gold price dong")] == ["duckduckgo", "index"] and own.asked == ["gold price dong"]
 
 
 def test_the_index_learns_from_the_backup(own, index):

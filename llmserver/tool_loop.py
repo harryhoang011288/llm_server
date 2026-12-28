@@ -18,6 +18,7 @@ from .backends import Backend, text_only
 from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
+from .citations import RealSources, real_sources
 from .plan_calendar import clock_date
 from .plan_clarify import clarify
 from .plan_choices import compact_value, label_options, retry_prompt, short_limit
@@ -27,6 +28,7 @@ from .plan_units import request as unit_request
 from .plan_updates import updated_value
 from .plan_requirements import requirements, set_bullets
 from .plan_documents import document_request
+from .plan_facts import fact_question
 from .plan_sources import note_time, web_request
 from .plan_checks import completion_issue, limitation
 from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
@@ -140,6 +142,20 @@ def _without_tool_text(pieces, cancel):
         yield rest
     if hide.hidden and not cancel.is_set() and not hide.shown.rsplit("</think>", 1)[-1].strip():
         yield NO_ANSWER_TEXT
+
+
+def _with_real_sources(pieces, highest):
+    """A stream without the numbers of sources that the model wasn't given."""
+    clean = RealSources(highest)
+    for piece in pieces:
+        if isinstance(piece, dict):
+            if rest := clean.end():
+                yield rest
+            yield piece
+        elif text := clean.feed(piece):
+            yield text
+    if rest := clean.end():
+        yield rest
 
 
 def _fit(content, ctx, messages, tools, max_tokens, waiting):
@@ -551,6 +567,7 @@ class Reply:
         self.open_library()
         self.lookups = {tool.name: tool(self) for tool in LOOKUP_CLASSES if tool.offered(self)}
         self.choose_source_request()
+        self.choose_first_search()
         self.scope = self.table = None
         if auto_analysis and "analyze_table" in self.plugins:
             self.scope = analysis_scope(self.routing_messages, ctx)
@@ -597,6 +614,21 @@ class Reply:
                 self.direct = LocalPlan("web_search", {"queries": [self.web_request.query]})
                 self.lookups = {"web_search": self.lookups["web_search"]}
                 self.plugins, self.withheld = {}, {}
+
+    def choose_first_search(self):
+        """A question about a fact is looked up before the model answers. It may still search for more, or use another tool."""
+        self.fact = ""
+        text = self.messages[-1].get("content") if self.messages and self.messages[-1].get("role") == "user" else None
+        if (not isinstance(text, str) or "web_search" not in self.lookups or not self.free_choice or self.direct or self.web_request
+                or self.kb_collections or self.steady or self.office or self.opts.get("response_format") or getattr(self.ctx, "files", ())
+                or getattr(self.ctx, "database_only", False)
+                or any(t.source != "built-in" for t in self.server_tools or ())):
+            return      # their documents, files or own tools may know better
+        fact = fact_question(text, company=any(t.requires == "database" for t in self.server_tools or ()))
+        if not self.policy:
+            self.fact = fact
+        elif fact and self.policy.automatic() and not self.policy.specialists:
+            self.direct = LocalPlan("web_search", {"queries": [fact]})
 
     def open_library(self):
         """Whole documents and exact figures from the knowledge base, beside the search."""
@@ -673,6 +705,8 @@ class Reply:
     def brief_model(self):
         """self.msgs: the messages for the engine, with what it should know about its tools."""
         self.msgs = [dict(m) for m in self.messages]
+        # The model is told to cite sources, so it does, also those that it doesn't have.
+        self.cites = bool(self.lookups) and not re.search(r"\[\d", request_text(self.messages) if self.messages else "")
         self.compact = bool("search_documents" in self.lookups and compact_model(getattr(self.backend, "name", "")) and not self.thinking)
         if self.own:  # only when the server offers tools: a pure pass-through leaves the messages alone
             self.instruct(" ".join(self.tool_notes()))
@@ -776,6 +810,9 @@ class Reply:
                 return DONE
             if self.direct.answer:
                 return (yield from self.local_answer(self.direct.answer))
+        if not rnd and self.fact:
+            yield from self.bound_calls(0, "web_search", schemas, {"queries": [self.fact]})
+            return STOP if self.cancel.is_set() else AGAIN
         if self.web_request and self.web_results and not self.gap and not self.check.failed:
             pending = self.graph.missing()
             if not any(s.tool == "web_search" for s in pending):
@@ -918,12 +955,18 @@ class Reply:
         yield {"stage": "specialist", "specialist": "writer"}
         return guide(prompt, "writer", self.facts, compare=roles.analyze)
 
+    def invents(self):
+        """Whether source numbers that nobody gave are simply taken out. With sources in hand, the check asks for a better text."""
+        return self.cites and not (self.check and self.sources)
+
     def generate(self, prompt, kw, hold, answering, forced):
         """Streams the model's text. Returns its tool calls and, with a plan, the text."""
         calls, draft, thinking, drafting = None, [], False, False
         options = self.opts if not self.short else {**self.opts, "max_tokens": self.short}
         pieces = self.backend.stream(prompt, self.cancel, **kw, **options)
-        for piece in _without_tool_text(pieces, self.cancel) if answering else pieces:
+        if answering:
+            pieces = _without_tool_text(pieces, self.cancel)
+        for piece in _with_real_sources(pieces, self.sources) if self.invents() else pieces:
             if isinstance(piece, dict):
                 if piece.get("tool_calls"):
                     calls = piece["tool_calls"]
@@ -1054,7 +1097,8 @@ class Reply:
             return (yield from self.compute_pair(schemas))
         if name == "web_search":
             # Use the same source validation as a model-initiated search on the next round.
-            self.recovery.closed.add(name)
+            if self.web_request:
+                self.recovery.closed.add(name)
             return AGAIN
         if self.document and not self.check.failed:
             self.recovery.closed.add(name)
@@ -1133,6 +1177,8 @@ class Reply:
 
     def review(self, text, prompt, hold, missing, local=False, unresolved=""):
         """Checks the draft against the results, and yields the answer and what the check found."""
+        if self.invents():
+            text = real_sources(text, self.sources)
         check, deep = self.check, self.deep and not local
         escalate = bool(not self.retried and not unresolved and self.policy.auto and hold and not deep and
                         (missing or check.conflicts() or check.needs_review(text)))

@@ -57,7 +57,29 @@ def used(pid):
 
 
 def visit(a):
-    index = WebIndex(str(Path(a.folder) / "search"))
+    speeds = a.speed.split(",")     # one after the other, each for its part of the time
+    for n, speed in enumerate(speeds):
+        a.speed, minutes, before = speed, a.minutes, a.most
+        a.minutes = minutes / len(speeds)
+        print(f"\n=== {speed}")
+        a.most = before - visits(a)
+        a.minutes = minutes
+
+
+def fresh(index, since):
+    """How many minutes after its own date a page of today was in the index, for each chosen website."""
+    for site in index.sites():
+        if site["url"] != WIDE:
+            ages = sorted((f - p) / 60 for f, p in index.reader().execute(
+                "SELECT fetched, published FROM pages WHERE site=? AND state=1 AND published>? AND fetched>published", (site["id"], since)))
+            if ages:
+                print(f"  new pages of {site['url']}: {len(ages)}, in the index after {ages[len(ages) // 2]:.0f} minutes (median), {ages[len(ages) * 9 // 10]:.0f} (9 of 10)")
+    long = index.reader().execute("SELECT COUNT(*), SUM(length(body)<150 OR body IS NULL) FROM pages WHERE state=1").fetchone()
+    print(f"  {long[1]} of {long[0]} read pages have next to no text")
+
+
+def visits(a):
+    index, begun = WebIndex(str(Path(a.folder) / "search")), time.time()
     web_settings.apply(index, web_settings.clean({
         "wide": not a.no_wide, "sites": [s for s in a.sites.split(",") if s], "languages": [x for x in a.languages.split(",") if x],
         "speed": a.speed, "max_gb": 20}))
@@ -75,7 +97,7 @@ def visit(a):
             seen, work = now[0] + now[1] - old[0] - old[1], used(crawler.pid) if crawler.pid else work
             if int(minutes) != int((time.monotonic() - start) / 60):
                 print(f"{minutes:5.1f} min: {now[0]} read, {now[1]} left out, {now[2]} known, "
-                      f"{index.bytes() / 1e6:.0f} MB, {(received() - before) / 1e6:.0f} MB received", flush=True)
+                      f"{index.bytes() / 1e6:.0f} MB, {(received() - before) / 1e6:.0f} MB received, crawler {work[1]} MB", flush=True)
     finally:
         crawler.close()
     db, minutes, now = index.reader(), (time.monotonic() - start) / 60, visited()
@@ -94,13 +116,15 @@ def visit(a):
               + (f". {site['note']}" if site["note"] else ""))
     ends = Counter(urlsplit(u).hostname.rpartition(".")[2] for u, in db.execute("SELECT url FROM pages WHERE state=1 AND site=(SELECT id FROM sites WHERE start='*')"))
     print("  endings of the wider web: " + ", ".join(f".{e} {n}" for e, n in ends.most_common(12)))
+    fresh(index, begun)
     index.set_options(paused=True)
+    return read + out
 
 
 # ---------------------------------------------------------------- the same questions, three ways
-def questions(kinds, most):
+def questions(kinds, most, files):
     out = []
-    for line in (HERE / "search_questions.tsv").read_text(encoding="utf-8").splitlines():
+    for line in "\n".join((HERE / f).read_text(encoding="utf-8") for f in files.split(",")).splitlines():
         if line and not line.startswith("#"):
             kind, question, needed = line.split("\t")
             out.append((kind, question, needed.split("|") if not needed.startswith("re:") else [needed]))
@@ -152,6 +176,13 @@ def compare(a, asked):
     for kind, question, needed in asked:
         row, plan = {"kind": kind, "question": question}, websearch.plan_queries({"query": question}, user_text=question)
         time.sleep(a.pause)
+        state.OWN_SEARCH, start = own, time.monotonic()
+        quick = own.find(plan[0]["plain"], websearch.MAX_RESULTS, plan[0]["q"] != plan[0]["plain"])
+        best = quick.results[:2]
+        row["found"] = {"ms": round(1000 * (time.monotonic() - start)), "score": [r["score"] for r in best], "titled": best[0]["titled"] if best else 0,
+                        "stored": sum(bool(r["page"]) for r in quick.results), "of": len(quick.results),
+                        # The answer is on a page that was found, also if it isn't in the part that the model gets.
+                        "in_full": bool(needed) and right(question, needed, "\0".join(f"{r['title']}\n{r['page']}" for r in quick.results), [r["url"] for r in quick.results])}
         for way in WAYS:
             state.OWN_SEARCH, state.SETTINGS["search_backup"] = None if way == "backup" else own, way != "own"
             start, problem = time.monotonic(), ""
@@ -164,11 +195,43 @@ def compare(a, asked):
                         "sources": Counter(r.get("source", "?") for r in found), "first": [urlsplit(r["url"]).hostname for r in found[:3]],
                         "opened": sum(len(r.get("text") or "") >= websearch.FULL_PAGE for r in found), **({"problem": problem} if problem else {})}
         row["enough"] = "index" in row["both"]["sources"] and len(row["both"]["sources"]) == 1
+        if needed == ["none"]:      # the server must not be content with what it has
+            for way in WAYS:
+                row[way]["right"] = not row["enough"]
         rows.append(row)
         print(f"{kind:9}{question[:64]:66}" + "  ".join(f"{way} {'yes' if row[way]['right'] else 'no ':3} {row[way]['seconds']:4}s" for way in WAYS)
-              + ("  index was enough" if row["enough"] else "") + f"  {', '.join(row['both']['first'])}"
+              + ("  index was enough" if row["enough"] else "") + "  " + json.dumps(row["found"]) + f"  {', '.join(row['both']['first'])}"
               + "".join(f"  [{way}: {row[way]['problem']}]" for way in WAYS if "problem" in row[way]), flush=True)
     return rows
+
+
+def talk(client, question):
+    """An answer, the tools that were used, the seconds it took, and what the model searched for."""
+    queries, stream = [], client.stream
+
+    def noted(*args, **kwargs):
+        inside = stream(*args, **kwargs)
+        opened = inside.__enter__
+
+        def enter():
+            response = opened()
+            lines = response.iter_lines
+
+            def read():
+                for line in lines():
+                    if line.startswith("data: {") and '"search"' in line and (event := json.loads(line[6:]).get("search") or {}).get("status") == "done" and event.get("query"):
+                        queries.append((event["query"], dict(Counter(r.get("source", "?") for r in event.get("results") or ()))))
+                    yield line
+            response.iter_lines = read
+            return response
+        inside.__enter__ = enter
+        return type("Stream", (), {"__enter__": lambda self: enter(), "__exit__": lambda self, *e: inside.__exit__(*e)})()
+    client.stream = noted
+    try:
+        answer, _, tools, seconds = ask(client, [{"role": "user", "content": question}])
+    finally:
+        client.stream = stream
+    return answer, tools, seconds, queries
 
 
 def answers(a, asked):
@@ -188,10 +251,10 @@ def answers(a, asked):
                 wait_http(f"http://127.0.0.1:{port}/health", 300)
                 client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=900)
                 for row, (kind, question, needed) in zip(rows, asked):
-                    answer, _, tools, seconds = ask(client, [{"role": "user", "content": question}])
+                    answer, tools, seconds, queries = talk(client, question)
                     row[way] = {"right": right(question, needed, answer), "seconds": seconds, "searched": "web" in tools or "web_search" in tools, "answer": answer}
-                    print(f"{way:7}{kind:9}{question[:60]:62}{'right' if row[way]['right'] else 'WRONG'} {seconds:4} s, tools {tools}: "
-                          + " ".join(answer.split())[:200], flush=True)
+                    print(f"{way:7}{kind:9}{question[:60]:62}{'right' if row[way]['right'] else 'WRONG'} {seconds:4} s, tools {tools} {queries}: "
+                          + " ".join(answer.split())[:450], flush=True)
             finally:
                 server.terminate()
                 server.wait(30)
@@ -219,9 +282,10 @@ def main():
     v.add_argument("--sites", default="", help="to read in depth, with commas")
     v.add_argument("--no-wide", action="store_true")
     v.add_argument("--languages", default="")
-    v.add_argument("--speed", default="fast")
+    v.add_argument("--speed", default="fast", help="normal,fast: half of the time each")
     q = sub.add_parser("ask")
     q.add_argument("--folder", required=True)
+    q.add_argument("--questions", default="search_questions.tsv", help="files here, with commas")
     q.add_argument("--kinds", default="", help="only these, with commas")
     q.add_argument("--most", type=int, default=0, help="questions of each kind")
     q.add_argument("--part", default="1/1", help="2/4: the second of four parts")
@@ -233,7 +297,7 @@ def main():
     a = p.parse_args()
     if a.what == "visit":
         return visit(a)
-    asked = questions({k for k in a.kinds.split(",") if k}, a.most)
+    asked = questions({k for k in a.kinds.split(",") if k}, a.most, a.questions)
     part, parts = map(int, a.part.split("/"))
     asked = asked[part - 1::parts]
     rows = answers(a, asked) if a.model else compare(a, asked)
