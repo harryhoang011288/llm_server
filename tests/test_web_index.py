@@ -557,6 +557,17 @@ def test_a_page_without_the_figure_is_not_enough(own, index, question, without, 
     assert own.find(question, 6).enough
 
 
+@pytest.mark.parametrize("question", ["thời tiết Cần Thơ ngày mai", "thoi tiet can tho", "dự báo thời tiết Cần Thơ cuối tuần này", "weather in Can Tho this weekend", "nhiệt độ Cần Thơ hôm nay"])
+def test_the_weather_of_another_place_is_not_enough(own, index, question):
+    """Every page of a weather website has the names of all places in its menu. The one of Phú Thọ was enough for a question about Cần Thơ."""
+    menu = "Thời tiết Hà Nội. Thời tiết Cần Thơ. Thời tiết Phú Thọ. Nhiệt độ. Weather this weekend. "
+    put(index, "https://a.org/phu-tho", "Dự báo thời tiết Phú Thọ hôm nay", menu * 5 + "Ngày mai 10 °C, cuối tuần này 12 °C. " * 3, age=.1)
+    assert index.search(question) and not own.find(question, 6).enough
+    put(index, "https://a.org/can-tho", "Dự báo thời tiết Cần Thơ hôm nay | Weather", menu * 5 + "Ngày mai 24 °C, cuối tuần này 25 °C. " * 3, age=.1)
+    found = own.find(question, 6)
+    assert found.enough and found.results[0]["url"].endswith("/can-tho")
+
+
 def test_the_backup_can_be_off(own, index, monkeypatch):
     monkeypatch.setitem(state.SETTINGS, "search_backup", False)
     with pytest.raises(websearch.NothingToSearch, match="still empty"):

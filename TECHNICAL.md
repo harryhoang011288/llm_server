@@ -1938,6 +1938,8 @@ deleted either, because the file doesn't shrink. A page that has answered a ques
 - The page has what the question wants near its words (`web_wanted.py`): a temperature for the weather, a year for "when", an amount of money for a
   price or a wage, a large number for a population, "206 bones" for "how many bones". Else it is about the subject, but doesn't say it. For the
   weather, a rate or the price of gold, a page older than 36 hours doesn't count.
+- For the weather, the best page's title or address has the place, too (`elsewhere()`). On a weather website the page of every place has a menu
+  with all others, so the one of Phú Thọ looked good enough for Cần Thơ.
 - For something new, one of the best three pages is at most three days old.
 
 A website asked for by its name is enough, if it is well known: among the 100,000 most visited, or on that list and from a country of the wanted

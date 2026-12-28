@@ -14,6 +14,7 @@
 - Read a website that you add at once, also when the web index had met it before. It could take a week until its second page was read. The news of well-known websites also keeps coming after the first days.
 - Keep your web index when the disk is nearly full. With less than 2 GB free, the server deleted its pages until none was left.
 - Read websites that put their whole page into a form, as those made with ASP.NET do. A web search got no text from them, also when DuckDuckGo found them. Among them are tradingeconomics.com, qdnd.vn and vanban.chinhphu.vn.
+- Get the weather of the place that you ask for. When your web index had only read the pages of other provinces, the answer could have their temperatures. DuckDuckGo is asked then, as for anything else that the index doesn't have.
 - Read two parts of one website side by side, such as the CSS and the HTML pages of a documentation. The second waited until the first was done.
 - See in **Settings → Self-check** whether the web index works. Four times a day it looks for 20 of its own pages, and it says when its visits have stopped or a website that you added can't be read.
 - Lose no request when an update takes over at the very moment in which an app sends its next one on an open connection. It could end with “connection reset”.
