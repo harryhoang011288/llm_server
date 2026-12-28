@@ -21,9 +21,10 @@ from itertools import islice
 from urllib.parse import urljoin, urlsplit
 
 from . import robots, web_wikipedia
+from .extract import FileError
 from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, WIDE, WIKIPEDIA, WebIndex, inside
-from .web_pages import Entry, adult_host, clean_url, for_readers, other_language, read_list, read_page, unpacked
-from .websearch import BlockedAddress, safe_get
+from .web_pages import Entry, adult_host, clean_url, for_readers, is_pdf, other_language, read_list, read_page, read_pdf, unpacked
+from .websearch import PDF, PDF_BYTES, BlockedAddress, safe_get
 
 PAUSE = float(os.environ.get("LLM_CRAWL_PAUSE", 2))     # seconds between two visits to one host
 SPEEDS = {"slow": (4, 30), "normal": (16, 150), "fast": (64, 900)}       # visits at the same time, and in a minute
@@ -286,7 +287,7 @@ class Crawler:
             return (site["url"] == WIDE or inside(to, site["host"], site["path"])) and rules_for(self.index, to, self.agent).allow(to)
         _, fails, _ = self.index.host(host)
         try:
-            r = safe_get(url, headers, timeout=15, max_bytes=MOST_BYTES, allow=may_go)
+            r = safe_get(url, headers, timeout=15, max_bytes=PDF_BYTES if PDF.search(url) else MOST_BYTES, allow=may_go)
         except BlockedAddress:
             raise
         except Exception as e:
@@ -329,6 +330,8 @@ class Crawler:
             if str(e) != "None" and not wide:
                 self.index.note(sid, str(e))
             return self.later(pid, state, tries, now)
+        if is_pdf(r):       # in a process of its own
+            return self.read_pdf(site, r, pid, state, every, digest)
         with self.reading:
             return self.read(site, r, pid, url, state, depth, every, digest, tries, host, asked)
 
@@ -377,6 +380,24 @@ class Crawler:
         self.index.store(pid, found, every, r.headers.get("etag"), r.headers.get("last-modified"), mark)
         if front:
             self.index.note(sid, None)
+
+    def read_pdf(self, site, r, pid, state, every, digest):
+        now, mark = time.time(), hashlib.sha1(r.content).hexdigest()
+        if state == READ and mark == digest:
+            return self.again(pid, min((every or DAY) * 1.5, 60 * DAY), now)
+        try:
+            found = None if r.truncated or robots.keeps_out(",".join(r.headers.get_list("x-robots-tag"))) else read_pdf(r.content)
+        except FileError:
+            found = None
+        copy = self.index.reader().execute("SELECT 1 FROM pages WHERE digest=? AND id!=?", (mark, pid)).fetchone()
+        if copy or not found or site["url"] == WIDE and (found.adult or other_language(found, self.languages)):
+            return self.index.leave_out(pid, now + 180 * DAY)
+        if len(found.text) < 200:       # a scan: it stays known by its name
+            return self.put_off(pid, 1000, now + 180 * DAY)
+        if site["url"] != WIDE:
+            self.make_room(site)
+        near = self.index.reader().execute("SELECT near FROM pages WHERE id=?", (pid,)).fetchone()[0]
+        self.index.store(pid, found._replace(title=found.title or near or ""), 60 * DAY, r.headers.get("etag"), r.headers.get("last-modified"), mark)
 
     def links(self, site, found, depth, first, front, directives):
         """Notes where a page leads to."""

@@ -9,9 +9,9 @@ from typing import List, NamedTuple
 from .grounding import unaccented
 from .web_crawler import agent, rules_for, turned_away
 from .web_index import NoSites, WebIndex
-from .web_pages import read_page
+from .web_pages import is_pdf, read_page, read_pdf
 from .web_ranking import read_query, tokens, windows
-from .websearch import FULL_PAGE, safe_get
+from .websearch import FULL_PAGE, PDF, PDF_BYTES, safe_get
 
 # The best page is enough with this score, if its title has so much of the question or it is that much before the next one.
 GOOD, TITLED, AHEAD = 3.0, .5, .4
@@ -88,10 +88,11 @@ class OwnSearch:
                 return rules_for(self.index, url, name, timeout=3).allow(url)
             if not allowed(result["url"]):
                 return stored
-            r = safe_get(result["url"], headers={"User-Agent": name}, timeout=6, max_bytes=2_000_000, allow=allowed)
-            if r.status_code != 200 or turned_away(r) or "html" not in r.headers.get("content-type", "html"):
+            r = safe_get(result["url"], headers={"User-Agent": name}, timeout=6, max_bytes=PDF_BYTES if PDF.search(result["url"]) else 2_000_000, allow=allowed)
+            pdf = is_pdf(r)
+            if r.status_code != 200 or turned_away(r) or pdf and r.truncated or not pdf and "html" not in r.headers.get("content-type", "html"):
                 return stored
-            page = read_page(r.text, r.url_final)
+            page = read_pdf(r.content) if pdf else read_page(r.text, r.url_final)
         except Exception:
             return stored
         if len(page.text) < FULL_PAGE:      # it needs JavaScript

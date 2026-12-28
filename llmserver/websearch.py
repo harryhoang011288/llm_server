@@ -25,6 +25,7 @@ FULL_PAGE = 200       # characters; a page with less didn't really open ("turn o
 PAGES_WAIT = 6        # seconds to wait for the pages at most
 PAGES_GRACE = 2       # seconds that better results still get once READ_PAGES pages are in
 FULL_TEXT = 100_000   # characters of a page that are looked through
+PDF, PDF_BYTES = re.compile(r"\.pdf(?:$|[?#])", re.I), 10_000_000     # a longer one isn't read
 DDG_RETRY_PAUSE = float(os.environ.get("LLM_DDG_RETRY_PAUSE", 1.5))  # seconds before asking again after a bot check
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) llm-server/1.0"}
 _certificates = None
@@ -44,6 +45,16 @@ _SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
             ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
 _NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
 _ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
+
+
+def page_text(html: str) -> str:
+    """The text of a page from where its content starts, or what its scripts hold if it is put together by JavaScript."""
+    text = html_to_text(html, main=True)
+    if len(text) < FULL_PAGE:
+        from .web_scripts import text_in_scripts
+        hidden = text_in_scripts(html)
+        return f"{text}\n{hidden}".strip() if hidden else text
+    return text
 
 
 def html_to_text(html: str, main: bool = False) -> str:
@@ -344,10 +355,13 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
 
 def fetch_page_text(url: str) -> str:
     try:
-        r = safe_get(url, headers=UA, timeout=6, max_bytes=2_000_000)
+        r = safe_get(url, headers=UA, timeout=6, max_bytes=PDF_BYTES if PDF.search(url) else 2_000_000)
+        if r.status_code == 200 and r.content[:5] == b"%PDF-" and not r.truncated:
+            from .workers import web_pdf
+            return web_pdf(r.content, 5)[1]
         if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
             return ""
-        return html_to_text(r.text, main=True)
+        return page_text(r.text)
     except Exception:
         return ""
 

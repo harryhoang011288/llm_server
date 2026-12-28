@@ -234,7 +234,7 @@ class WebIndex:
                     self.db.execute("INSERT INTO hosts (host, known) VALUES (?, 1) ON CONFLICT(host) DO UPDATE SET known=known+1", (host,))
                 cur = self.db.execute("INSERT INTO pages (url, site, state, depth, rank, near, about, published, links, next_at) VALUES (?,?,0,?,?,?,?,?,?,?)",
                                       (url, site, depth, rank, words or None, about or None, published, int(count_links),
-                                       NEVER if url.lower().endswith(".pdf") else None))      # found by its name only
+                                       NEVER if wide and url.lower().endswith(".pdf") else None))     # found by its name, until somebody asks for it
                 self._words((cur.lastrowid, KNOWN, url, None, words, about, None), True)
                 new += 1
         return new
@@ -343,7 +343,7 @@ class WebIndex:
                 if site:
                     self.add_known(site["id"], [entry], 2, wide=site["url"] == WIDE)
             with self.lock, self.db:
-                self.db.executemany("UPDATE pages SET rank=-300 WHERE url=? AND state=0", [(e.url,) for e in found])
+                self.db.executemany("UPDATE pages SET rank=-300, next_at=NULL WHERE url=? AND state=0", [(e.url,) for e in found])
         except sqlite3.OperationalError:
             pass    # the crawler is storing something big
 
@@ -427,7 +427,7 @@ class WebIndex:
             if getattr(query, name):
                 limits += f" AND p.published {sign} ?"
                 values.append(getattr(query, name))
-        limits += " AND lower(p.url) LIKE '%.pdf'" if query.kind == "pdf" else " AND lower(p.url) NOT LIKE '%.pdf'"
+        limits += " AND lower(p.url) LIKE '%.pdf'" if query.kind == "pdf" else f" AND (p.state={READ} OR lower(p.url) NOT LIKE '%.pdf')"
         rows, fields = {}, "SELECT p.id, p.url, p.title, p.near, p.about, p.body, p.published, p.fetched, p.links, p.depth, p.next_at"
 
         def take(table, match, order, most=CANDIDATES):
@@ -472,7 +472,7 @@ def said(near, url):
 def _rank(url, depth):
     """The order of visits, lowest first: what is close to the start page comes early."""
     parts = urlsplit(url)
-    return depth * 10 + parts.path.count("/") * 2 + (15 if parts.query else 0) + (0 if for_readers(url) else 100)
+    return depth * 10 + parts.path.count("/") * 2 + (15 if parts.query else 0) + (0 if for_readers(url) else 100) + (20 if parts.path.lower().endswith(".pdf") else 0)
 
 
 def _newness(date, now):

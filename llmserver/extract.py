@@ -4,6 +4,7 @@ import math
 import re
 from typing import Optional
 
+from .accents import composed
 from .raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, check_zip, decode_text
 
 MAX_FILE_CHARS = 1_000_000
@@ -85,6 +86,26 @@ def pdf_pages(data: bytes, look=None, scans: Optional[list] = None) -> list:
     if not any(pages):
         raise NoPdfText("This PDF has no text layer (it may be a scan); it can't be read as text")
     return pages
+
+
+def web_pdf(data: bytes, pages: int = 60, characters: int = 100_000) -> tuple:
+    """(title, text) of the first pages of a PDF from the web. Scans have none: nothing is read by OCR here."""
+    from pypdf import PdfReader
+    try:
+        reader, out, size = PdfReader(io.BytesIO(data)), [], 0
+        title = " ".join(str((reader.metadata or {}).get("/Title") or "").split())
+        for page in reader.pages[:pages]:
+            out.append((page.extract_text() or "").strip())
+            size += len(out[-1])
+            if size > characters:
+                break
+    except Exception as e:
+        raise FileError(f"Could not read PDF: {e}") from e
+    text = composed("\n".join(x for x in out if x))
+    # Programs often write the name of the file there: "Microsoft Word - report_final.doc".
+    if len(title) < 8 or re.search(r"\.\w{2,4}$|^(?:microsoft|untitled|powerpoint)|[_/\\]", title, re.I):
+        title = next((line.strip() for line in text.split("\n")[:12] if 8 <= len(line.strip()) <= 150 and sum(c.isalpha() for c in line) > len(line) / 2), "")
+    return composed(title)[:200], text[:characters]
 
 
 def page_picture(filename: str, data: bytes, page: int) -> bytes:

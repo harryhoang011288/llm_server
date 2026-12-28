@@ -7,12 +7,14 @@ import secrets
 import sys
 
 from .accents import composed
-from .extract import extract_text, page_picture, MAX_FILE_CHARS, NoImageText, NoPdfText
+from .extract import extract_text, page_picture, web_pdf, MAX_FILE_CHARS, NoImageText, NoPdfText
 from .raw_files import MAX_FILE_BYTES
 from .workers import MEMORY
 
 
 def run(folder, request):
+    if request.get("web_pdf"):
+        return {"value": list(web_pdf((folder / "input").read_bytes()))}
     if "filename" in request:
         data = (folder / "input").read_bytes()
         if request.get("picture"):
