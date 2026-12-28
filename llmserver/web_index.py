@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from . import robots
 from .web_first import listed, places, unwanted
 from .web_pages import Entry, clean_url, for_readers, host_words, words_of
-from .web_ranking import Candidate, UNLISTED, focus, names_website, read_query, score, titled, tokens, weights, well_known
+from .web_ranking import Candidate, NEEDED, UNLISTED, focus, names_website, read_query, score, titled, tokens, weights, well_known
 
 KNOWN, READ, OUT = 0, 1, 2
 SIZES = {"small": (300, 30_000), "medium": (3_000, 300_000), "large": (30_000, 8_000_000)}     # pages read, addresses known
@@ -93,6 +93,7 @@ class WebIndex:
         self.lock = threading.RLock()       # for writing; readers have connections of their own
         self._readers = threading.local()
         self._counted = (0, 0, 0)           # when, pages read, addresses known
+        self._frequencies = {}
         self.db = self._open()
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
@@ -410,13 +411,22 @@ class WebIndex:
                  "page": c.text, "fetched": c.fetched, "published": c.published, "fixed": c.fixed, "score": round(points, 3),
                  "titled": round(titled(query, c, weight), 3), "named": names_website(query, c) and well_known(c)} for points, c in out]
 
+    def _frequency(self, db, words, table):
+        """On how many pages each word is. For a word of every tenth page SQLite needs 10 ms to say it, so that is remembered for some minutes."""
+        known, vocabulary, out = self._frequencies, table.replace("words", "vocabulary"), {}
+        for w in words:
+            out[w] = known.get((table, w)) or next((n for n, in db.execute(f"SELECT doc FROM {vocabulary} WHERE term=?", (w,))), 0)
+            if out[w] > 2000:
+                known[table, w] = out[w]
+        return out
+
     def _weights(self, db, words):
         """How rare each word is, among the pages or among the known addresses, wherever it's more common."""
         if time.time() - self._counted[0] > 600:
-            self._counted = (time.time(), *(db.execute(f"SELECT COUNT(*) FROM {t}_words_docsize").fetchone()[0] for t in ("read", "known")))
+            self._counted, self._frequencies = (time.time(), *(db.execute(f"SELECT COUNT(*) FROM {t}_words_docsize").fetchone()[0] for t in ("read", "known"))), {}
         out = {}
-        for total, table in zip(self._counted[1:], ("read", "known")):
-            in_pages = {w: n for w in words for n, in db.execute(f"SELECT doc FROM {table}_vocabulary WHERE term=?", (w,))}
+        for total, table in zip(self._counted[1:], ("read_words", "known_words")):
+            in_pages = {w: n for w, n in self._frequency(db, words, table).items() if n}
             for w, value in weights(words, max(total, 200, *in_pages.values()), in_pages).items():
                 out[w] = min(value, out.get(w, value))
         return out
@@ -443,15 +453,27 @@ class WebIndex:
             take("read_words", f'near : "{query.joined}"', "p.depth, p.links DESC", 10)
             take("known_words", f'near : "{query.joined}"', "p.depth, p.links DESC", 10)
         if query.words:
-            for table, vocabulary, order in (("read_words", "read_vocabulary", "bm25(read_words, 8, 4, 3, 1)"), ("known_words", "known_vocabulary", "bm25(known_words)")):
-                frequency = {w: next((n for n, in db.execute(f"SELECT doc FROM {vocabulary} WHERE term=?", (w,))), 0) for w in query.words}
+            weight = self._weights(db, query.words)
+            for table, order in (("read_words", "bm25(read_words, 8, 4, 3, 1)"), ("known_words", "bm25(known_words)")):
+                frequency = self._frequency(db, query.words, table)
                 # The rare words say most. A word that is on very many pages would only take long.
                 there = sorted((w for w in query.words if frequency[w]), key=frequency.get)
                 there = [w for i, w in enumerate(there) if not i or frequency[w] <= MANY]
+                # A page needs NEEDED of the query. One without any of these rarest words can't have that, so SQLite needn't look at it.
+                # That they stand in the search twice is good, too: they count more for the order.
+                must, left = [], sum(weight[w] for w in query.words if frequency[w])
+                if left < NEEDED * sum(weight.values()):
+                    continue
+                for w in sorted((w for w in query.words if frequency[w]), key=frequency.get):
+                    if left >= NEEDED * sum(weight.values()):
+                        must.append(w)
+                        left -= weight[w]
                 if there:
                     # Words side by side count as one more word: a Vietnamese word is often two of them, as in "dân số".
                     pairs = [f'"{a} {b}"' for a, b in zip(query.words, query.words[1:]) if a in there and b in there]
-                    take(table, " OR ".join([f'"{w}"' for w in there] + pairs), order)
+                    rest = " OR ".join([f'"{w}"' for w in there] + pairs)
+                    needed = " OR ".join(f'"{w}"' for w in must)
+                    take(table, f"({needed}) AND ({rest})", order)
         if query.recent:
             wanted = "AND p.id IN (SELECT rowid FROM read_words WHERE read_words MATCH ? UNION SELECT rowid FROM known_words WHERE known_words MATCH ?)" if query.words else ""
             match = [" AND ".join(f'"{w}"' for w in query.words)] * 2 if query.words else []

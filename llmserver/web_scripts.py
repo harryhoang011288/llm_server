@@ -12,7 +12,7 @@ _STATE = re.compile(r"__next_f|__NUXT__|__INITIAL|__PRELOADED|__APOLLO|__STATE|_
 _STRING = re.compile(r'"((?:[^"\\\\]|\\\\.){24,20000})"')
 _LD_TEXT = ("headline", "name", "description", "articleBody", "text", "recipeInstructions", "abstract")
 _NOSCRIPT, _NOSCRIPT_ENDS = re.compile(r"<noscript\b[^>]*>", re.I), re.compile(r"</noscript\s*>", re.I)
-_NO_WORDS = re.compile(r"[{}\\<>;=|]|https?://|^\s*[/.#@]|\b(?:function|return|const|webkit|px)\b")
+_NO_WORDS = re.compile(r"[{}\\<>;=|_*]|https?://|^\s*[/.#@]|\b(?:function|return|const|webkit|px)\b")
 _ENABLE = re.compile(r"javascript|cookies?\b|trình duyệt|browser", re.I)
 
 

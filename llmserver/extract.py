@@ -102,6 +102,10 @@ def web_pdf(data: bytes, pages: int = 60, characters: int = 100_000) -> tuple:
     except Exception as e:
         raise FileError(f"Could not read PDF: {e}") from e
     text = composed("\n".join(x for x in out if x))
+    # Some fonts don't say which letters their signs are: "9ӅYLӋFWKD\\ÿәL".
+    words = re.findall(r"[^\W\d]{3,}", text[:20_000])
+    if sum(bool(re.search(r"[\u0400-\u052f]", w)) and bool(re.search(r"[A-Za-z]", w)) for w in words) > len(words) / 10:
+        return "", ""
     # Programs often write the name of the file there: "Microsoft Word - report_final.doc".
     if len(title) < 8 or re.search(r"\.\w{2,4}$|^(?:microsoft|untitled|powerpoint)|[_/\\]", title, re.I):
         title = next((line.strip() for line in text.split("\n")[:12] if 8 <= len(line.strip()) <= 150 and sum(c.isalpha() for c in line) > len(line) / 2), "")
