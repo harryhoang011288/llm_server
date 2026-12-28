@@ -1830,7 +1830,11 @@ CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages 
 countries of the wanted languages first, and then along the links. That list alone begins with shops, sign-in pages, films and games. So the start
 list of `web_first.py` comes before it, with up to 400 pages of each website, and names such as `login.`, `sso.` or `portal.` come later.
 Of the 100,000 most visited websites, 4,079 are left out by their names: pornography, casinos and bets. Pages can say it of themselves, too.
-A page that a question needed and only the backup knew is read next.
+A page that a question needed and only the backup knew is read next, whatever the share of its website.
+
+A website of the wider web that has had its share still gets its news of the last three days, from its feed or as new links of its start page.
+Its oldest page gives up its text for each, but none that a question needed. When an admin adds a website that the wider web has met, its pages
+become those of the chosen website (`WebIndex.take_over()`), and its start page is read anew: only a first visit follows its links, feeds and sitemaps.
 
 **PDFs** of chosen websites are read, up to 10 MB and the first 60 pages, by `extract.web_pdf()` in a process of its own with little memory and
 20 seconds (`workers.web_pdf()`, two at a time, apart from the documents that people upload). Of the wider web they are known by their names, and read
@@ -1884,8 +1888,12 @@ no other names of articles.
 
 **How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
 `llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
-up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is. Every fetch goes through
+up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is, and what was read before stays. Every fetch goes through
 `safe_get()` (§5.7), so private addresses stay closed, also after a redirect.
+
+**Without a connection.** When a host doesn't answer, `Crawler.offline()` opens a connection to up to three websites that answered before, without asking
+them anything. If one of them answers, it's the host's fault. If none does, it is this server's: the page and its website stay as they are, visits stop, and it looks
+again every 20 seconds. The self-check says so meanwhile. (Before, each page that was due then lost its text and rested for 7 to 30 days.)
 
 **What a page costs.** About 10 KB on the disk for a read page and 0.23 KB for a known address (each page brings about 20 new ones), and
 0.1 MB of downloads. When the disk space from the settings is used up, or
@@ -1915,7 +1923,9 @@ With 541,000 Vietnamese articles, on four processors, each search in a thread of
 
 After a start the server reads the file ahead, if it fits into a third of the free memory, and asks itself ten questions (`warm()`).
 
-**Over months.** When the disk space is used up, pages with the highest `rank` go first. A page that has answered a question gets a low one
+**Over months.** When the disk space is used up, addresses and pages with the highest `rank` go first, and a new page is only read if it is more useful
+than the worst that is there. So a full index comes to rest instead of reading and deleting for ever. With less than 2 GB free on the disk nothing new is read, and nothing is
+deleted either, because the file doesn't shrink. A page that has answered a question gets a low rank
 (`USED`), so it stays. Four times a day the crawler's process looks for 20 of the pages by their titles (`test_itself()`), and the self-check
 (§26.2) warns when fewer than 60% are found.
 
