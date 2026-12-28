@@ -1880,8 +1880,8 @@ The weights were fitted on 640 questions with a known answer (Natural Questions 
 them. But a page needs 60% of the question, counted by how rare its words are (`NEEDED`). One without any of the rarest words can't have that, so
 those are put first: `("saigon" OR "founded") AND (all words and pairs)`. They then stand in the search twice and count more, which finds
 more, too: on 120 Vietnamese questions with 541,000 articles the answer was on one of the first six pages for 49%, and for 41% before. In
-English (160 questions, 108,593 articles) 79% and 78%. Each search comes in a thread of its own, so connections are kept for the next one, the
-file is mapped into the memory, and how common a common word is is remembered for ten minutes.
+English (160 questions, 108,593 articles) 80% and 78%. SQLite also takes 10 ms to say how common a very common word is, so that is remembered for
+ten minutes.
 
 SPEEDTABLE
 

@@ -13,7 +13,6 @@ import sqlite3
 import threading
 import time
 import zlib
-from contextlib import contextmanager
 from typing import List, Optional
 from urllib.parse import urlsplit
 
@@ -36,7 +35,6 @@ ROBOTS_KEEP = 86400
 NEVER = 4e9
 CANDIDATES = 60     # from each of the two word indexes
 MANY = 150_000      # pages with a word, from which on it isn't looked for beside rarer ones
-MAPPED, SPARE = 1 << 34, 16     # bytes of the file that SQLite reads without copying them, and connections that wait for the next question
 USED = -200         # the rank of a page that has answered a question
 SAME_HOST = 3       # results from one website, if others have some too
 
@@ -94,9 +92,8 @@ class WebIndex:
         os.makedirs(folder, exist_ok=True)
         self.folder, self.path = folder, os.path.join(folder, "index.db")
         self.lock = threading.RLock()       # for writing; readers have connections of their own
-        self._readers, self._spare = threading.local(), []
-        self._counted = (0, 0, 0)           # when, pages read, addresses known
-        self._frequencies = {}
+        self._readers = threading.local()
+        self._remembered, self._frequencies = 0, {}         # since when, and on how many pages the common words are
         self.db = self._open()
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
@@ -106,7 +103,6 @@ class WebIndex:
     def _open(self):
         db = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
         db.execute("PRAGMA synchronous=NORMAL")
-        db.execute(f"PRAGMA mmap_size={MAPPED}")
         return db
 
     def reader(self):
@@ -114,24 +110,6 @@ class WebIndex:
         if not getattr(self._readers, "db", None):
             self._readers.db = self._open()
         return self._readers.db
-
-    @contextmanager
-    def reading(self):
-        """A connection from the last question for this one: each comes in a thread of its own, and a new connection knows nothing yet."""
-        if getattr(self._readers, "db", None):
-            yield self._readers.db
-            return
-        try:
-            db = self._spare.pop()
-        except IndexError:
-            db = self._open()
-        self._readers.db = db
-        try:
-            yield db
-        finally:
-            self._readers.db = None
-            if len(self._spare) < SPARE:
-                self._spare.append(db)
 
     # ------------------------------------------------------------------ websites
     def set_sites(self, sites: List[dict], wide: bool = False, wikipedia=()):
@@ -443,11 +421,7 @@ class WebIndex:
     # ------------------------------------------------------------------ search
     def search(self, text: str, n: int = 6, recent: bool = False) -> List[dict]:
         """The best pages for a query: [{title, url, snippet, page: its stored text, fetched, published}]. Raises NoSites."""
-        with self.reading() as db:
-            return self._search(db, text, n, recent)
-
-    def _search(self, db, text, n, recent):
-        query = read_query(text)
+        db, query = self.reader(), read_query(text)
         query = query._replace(recent=query.recent or recent)
         if not db.execute("SELECT 1 FROM pages LIMIT 1").fetchone():
             raise NoSites("this server's own web index is still empty. An admin starts it under Settings, Tools and web search")
@@ -485,22 +459,14 @@ class WebIndex:
                 known[table, w] = out[w]
         return out
 
-    def _count(self, db=None):
-        """How many pages there are takes a while with millions of them."""
-        db = db or self.reader()
-        self._counted, self._frequencies = (time.time(), *(db.execute(f"SELECT COUNT(*) FROM {t}_words_docsize").fetchone()[0] for t in ("read", "known"))), {}
-
     def _weights(self, db, words):
         """How rare each word is, among the pages or among the known addresses, wherever it's more common."""
-        if not self._counted[0] or self._counted[1] < 1000 and time.time() - self._counted[0] > 5:
-            self._count(db)
-        elif time.time() - self._counted[0] > 600:      # nobody waits for it
-            self._counted = (time.time(), *self._counted[1:])
-            threading.Thread(target=self._count, daemon=True, name="web-count").start()
+        if time.time() - self._remembered > 600:
+            self._remembered, self._frequencies = time.time(), {}
         out = {}
-        for total, table in zip(self._counted[1:], ("read_words", "known_words")):
+        for table in ("read_words", "known_words"):
             in_pages = {w: n for w, n in self._frequency(db, words, table).items() if n}
-            for w, value in weights(words, max(total, 200, *in_pages.values()), in_pages).items():
+            for w, value in weights(words, max(_rows(db, table), 200, *in_pages.values()), in_pages).items():
                 out[w] = min(value, out.get(w, value))
         return out
 
@@ -556,6 +522,17 @@ class WebIndex:
                 rows.setdefault(row[0], row)
         return [Candidate(r[0], r[1], r[2] or "", r[3] or "", r[4] or "", zlib.decompress(r[5]).decode() if r[5] else "", *r[6:9], r[9] or 0,
                           words_of(r[1]), host_words(urlsplit(r[1]).netloc), fixed=bool(r[5]) and r[10] == NEVER) for r in rows.values()]
+
+
+def _rows(db, table) -> int:
+    """How many pages a word index has. SQLite keeps that number at the start of a record of its own (fts5, "averages"). Counting them reads
+    megabytes from all over the file, which takes 16 seconds after a start with a slow disk."""
+    row, n = db.execute(f"SELECT block FROM {table}_data WHERE id=1").fetchone(), 0
+    for byte in (row and row[0] or b"")[:8]:
+        n = n << 7 | byte & 127
+        if byte < 128:
+            break
+    return n
 
 
 def _rules(text):

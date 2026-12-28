@@ -29,9 +29,7 @@ def index(tmp_path):
 
 
 def test_many_questions_at_once(index):
-    wrong, made = [], []
-    open_ = index._open
-    index._open = lambda: made.append(1) or open_()
+    wrong = []
 
     def ask(n):
         found = index.search(f"old {WORDS[n % 20]} {WORDS[(n // 20 + n + 1) % 20]} number {n}")
@@ -41,21 +39,19 @@ def test_many_questions_at_once(index):
         threads = [threading.Thread(target=ask, args=(n,)) for n in range(start, start + 12)]
         [t.start() for t in threads]
         [t.join() for t in threads]
-    assert not wrong and len(made) <= 12 and len(index._spare) <= web_index.SPARE        # connections are used again
-    with index.reading() as db, index.reading() as same:
-        assert db is same is index.reader()
+    assert not wrong
 
 
 def test_pages_without_the_rare_words_are_not_looked_at(index):
-    asked = []
-    with index.reading() as db:
-        class Watched:
-            def execute(self, sql, *values):
-                asked.append(values[0][0] if "MATCH ?" in sql else "")
-                return db.execute(sql, *values)
-        index._readers.db = Watched()
-        assert index.search("old castle number 87 summer")[0]["url"] == "https://a.org/87"
-        index._readers.db = db
+    asked, db = [], index.reader()
+
+    class Watched:
+        def execute(self, sql, *values):
+            asked.append(values[0][0] if "MATCH ?" in sql else "")
+            return db.execute(sql, *values)
+    index._readers.db = Watched()
+    assert index.search("old castle number 87 summer")[0]["url"] == "https://a.org/87"
+    index._readers.db = db
     match = next(a for a in asked if a.startswith("("))
     needed, _, rest = match.partition(") AND (")
     assert '"87"' in needed and '"old"' not in needed and '"old"' in rest
@@ -88,7 +84,8 @@ def test_it_tests_itself(index, tmp_path):
     test = index.test_itself()
     assert test["asked"] == test["found"] == 20 and time.time() - test["at"] < 60
     index.warm()
-    assert index._counted[1] == 400
+    assert web_index._rows(index.reader(), "read_words") == index.reader().execute("SELECT COUNT(*) FROM read_words_docsize").fetchone()[0] == 400
+    assert web_index._rows(index.reader(), "known_words") == 0
     with index.lock, index.db:      # its words are lost
         index.db.execute("INSERT INTO read_words (read_words) VALUES ('delete-all')")
     assert index.test_itself()["found"] == 0
