@@ -343,6 +343,7 @@ def register(app, deps):
             lambda: sc.check_tools(shared.TOOLS),
             lambda: sc.check_database(shared.DATABASE),
             lambda: sc.check_web_index(shared.OWN_SEARCH),
+            lambda: sc.check_backup_search(shared.OWN_SEARCH, shared.SETTINGS.get("search_backup", True)),
         ])
         return {"checks": checks, "time": time.time(),
                 "summary": next((s for s in ("fail", "warn") if any(c["status"] == s for c in checks)), "ok")}

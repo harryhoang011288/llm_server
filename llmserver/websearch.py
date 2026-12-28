@@ -116,6 +116,21 @@ class SearchBlocked(Exception):
     """The search engine answered with a bot check, not results (usually passes on a retry)."""
 
 
+class Found(list):
+    """Results. `missing` says why the backup added nothing, although the own index found too little."""
+    missing = ""
+
+
+def why(error) -> str:
+    return "DuckDuckGo turned this search away, because it takes the server for a program" if isinstance(error, SearchBlocked) else "the backup search engine couldn't be asked"
+
+
+def count(engine, outcome):
+    """For Settings and the self-check: how often the backup answers, turns this server away or fails."""
+    if shared.OWN_SEARCH:
+        shared.OWN_SEARCH.count(engine, outcome)
+
+
 def search_brave(query: str, key: str, n: int = 5, *, country="", language="") -> List[dict]:
     import httpx
     params = {"q": query, "count": n}
@@ -368,17 +383,24 @@ def search_backup(query: str, **region) -> List[dict]:
     if key:
         try:
             results = [dict(r, source="brave") for r in search_brave(query, key, **region)]
+            count("brave", "answered")
         except Exception as e:
+            count("brave", "failed")
             print("Brave search failed, using DuckDuckGo:", e)
     if not results:
         import httpx
         try:
-            results = search_ddg(query, **region)
-        except (SearchBlocked, httpx.ConnectError, httpx.ConnectTimeout):
-            # A bot check, or a connection that didn't open (about 1 in 7 in testing), usually works
-            # a moment later; anything else (a timeout mid-answer, an HTTP error) is reported as is.
-            time.sleep(DDG_RETRY_PAUSE)
-            results = search_ddg(query, **region)
+            try:
+                results = search_ddg(query, **region)
+            except (SearchBlocked, httpx.ConnectError, httpx.ConnectTimeout):
+                # A bot check, or a connection that didn't open (about 1 in 7 in testing), usually works
+                # a moment later; anything else (a timeout mid-answer, an HTTP error) is reported as is.
+                time.sleep(DDG_RETRY_PAUSE)
+                results = search_ddg(query, **region)
+        except Exception as e:
+            count("duckduckgo", "refused" if isinstance(e, SearchBlocked) else "failed")
+            raise
+        count("duckduckgo", "answered")
         results = [dict(r, source="duckduckgo") for r in results]
     return results
 
@@ -406,7 +428,9 @@ def search_one(query: str, plain: str = "", **region) -> List[dict]:
         if not (found and found.results):
             raise
         print("The backup search failed:", e)
-        others = []
+        others = Found(found.results)
+        others.missing = why(e)
+        return others
     # What the own index found wasn't enough, so it comes after.
     there = {r["url"].rstrip("/") for r in others}
     return others + [r for r in found.results if r["url"].rstrip("/") not in there] if found else others
@@ -457,7 +481,8 @@ def web_search(queries) -> List[dict]:
         errors = [e for _, e in done if e is not None]
         if len(errors) == len(done):
             raise errors[0]
-        results, seen = [], set()
+        results, seen = Found(), set()
+        results.missing = next((getattr(f, "missing", "") or e and why(e) for f, e in done if e or getattr(f, "missing", "")), "")
         for i in range(max(len(f) for f, _ in done)):
             for f, _ in done:
                 if i < len(f) and f[i]["url"] not in seen and len(results) < MAX_RESULTS:
@@ -475,11 +500,13 @@ def web_search(queries) -> List[dict]:
             others = together(search_dated)
             there = {r["url"].rstrip("/") for r in others}
             results = (others + [results[i] for i in texts if results[i]["url"].rstrip("/") not in there])
-            results = (named + [r for r in results if not named or r["url"] != named[0]["url"]])[:MAX_RESULTS]
+            results = Found((named + [r for r in results if not named or r["url"] != named[0]["url"]])[:MAX_RESULTS])
+            results.missing = others.missing
             texts = read_pages(results, recent)
             parts = best_parts(questions, results, texts)
         except Exception as e:
             print("The backup search failed:", e)
+            results.missing = why(e)
     for i, text in parts.items():
         results[i]["text"] = text
         if results[i].get("source") == "index":

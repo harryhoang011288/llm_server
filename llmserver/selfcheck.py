@@ -367,6 +367,27 @@ def check_web_index(own) -> Optional[dict]:
     return item("web_index", name, "ok", " ".join(said))
 
 
+def check_backup_search(own, wanted=True) -> Optional[dict]:
+    """Whether the search engine that the web search falls back on answers this server. DuckDuckGo turns some away: whole networks, or for a while."""
+    if not own or not wanted:
+        return None
+    try:
+        now = own.index.searches("duckduckgo", 2)
+    except Exception:
+        return None     # check_web_index says what is wrong with the file
+    asked, bad = sum(now.values()), max(now["refused"], now["failed"])
+    if not asked:
+        return None
+    said = f"DuckDuckGo answered {now['answered']} of {asked} searches since yesterday."
+    if bad < 3 or bad < asked / 2:
+        return item("backup_search", "Backup search", "ok", said)
+    if now["refused"] >= now["failed"]:
+        return item("backup_search", "Backup search", "warn", said + " It asks this server to prove that it is a human, so only your own web index answers.",
+                    "It often passes after some hours. Wikipedia in the web index answers most questions about facts, and a Brave Search key takes DuckDuckGo's place. "
+                    "Both are in Settings > Tools and web search > Web search.")
+    return item("backup_search", "Backup search", "warn", said + " It couldn't be reached.", "Check this computer's internet connection, and whether it may open html.duckduckgo.com.")
+
+
 def run_all(checks: List[Callable[[], Optional[dict]]]) -> List[dict]:
     """Runs each check; a check that crashes becomes a warning instead of breaking the page."""
     out = []

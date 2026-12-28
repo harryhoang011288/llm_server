@@ -14,6 +14,7 @@ import threading
 import time
 import zlib
 from collections import Counter
+from contextlib import suppress
 from typing import List, Optional
 from urllib.parse import urlsplit
 
@@ -45,6 +46,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS sites (id INTEGER PRIMARY KEY, start TEXT UNIQUE, host TEXT, path TEXT, size TEXT, added REAL,
     note TEXT, seen REAL, gone INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS backup (day INTEGER, engine TEXT, outcome TEXT, searches INTEGER, PRIMARY KEY (day, engine, outcome)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS hosts (host TEXT PRIMARY KEY, robots TEXT, robots_at REAL, fails INTEGER DEFAULT 0, wait_until REAL DEFAULT 0,
     known INTEGER DEFAULT 0, pages INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS fame (host TEXT PRIMARY KEY, visits INTEGER) WITHOUT ROWID;
@@ -136,6 +138,18 @@ class WebIndex:
 
     def options(self) -> dict:
         return {k: json.loads(v) for k, v in self.reader().execute("SELECT name, value FROM settings")}
+
+    def count_search(self, engine: str, outcome: str):
+        """Notes that the backup search engine answered a search, refused it or failed. Kept for a month, without what was searched."""
+        day = int(time.time() // 86400)
+        with suppress(sqlite3.OperationalError), self.lock, self.db:        # the crawler is storing something big: one search isn't counted
+            self.db.execute("INSERT INTO backup VALUES (?,?,?,1) ON CONFLICT(day, engine, outcome) DO UPDATE SET searches=searches+1", (day, engine, outcome))
+            self.db.execute("DELETE FROM backup WHERE day<?", (day - 31,))
+
+    def searches(self, engine: str, days: int = 7) -> dict:
+        """{"answered", "refused", "failed"}: the searches that the backup got in the last days, today included."""
+        found = dict(self.reader().execute("SELECT outcome, SUM(searches) FROM backup WHERE engine=? AND day>? GROUP BY outcome", (engine, time.time() // 86400 - days)))
+        return {outcome: found.get(outcome, 0) for outcome in ("answered", "refused", "failed")}
 
     def sites(self) -> List[dict]:
         rows = self.reader().execute("SELECT id, start, host, path, size, note, seen, gone FROM sites ORDER BY id").fetchall()

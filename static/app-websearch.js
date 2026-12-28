@@ -60,6 +60,7 @@ function showWebIndex(j) {
   $("webBackupName").textContent = engine;
   $("webBackup").checked = j.backup;
   $("webBackupTitle").textContent = started ? "When the index finds too little" : "Search engine";
+  showWebBackup(engine, j);
   if (!started) return;
   const size = j.bytes >= 1e9 ? (j.bytes / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(j.bytes / 1e6)) + " MB";
   $("webState").textContent = `${count(j.read)} pages read, ${count(j.known - j.read)} more known by their links. ${size} of ${j.max_gb} GB.` +
@@ -73,6 +74,13 @@ function showWebIndex(j) {
     if (document.activeElement !== $(id)) $(id).value = value;
   $("webSites").replaceChildren(...j.sites.map(webSite));
   j.topic_lists.forEach(showWebTopic);
+}
+function showWebBackup(engine, j) {
+  const { answered, refused, failed } = j.backup_week, asked = answered + refused + failed, times = n => n === 1 ? "once" : `${n.toLocaleString()} times`;
+  $("webBackupNote").hidden = !asked || !j.backup;
+  $("webBackupNote").textContent = `In the last 7 days ${engine} answered ${answered.toLocaleString()} of ${asked.toLocaleString()} searches.` +
+    (refused ? ` It took this server for a program ${times(refused)}, and gave it nothing.` : "") + (failed ? ` It couldn’t be reached ${times(failed)}.` : "") +
+    (refused > asked / 5 ? " Wikipedia in your index or a Brave key helps then." : "");
 }
 // A row stays while its numbers change, so that a switch in use keeps the focus.
 function showWebTopic(topic) {
