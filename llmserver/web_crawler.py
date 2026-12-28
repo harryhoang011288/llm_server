@@ -22,10 +22,10 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import islice
 from urllib.parse import urljoin, urlsplit
 
-from . import robots, web_wikipedia
+from . import robots, web_head_start, web_wikipedia
 from .extract import FileError
 from .web_first import listed, start_list, unwanted
-from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, WIDE, WIKIPEDIA, WebIndex, inside
+from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, USED, WIDE, WIKIPEDIA, WebIndex, inside
 from .web_pages import Entry, clean_url, for_readers, is_pdf, other_language, read_list, read_page, read_pdf, unpacked
 from .websearch import PDF, PDF_BYTES, BlockedAddress, UnknownHost, resolve_public, safe_get
 
@@ -257,7 +257,7 @@ class Crawler:
                     if work == self.visit:
                         self.put_off(row[0], 60, wait)
                     continue
-                if work == self.visit and row[2] == KNOWN and row[-1] > -300 and now - (row[-2] or 0) > NEWS and self.had_its_share(host):
+                if work == self.visit and row[2] == KNOWN and row[-1] >= USED and now - (row[-2] or 0) > NEWS and self.had_its_share(host):
                     self.put_off(row[0], 1000, now + 90 * DAY)
                     continue
                 self.ready[host] = now + PAUSE
@@ -272,12 +272,13 @@ class Crawler:
         return self.index.read_there(host) >= self.index.fame(host)[1]
 
     def refill(self, sid, now):
-        """More pages of the wider web to choose from. Two of a host at most: the others can go meanwhile."""
+        """More pages of the wider web to choose from. Two of a host at most: the others can go meanwhile. Of those that questions need
+        or that a new index begins with, more, because this is only called again when all have had their turn."""
         db, there = self.index.reader(), Counter(host for _, _, host in self.waiting)
 
-        def add(work, row, url):
+        def add(work, row, url, most=2):
             host = urlsplit(url).netloc
-            if row[0] in self.queued or host in self.busy or there[host] >= 2:
+            if row[0] in self.queued or host in self.busy or there[host] >= most:
                 return 0
             there[host] += 1
             self.queued.add(row[0])
@@ -287,6 +288,11 @@ class Crawler:
             self.add_lists({"id": sid}, [(TOP_LIST, "top", None)])
             if START_LIST:
                 self.index.add_known(sid, [Entry(f"https://{host}/") for host in start_list(self.languages)], 0, wide=True, languages=self.languages)
+        # Also in an index from before this list, or when another language is wanted: what it has read already stays as it is.
+        if START_LIST and self.options.get("head_start") != (edition := " ".join([web_head_start.EDITION, *self.languages])):
+            self.index.read_first(web_head_start.pages(self.languages))
+            self.index.set_options(head_start=edition)
+            self.options["head_start"] = edition
         for row in db.execute("SELECT url, kind, etag, modified, every FROM lists WHERE site=? AND next_at<=? ORDER BY kind='top' DESC, next_at LIMIT 100", (sid, now)):
             add(self.read_list, row, row[0])
         for state in (READ, OUT):
@@ -298,7 +304,7 @@ class Crawler:
         while not self.full and added < 200 and seen < 10_000:      # a news website can have hundreds that come first
             rows = db.execute(PAGE + "WHERE site=? AND state=? AND (next_at IS NULL OR next_at<=?) AND rank<? ORDER BY rank LIMIT 2000 OFFSET ?",
                               (sid, KNOWN, now, 1e9 if better is None else better, seen)).fetchall()
-            added += sum(add(self.visit, row, row[1]) for row in rows)
+            added += sum(add(self.visit, row, row[1], 20 if row[-1] < USED else 2) for row in rows)
             seen += 2000
             if len(rows) < 2000:
                 break

@@ -1,12 +1,13 @@
 """Which websites of the wider web come first, and which never. And the ready lists of websites for a topic."""
+import re
 import threading
 import time
 
 import pytest
 
-from llmserver import selfcheck, web_answers, web_crawler, web_first, web_settings, web_topics
+from llmserver import selfcheck, web_answers, web_crawler, web_first, web_head_start, web_settings, web_topics
 from llmserver.web_index import SIZES, WebIndex, address
-from llmserver.web_pages import Entry
+from llmserver.web_pages import Entry, clean_url
 
 
 @pytest.mark.parametrize("host", ["www.xvideos.com", "x-x-x.tube", "sexy.vn:8080", "javdb.com", "www.njav.tv", "literotica.com", "vn.skokka.com", "www.bet365.com.au", "bet30.fans",
@@ -36,6 +37,7 @@ def test_the_order_of_visits():
 def test_the_start_list_comes_first(tmp_path, monkeypatch):
     monkeypatch.setattr(web_crawler, "START_LIST", True)
     monkeypatch.setattr(web_crawler, "start_list", lambda languages: ["vnexpress.net", "britannica.com"])
+    monkeypatch.setattr(web_crawler.web_head_start, "pages", lambda languages: [])
     index = WebIndex(str(tmp_path))
     index.set_sites([], wide=True)
     wide = index.sites()[0]
@@ -92,3 +94,64 @@ def test_many_chosen_websites_leave_visits_for_the_wider_web(tmp_path, monkeypat
     assert given.count("*") == 10
     crawler.options = {"paused": True}
     assert not crawler.next_work()
+
+
+def test_a_new_index_begins_with_pages_that_answer_common_questions(tmp_path, monkeypatch):
+    monkeypatch.setattr(web_crawler, "START_LIST", True)
+    monkeypatch.setattr(web_crawler, "start_list", lambda languages: ["news.example"])
+    pages = {"vi": ["https://a.org/vi-1", "https://a.org/vi-2", "https://docs.b.org/vi-3"], "en": ["https://a.org/en-1", "https://c.org/en-2"]}
+    monkeypatch.setattr(web_crawler.web_head_start, "pages", lambda languages: [u for x in ("vi", "en") if x in languages for u in pages[x]])
+    index = WebIndex(str(tmp_path))
+    web_settings.apply(index, web_settings.clean({"wide": True, "languages": ["vi"], "sites": ["b.org"]}))
+    chosen, wide = index.sites()
+    index.add_known(wide["id"], [Entry(f"https://a.org/{n}") for n in range(99)], 1, wide=True)       # it is met already, with all the addresses that it may have
+    with index.db:
+        index.db.execute("UPDATE pages SET next_at=4e9, rank=999 WHERE url='https://a.org/1'")
+        index.db.execute("UPDATE hosts SET pages=3 WHERE host='a.org'")      # and its share is read
+    index.wanted_now([{"url": "https://d.org/needed", "title": "What somebody asked for"}])
+
+    def order(crawler):
+        crawler.options, crawler.sites = index.options(), index.sites()
+        crawler.add_lists(wide, [(web_crawler.TOP_LIST, "top", None)])
+        with index.db:
+            index.db.execute("UPDATE lists SET next_at=4e9")
+        crawler.refill(wide["id"], time.time())
+        return [url for url, in index.db.execute("SELECT url FROM pages WHERE state=0 AND rank<-200 AND site=? ORDER BY rank", (wide["id"],))]
+    crawler = web_crawler.Crawler(index, threading.Event())
+    assert order(crawler) == ["https://d.org/needed", *pages["vi"][:2]]
+    assert index.db.execute("SELECT site FROM pages WHERE url LIKE '%vi-3'").fetchone() == (chosen["id"],)
+    crawler.ready, urls = {}, []
+    while work := crawler.next_wide(wide):
+        urls.append(work[3][1])
+        crawler.ready = {}
+    assert urls[:3] == ["https://d.org/needed", *pages["vi"][:2]] and "https://a.org/2" not in urls      # the share holds for all others
+    # It is done once, and again for another language.
+    with index.db:
+        index.db.execute("DELETE FROM pages WHERE url LIKE '%vi-1'")
+    assert order(web_crawler.Crawler(index, threading.Event())) == ["https://d.org/needed", "https://a.org/vi-2"]
+    index.set_options(languages=["vi", "en"])
+    assert order(web_crawler.Crawler(index, threading.Event())) == ["https://d.org/needed", *pages["vi"][:2], *pages["en"]]
+
+
+def test_the_head_start_does_not_wait_for_other_websites(tmp_path):
+    """Of a website with 70 of these pages only two were read, and then 200 others came first."""
+    index = WebIndex(str(tmp_path))
+    index.set_sites([], wide=True)
+    wide = index.sites()[0]
+    index.read_first([f"https://big.org/{n}" for n in range(30)])
+    index.add_known(wide["id"], [Entry(f"https://other.org/{n}") for n in range(9)], 1, wide=True)
+    crawler = web_crawler.Crawler(index, threading.Event())
+    crawler.sites = index.sites()
+    crawler.add_lists(wide, [(web_crawler.TOP_LIST, "top", None)])
+    with index.db:
+        index.db.execute("UPDATE lists SET next_at=4e9")
+    crawler.refill(wide["id"], time.time())
+    assert [host for _, _, host in crawler.waiting].count("big.org") == 20 and [host for _, _, host in crawler.waiting].count("other.org") == 2
+
+
+def test_the_head_start_has_only_addresses():
+    vietnamese, english, both = (web_head_start.pages(x) for x in (["vi"], ["en"], []))
+    assert both[:2] == [vietnamese[0], english[0]] and set(both) == set(vietnamese) | set(english) and len(both) == len(set(both)) > 1000
+    for url in both:
+        host = url.split("/")[2]
+        assert url == clean_url(url) and not web_first.unwanted(host) and "wikipedia" not in host and not re.search(r"[?&](?:key|token|session|sid)=", url)

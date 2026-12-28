@@ -171,7 +171,7 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
-| `web_index.py`, `web_crawler.py`, `web_first.py`, `web_topics.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_index.py`, `web_crawler.py`, `web_first.py`, `web_topics.py`, `web_head_start.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
 | `web_wanted.py` | `wanted()`, `says()` | What kind of thing a question wants to know (a price, a year), and whether a text says it. |
 | `web_text.py` | `html_to_text()`, `page_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
 | `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
@@ -1820,6 +1820,7 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 | `robots.py` | robots.txt by RFC 9309 (`*`, `$`, the longest rule wins), `Crawl-delay`, `noindex`, `nosnippet`, and `Content-Signal`: a website that says `search=no` or `ai-input=no` isn't read |
 | `web_first.py` | A start list of 150 websites that answer questions, in English and Vietnamese, and what the name of a website says: pornography and gambling (never), sign-in pages and programs (late), other languages (last) |
 | `web_topics.py` | Topics that an admin switches on, each a ready list of websites that are then read as if they had been chosen one by one |
+| `web_head_start.py` | The addresses of pages that answer common questions, in English and Vietnamese. `tools/make_head_start.py` makes it from the questions in `tools/head_start_questions.tsv` |
 | `web_pages.py` | A page's title, text, date, links and canonical address; PDFs; feeds and sitemaps |
 | `web_scripts.py` | The text that a page of JavaScript carries as data. Nothing is run |
 | `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
@@ -1836,6 +1837,12 @@ countries of the wanted languages first, and then along the links. That list alo
 list of `web_first.py` comes before it, with up to 400 pages of each website, and names such as `login.`, `sso.` or `portal.` come later.
 Of the 100,000 most visited websites, 4,079 are left out by their names: pornography, casinos and bets. Pages can say it of themselves, too.
 A page that a question needed and only the backup knew is read next, whatever the share of its website.
+
+**The head start.** Before all of that, except pages that a question needed, an index of the wider web reads the pages of `web_head_start.py`
+(`WebIndex.read_first()`): the first results of DuckDuckGo for 474 questions that people often ask, such as "cách tính lương tăng ca" or "excel vlookup example", with the
+best page of every question before the second of any. Only addresses are in the program, no texts. An index from before the list reads them too, and those of
+another language once that is wanted (option `head_start`). They stay when the index is full, like pages that have answered a question.
+Wikipedia, videos, shops and websites that need an account were left out, and so was what the crawler couldn't read.
 
 A website of the wider web that has had its share still gets its news of the last three days, from its feed or as new links of its start page.
 Its oldest page gives up its text for each, but none that a question needed. When an admin adds a website that the wider web has met, its pages

@@ -38,6 +38,7 @@ NEVER = 4e9
 CANDIDATES = 60     # from each of the two word indexes
 MANY = 150_000      # pages with a word, from which on it isn't looked for beside rarer ones
 USED = -200         # the rank of a page that has answered a question
+HEAD_START = -250   # of the first page that a new index reads. All of them stay below USED
 SAME_HOST = 3       # results from one website, if others have some too
 
 SCHEMA = """
@@ -394,6 +395,19 @@ class WebIndex:
                 self.db.executemany(f"UPDATE pages SET rank={USED} WHERE url=? AND state={READ} AND rank>{USED}", [(url,) for url in used])
         except sqlite3.OperationalError:
             pass    # the crawler is storing something big
+
+    def read_first(self, urls: List[str]):
+        """Pages for a new index to begin with (web_head_start.py), in this order. Only those that questions needed come before them."""
+        sites = [s for s in self.sites() if not s["gone"] and s["size"] != WIKIPEDIA]
+        for at in range(0, len(urls), 200):       # a lot at a time: others write to the file, too
+            ranks = []
+            for i, url in enumerate(urls[at:at + 200], at):
+                site = next((s for s in sites if s["url"] != WIDE and inside(url, s["host"], s["path"])), None) or next((s for s in sites if s["url"] == WIDE), None)
+                if site:
+                    self.add_known(site["id"], [Entry(url)], 2, wide=site["url"] == WIDE, needed=True)
+                    ranks.append((HEAD_START + 40 * i / len(urls), url))
+            with self.lock, self.db:
+                self.db.executemany("UPDATE pages SET rank=min(rank, ?), next_at=NULL WHERE url=? AND state=0", ranks)
 
     def delete_some(self, site: int, most=500, state=None) -> int:
         """Deletes pages of a website, the least useful first. Returns how many."""
