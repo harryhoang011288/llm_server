@@ -142,6 +142,12 @@ class WebSearch(Lookup):
             parts.append(f"[{n}] {r['title']}\nURL: {r['url']}{day}\n{body}")
             results.append({"n": n, "title": r["title"], "url": r["url"], **({"source": r["source"]} if r.get("source") else {}),
                             **({"passage": body[:PAGES_TEXT + 300]} if self.reply.policy else {})})
+        missing = getattr(value, "missing", "")
+        if missing and parts:
+            alone = all(r.get("source") == "index" for r in value)      # else one of two searches was answered
+            event["note"] = missing if alone else f"One of the searches is missing: {missing}"
+            parts.append(f"Note: {event['note']}. " + ("These pages are only from this server's own web index. " if alone else "") +
+                         "If they don't have the answer, say so, and say that the web search was incomplete.")
         return "\n\n".join(parts) or ("No results found. Say the search provided no evidence. "
                                       "Do not invent a citation."), results
 

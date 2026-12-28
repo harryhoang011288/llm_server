@@ -51,9 +51,10 @@ def register(app, deps):
             topics.append({"id": name, "title": topic.title, "about": topic.about, "on": on, "websites": urls, "read": sum(reads), "websites_read": sum(n > 0 for n in reads),
                            "pages": topic.pages, "gb": round(topic.pages * web_topics.PAGE_KB / 1e6, 1)})
         chosen = {s["url"] for s in now["sites"]}
+        engine = "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo"
         return {**now, "sites": [s for url, s in sites.items() if url in chosen], "topic_lists": topics,
                 "wider_web": wide or None, "wikipedia_files": wikipedia, "read": read, "known": known, "bytes": web.bytes(),
-                "backup_engine": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo"}
+                "backup_engine": engine, "backup_week": web.searches(engine)}
 
     @app.post("/api/search")
     def set_search(body: dict, request: Request):
