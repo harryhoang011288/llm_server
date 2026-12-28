@@ -12,6 +12,7 @@ from typing import Callable, Dict, List, Optional
 
 from . import state as shared
 from .grounding import identifiers, normalize, patterns
+from .web_text import FULL_PAGE, html_to_text
 
 
 BRAVE_ENDPOINT = os.environ.get("BRAVE_ENDPOINT", "https://api.search.brave.com/res/v1/web/search")
@@ -21,7 +22,6 @@ MAX_QUERIES = 2       # searches per web_search call
 MAX_RESULTS = 6       # results given to the model per call (both queries together)
 READ_PAGES = 3        # so many pages with text are waited for
 PAGES_TEXT = 4500     # characters that the model gets of all pages together: the pieces that say most (web_parts.py)
-FULL_PAGE = 200       # characters; a page with less didn't really open ("turn on JavaScript"): used if nothing better is there
 PAGES_WAIT = 6        # seconds to wait for the pages at most
 PAGES_GRACE = 2       # seconds that better results still get once READ_PAGES pages are in
 FULL_TEXT = 100_000   # characters of a page that are looked through
@@ -37,58 +37,6 @@ def certificates():
         import httpx
         _certificates = httpx.create_ssl_context()
     return _certificates
-
-
-_TAG_NAME = re.compile(r"/?[a-z][a-z0-9]*", re.I)
-_SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
-            ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
-_NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
-ROW = 5000            # characters of HTML: a longer table row is the layout of a page, not data
-_ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
-
-
-def html_to_text(html: str, main: bool = False) -> str:
-    """The readable text of a page, with each row of a table on a line of its own; with main, only from where its content starts: at the title (<h1>), or
-    else at the marked main part (menus come before them).
-    One pass, never searching the same part twice: a regex such as <form.*?</form> takes minutes on a
-    page of unclosed tags, and stops every other request meanwhile."""
-    import html as htmllib
-
-    def tidy(parts):
-        text = re.sub(r"[ \t\r\f\v]+", " ", htmllib.unescape("".join(parts)))
-        return re.sub(r"\n\s*\n+", "\n", re.sub(r"\n ?\| ", "\n", text)).strip()
-
-    out, pos, unclosed, begin, title, row = [], 0, set(), 0, 0, 0
-    while (start := html.find("<", pos)) >= 0:
-        end = html.find(">", start)
-        if end < 0:
-            break
-        out.append(html[pos:start].replace("\n", " ") if start < row else html[pos:start])
-        m = _TAG_NAME.match(html, start + 1, end)
-        name = m.group().lower() if m else ""
-        pos = end + 1
-        if main and not begin and (name in ("main", "article") or _ROLE_MAIN.search(html, start, end)):
-            begin, title = len(out), 0  # a heading further up is the site's name
-        elif main and not title and name == "h1":
-            title = len(out)
-        if name in _SKIPPED and name not in unclosed:
-            close = _SKIPPED[name].search(html, pos)
-            if close:
-                pos = close.end()
-            else:
-                unclosed.add(name)
-        if name == "tr" or name == "/tr":
-            out.append("\n")
-            row = html.find("</tr", pos, pos + ROW) if name == "tr" else 0
-        elif start < row:
-            out.append(" | " if name in ("td", "th") else " ")
-        else:
-            out.append("\n" if _NEW_LINE.fullmatch(name) else " ")
-    out.append(html[pos:])
-    for start, least in ((title, PAGES_TEXT // READ_PAGES), (begin, FULL_PAGE)):
-        if start and len(text := tidy(out[start:])) >= least:
-            return text
-    return tidy(out)
 
 
 # Words that ask for something recent. Such a query gets the month and year added when it has no
