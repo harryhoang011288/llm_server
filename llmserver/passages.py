@@ -352,7 +352,7 @@ def blocks(filename, data, read=None):
         try:
             return _html(data)
         except RecursionError:   # thousands of tags inside each other
-            from .websearch import html_to_text
+            from .web_text import html_to_text
             return [("text", html_to_text(decode_text(data)))]
     text = extract_text(filename, data) if ext not in TEXT_EXTS else decode_text(data)
     if ext in ("csv", "tsv"):
