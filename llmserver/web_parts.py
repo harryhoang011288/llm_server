@@ -1,7 +1,8 @@
 """Picks what the model reads of the pages that a search found: the pieces that say most about the question.
 
 Their words decide first. If the server has an embedding model, it then compares the best of them with the question by meaning,
-which finds an answer in other words, or in another language."""
+which finds an answer in other words, or in another language. A list or table that the question wants isn't cut up."""
+import re
 import threading
 import time
 from typing import Callable, Dict, List, NamedTuple, Optional
@@ -17,9 +18,11 @@ LONGEST = 3         # seconds until the search goes on without it
 MEANING = 8         # how much more than words the meaning counts (a cosine is between 0 and 1)
 PLACE = .1          # points that a page loses for each better result before it
 NEXT = .5           # points that a piece gets when the one before it is chosen
-ROWS = 2            # points instead, if both are part of a table or list
-BEFORE = 1          # and that the one before it gets
+ROWS = 5            # points instead, if the question wants a list and both are part of one
+EARLY = .5          # points for the first 1500 characters of a page, if the question wants a list: it often starts there
 LINE = 90           # characters: the lines of a table or list are shorter than this
+_LIST = re.compile(r"\b(?:list|table|all|every|names? of|types|kinds|standings|ranking|schedule|calendar|members?|top \d+|by year|versions|codes|colou?rs|"
+                   r"methods|holidays|countries|states|cities|zones|danh sách|bảng|biểu|lịch|các|những|gồm|tất cả|mấy loại|xếp hạng|giá)\b", re.I)
 LEAST = 120         # characters: a shorter rest of the room stays empty
 
 
@@ -43,11 +46,13 @@ def choose(questions: List[str], pages: Dict[int, dict], room: int, embed: Optio
     for i, page in pages.items():
         found.update((Piece(i, a, b), tokens(page["text"][a:b])) for a, b in pieces(page["text"]))
     points = []     # for each question: piece -> points
-    for question in questions:
+    lists = [bool(_LIST.search(question)) for question in questions]
+    for question, listed in zip(questions, lists):
         mine, words = {}, read_query(question).words
         for i, page in pages.items():
             own = [p for p in found if p.page == i]
-            mine.update(zip(own, (n - PLACE * i for n in worth([found[p] for p in own], words, page.get("weight")))))
+            for p, n in zip(own, worth([found[p] for p in own], words, page.get("weight"))):
+                mine[p] = n - PLACE * i + (EARLY if listed and p.start < 1500 else 0)
         points.append(mine)
     if embed:
         best = [sorted(mine, key=mine.get, reverse=True) for mine in points]
@@ -58,19 +63,16 @@ def choose(questions: List[str], pages: Dict[int, dict], room: int, embed: Optio
             least = min(sims.values())
             for piece in mine:
                 mine[piece] += MEANING * sims.get(piece, least)
-    after, before = {(p.page, p.start): p for p in found}, {(p.page, p.end): p for p in found}
+    after = {(p.page, p.start): p for p in found}
     chosen, left, turn = {}, room, 0
     while left >= LEAST and len(chosen) < len(found):
-        mine = points[turn % len(points)]
+        mine, listed = points[turn % len(points)], lists[turn % len(points)]
         piece = max((p for p in mine if p not in chosen), key=mine.get)
         chosen[piece] = min(piece.end, piece.start + left - 3)
         left, turn = left - (chosen[piece] - piece.start + 3), turn + 1
         # A table or a list goes on in the next piece, which may have none of the question's words.
-        listed = rows(pages[piece.page]["text"][piece.start:piece.end])
-        for more, points_more in ((after.get((piece.page, piece.end)), ROWS), (before.get((piece.page, piece.start)), BEFORE)):
-            if more and more not in chosen:
-                whole = listed and rows(pages[more.page]["text"][more.start:more.end])
-                mine[more] += points_more if whole else NEXT if more.start > piece.start else 0
+        if (more := after.get((piece.page, piece.end))) and more not in chosen:
+            mine[more] += ROWS if listed and all(rows(pages[p.page]["text"][p.start:p.end]) for p in (piece, more)) else NEXT
     return {i: joined(page["text"], [(p.start, end) for p, end in chosen.items() if p.page == i])
             for i, page in pages.items() if any(p.page == i for p in chosen)}
 
