@@ -102,7 +102,7 @@ class OwnSearch:
         return page.text
 
     def remember(self, results: List[dict]):
-        """Has the crawler read what a question needed and the index only knew by name, or not at all."""
-        wanted = [r for r in results if not r.get("page")]
-        if wanted:
-            threading.Thread(target=self.index.wanted_now, args=(wanted,), daemon=True, name="web-remember").start()
+        """Has the crawler read what a question needed and the index only knew by name, or not at all. What it had is kept longer."""
+        wanted, used = [r for r in results if not r.get("page")], [r["url"] for r in results if r.get("page") and r.get("text") and not r.get("fixed")]
+        if wanted or used:
+            threading.Thread(target=self.index.wanted_now, args=(wanted, used), daemon=True, name="web-remember").start()

@@ -39,6 +39,7 @@ PAGE = "SELECT id, url, state, depth, every, etag, modified, digest, tries, rank
 WAITS = (60, 600, HOUR, 6 * HOUR, DAY, 7 * DAY)         # after the 1st, 2nd ... visit in a row that a host turned away
 FREE_BYTES = 2_000_000_000                              # left on the disk at least
 FEED_AGAIN, FRONT_AGAIN = HOUR / 2, HOUR
+TEST_FIRST, TEST_AGAIN = 600, 6 * HOUR      # when the index looks for some of its own pages, and how often
 WIKIPEDIA_AGAIN, WIKIPEDIA_SHARE = 30 * DAY, .7         # a new file comes every month. How much of the index's room its articles may take
 RESTS = {"slow": 3, "normal": .5, "fast": 0}            # between two parts of it, as a multiple of the time that one takes
 # What stands on a page that wants to see a human first. Such a page is never worked around.
@@ -110,6 +111,7 @@ class Crawler:
     def run(self):
         self.index.refresh_words()
         looked = trimmed = 0
+        tested = time.time() - TEST_AGAIN + TEST_FIRST
         next_visit = 0.0
         with ThreadPoolExecutor(max(n for n, _ in SPEEDS.values()), "visit") as pool:
             while not self.stop.is_set():
@@ -117,8 +119,13 @@ class Crawler:
                 if now - looked > 2:
                     self.options, self.sites, looked = self.index.options(), self.index.sites(), now
                     self.look_at_disk()
+                    if now - (self.options.get("alive") or 0) > 60:
+                        self.index.set_options(alive=now, full=self.full)
                     if len(self.ready) > 50_000:
                         self.ready = {h: t for h, t in list(self.ready.items()) if t > now}
+                if now - tested > TEST_AGAIN and self.index.sites():
+                    tested = now
+                    threading.Thread(target=self.test, daemon=True, name="web-test").start()
                 if self.full and now - trimmed > 1:
                     trimmed = now
                     self.trim()
@@ -134,6 +141,14 @@ class Crawler:
                     pool.submit(self.do, key, site, *job)
                 else:
                     self.stop.wait(min(.2, max(.01, next_visit - now)) if PAUSE else .01)
+
+    def test(self):
+        """Notes for the self-check whether pages in the index are found (selfcheck.py)."""
+        try:
+            self.index.set_options(test=self.index.test_itself())
+        except Exception as e:
+            print(f"Web index: its test failed: {type(e).__name__}: {e}", flush=True)
+            self.index.set_options(test={"at": time.time(), "asked": 0, "found": 0, "ms": 0, "problem": f"{type(e).__name__}: {e}"[:200]})
 
     def do(self, key, site, work, *args):
         try:

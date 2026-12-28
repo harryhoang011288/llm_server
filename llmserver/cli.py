@@ -147,6 +147,8 @@ def start_web_index(args, settings):
         shared.SETTINGS["search_backup"] = settings["backup"]
         web_settings.apply(index, settings)
         shared.OWN_SEARCH = OwnSearch(index)
+        if index.sites():
+            threading.Thread(target=index.warm, daemon=True, name="web-warm").start()
     except Exception as e:      # a damaged file or a setting somebody wrote by hand: the server must still start
         print(f"The web index is off: {e}", flush=True)
 

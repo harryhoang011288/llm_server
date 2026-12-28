@@ -342,6 +342,7 @@ def register(app, deps):
             lambda: sc.check_https(public_url, bool(cfg.get("tls_internal")), caddy),
             lambda: sc.check_tools(shared.TOOLS),
             lambda: sc.check_database(shared.DATABASE),
+            lambda: sc.check_web_index(shared.OWN_SEARCH),
         ])
         return {"checks": checks, "time": time.time(),
                 "summary": next((s for s in ("fail", "warn") if any(c["status"] == s for c in checks)), "ok")}

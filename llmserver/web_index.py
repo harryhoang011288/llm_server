@@ -35,6 +35,7 @@ ROBOTS_KEEP = 86400
 NEVER = 4e9
 CANDIDATES = 60     # from each of the two word indexes
 MANY = 150_000      # pages with a word, from which on it isn't looked for beside rarer ones
+USED = -200         # the rank of a page that has answered a question
 SAME_HOST = 3       # results from one website, if others have some too
 
 SCHEMA = """
@@ -92,8 +93,7 @@ class WebIndex:
         self.folder, self.path = folder, os.path.join(folder, "index.db")
         self.lock = threading.RLock()       # for writing; readers have connections of their own
         self._readers = threading.local()
-        self._counted = (0, 0, 0)           # when, pages read, addresses known
-        self._frequencies = {}
+        self._remembered, self._frequencies = 0, {}         # since when, and on how many pages the common words are
         self.db = self._open()
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
@@ -336,9 +336,9 @@ class WebIndex:
             title = self.db.execute("SELECT title, near FROM pages WHERE id=?", (pid,)).fetchone()
             self._change(pid, state=KNOWN, body=None, digest=None, near=(title[1] or title[0] or "")[:200] or None, rank=500)
 
-    def wanted_now(self, results):
+    def wanted_now(self, results, used=()):
         """Pages that a question needed, also those that only the backup knew: the crawler reads them next, if their website
-        is one that it visits. So this index has them the next time."""
+        is one that it visits. So this index has them the next time. used: pages whose text it had. They are the last to go when room is needed."""
         found = [Entry(u, r.get("title") or "") for r in results if (u := clean_url(r["url"]))]
         sites = [s for s in self.sites() if not s["gone"]]
         try:
@@ -349,6 +349,7 @@ class WebIndex:
                     self.add_known(site["id"], [entry], 2, wide=site["url"] == WIDE)
             with self.lock, self.db:
                 self.db.executemany("UPDATE pages SET rank=-300, next_at=NULL WHERE url=? AND state=0", [(e.url,) for e in found])
+                self.db.executemany(f"UPDATE pages SET rank={USED} WHERE url=? AND state={READ} AND rank>{USED}", [(url,) for url in used])
         except sqlite3.OperationalError:
             pass    # the crawler is storing something big
 
@@ -378,6 +379,44 @@ class WebIndex:
                         self._words(row, True)
                     last = rows[-1][0]
                 self.db.execute(f"PRAGMA user_version={WORDS}")
+
+    # ------------------------------------------------------------------ is it in order?
+    def test_itself(self, pages: int = 20) -> dict:
+        """Looks for pages that are in it by their titles. {"at", "asked", "found", "ms": the slower half's time for one}"""
+        import random
+        db, asked, found, times = self.reader(), 0, 0, []
+        last = db.execute("SELECT max(id) FROM pages").fetchone()[0] or 0
+        for _ in range(3 * pages):
+            row = db.execute("SELECT url, title FROM pages WHERE id>=? AND state=? AND length(title) BETWEEN 12 AND 90 AND body IS NOT NULL LIMIT 1",
+                             (random.randint(0, last), READ)).fetchone()
+            if not row or len(set(tokens(row[1]))) < 3:
+                continue
+            asked, start = asked + 1, time.monotonic()
+            results = self.search(row[1])
+            times.append(time.monotonic() - start)
+            # Several pages can have one title, such as "Privacy policy".
+            found += any(r["url"] == row[0] or r["title"].casefold() == row[1].casefold() for r in results)
+            if asked >= pages:
+                break
+        return {"at": time.time(), "asked": asked, "found": found, "ms": round(1000 * sorted(times)[len(times) // 2]) if times else 0}
+
+    def warm(self):
+        """After a start, the first question would wait up to 7 seconds for the disk. So the file is read ahead if there is room for it in
+        the memory, and some questions are asked."""
+        try:
+            with open("/proc/meminfo") as f:
+                free = next(int(line.split()[1]) * 1024 for line in f if line.startswith("MemAvailable"))
+            if self.bytes() < free / 3:
+                with open(self.path, "rb") as f:
+                    os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_WILLNEED)
+        except (OSError, AttributeError, StopIteration):
+            pass        # Windows reads ahead by itself
+        for question in ("news today", "tin tức hôm nay", "how to learn a new language at home", "dân số thành phố Hồ Chí Minh năm 2026", "price of gold",
+                         "python list of files in a folder", "cách nấu ăn ngon cho gia đình", "who was the first president", "thủ tục đăng ký kinh doanh", "weather"):
+            try:
+                self.search(question)
+            except (NoSites, sqlite3.Error):
+                return
 
     # ------------------------------------------------------------------ search
     def search(self, text: str, n: int = 6, recent: bool = False) -> List[dict]:
@@ -422,12 +461,12 @@ class WebIndex:
 
     def _weights(self, db, words):
         """How rare each word is, among the pages or among the known addresses, wherever it's more common."""
-        if time.time() - self._counted[0] > 600:
-            self._counted, self._frequencies = (time.time(), *(db.execute(f"SELECT COUNT(*) FROM {t}_words_docsize").fetchone()[0] for t in ("read", "known"))), {}
+        if time.time() - self._remembered > 600:
+            self._remembered, self._frequencies = time.time(), {}
         out = {}
-        for total, table in zip(self._counted[1:], ("read_words", "known_words")):
+        for table in ("read_words", "known_words"):
             in_pages = {w: n for w, n in self._frequency(db, words, table).items() if n}
-            for w, value in weights(words, max(total, 200, *in_pages.values()), in_pages).items():
+            for w, value in weights(words, max(_rows(db, table), 200, *in_pages.values()), in_pages).items():
                 out[w] = min(value, out.get(w, value))
         return out
 
@@ -483,6 +522,17 @@ class WebIndex:
                 rows.setdefault(row[0], row)
         return [Candidate(r[0], r[1], r[2] or "", r[3] or "", r[4] or "", zlib.decompress(r[5]).decode() if r[5] else "", *r[6:9], r[9] or 0,
                           words_of(r[1]), host_words(urlsplit(r[1]).netloc), fixed=bool(r[5]) and r[10] == NEVER) for r in rows.values()]
+
+
+def _rows(db, table) -> int:
+    """How many pages a word index has. SQLite keeps that number at the start of a record of its own (fts5, "averages"). Counting them reads
+    megabytes from all over the file, which takes 16 seconds after a start with a slow disk."""
+    row, n = db.execute(f"SELECT block FROM {table}_data WHERE id=1").fetchone(), 0
+    for byte in (row and row[0] or b"")[:8]:
+        n = n << 7 | byte & 127
+        if byte < 128:
+            break
+    return n
 
 
 def _rules(text):
