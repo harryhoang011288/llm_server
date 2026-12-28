@@ -20,7 +20,8 @@ from .paths import HERE
 MEMORY = 1536 * 1024 * 1024
 # lookup: web searches, passages: knowledge base searches (much shorter, so they don't wait behind the web),
 # database: questions to the SQL Server, which gets at most 4 at once
-_LIMITS = {"document": 2, "plugin": 2, "lookup": 4, "passages": 4, "builtin": 4, "database": 4}
+# web: PDFs that a web search or the crawler found
+_LIMITS = {"document": 2, "web": 2, "plugin": 2, "lookup": 4, "passages": 4, "builtin": 4, "database": 4}
 _lock = threading.Lock()
 _counts = {name: dict(limit=n, active=0, completed=0, failed=0, timed_out=0, cancelled=0, rejected=0,
                       waiting=0, queued=0, waiting_bytes=0)
@@ -222,6 +223,14 @@ def document(filename, data, cancel=None, *, index=False, read=None, picture=Non
         return run_job("document", dict(filename=filename, index=index, read=read, picture=picture), 60, cancel, data)
     except (WorkerBusy, Cancelled):
         raise
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise FileError(str(exc)) from exc
+
+
+def web_pdf(data, timeout=20):
+    """[title, text of the first pages] of a PDF from the web. Raises FileError."""
+    try:
+        return run_job("web", {"web_pdf": True}, timeout, threading.Event(), data)
     except (RuntimeError, ValueError, OSError) as exc:
         raise FileError(str(exc)) from exc
 

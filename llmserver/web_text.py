@@ -2,6 +2,8 @@
 import html as htmllib
 import re
 
+from .web_scripts import text_in_scripts
+
 FULL_PAGE = 200         # characters; a page with less didn't really open ("turn on JavaScript"): used if nothing better is there
 ENOUGH = 1500           # characters after the title: its menus, which stand before it, aren't needed
 ROW = 5000              # characters of HTML: a longer table row is the layout of a page, not data
@@ -10,6 +12,13 @@ _SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
             ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
 _NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
 _ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
+
+
+def page_text(html: str) -> str:
+    """The text of a page from where its content starts, or what its scripts hold if it is put together by JavaScript."""
+    text = html_to_text(html, main=True)
+    hidden = text_in_scripts(html) if len(text) < FULL_PAGE else ""
+    return f"{text}\n{hidden}".strip() if hidden else text
 
 
 def html_to_text(html: str, main: bool = False) -> str:

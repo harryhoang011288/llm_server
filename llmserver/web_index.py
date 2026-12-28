@@ -17,8 +17,9 @@ from typing import List, Optional
 from urllib.parse import urlsplit
 
 from . import robots
-from .web_pages import Entry, adult_host, clean_url, for_readers, host_words, words_of
-from .web_ranking import Candidate, UNLISTED, focus, names_website, read_query, score, titled, tokens, weights, well_known
+from .web_first import listed, places, unwanted
+from .web_pages import Entry, clean_url, for_readers, host_words, words_of
+from .web_ranking import Candidate, NEEDED, UNLISTED, focus, names_website, read_query, score, titled, tokens, weights, well_known
 
 KNOWN, READ, OUT = 0, 1, 2
 SIZES = {"small": (300, 30_000), "medium": (3_000, 300_000), "large": (30_000, 8_000_000)}     # pages read, addresses known
@@ -28,6 +29,7 @@ WIKIPEDIA = "wikipedia"     # the size of one that stands for a language of Wiki
 # (its place in the order of visits, pages read there). Ten times as many addresses are known.
 FAME = {1000: (0, 200), 5000: (6, 100), 10_000: (10, 60), 50_000: (20, 25), 100_000: (26, 15), 500_000: (45, 6), 1_000_000: (55, 3)}
 UNKNOWN = (UNLISTED, 3)   # a website that isn't on the list
+LISTED = 400        # pages of one on the start list (web_first.py)
 WORDS = 1           # raise it when tokens() changes: the words are then indexed again at start
 ROBOTS_KEEP = 86400
 NEVER = 4e9
@@ -91,6 +93,7 @@ class WebIndex:
         self.lock = threading.RLock()       # for writing; readers have connections of their own
         self._readers = threading.local()
         self._counted = (0, 0, 0)           # when, pages read, addresses known
+        self._frequencies = {}
         self.db = self._open()
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
@@ -223,24 +226,26 @@ class WebIndex:
                 rank = _rank(url, depth) - _newness(published or changed, now)
                 if wide:
                     host = urlsplit(url).netloc
-                    if adult_host(host):
+                    if unwanted(host):
                         continue
                     place, most = self.fame(host, self.db)
                     known = self.db.execute("SELECT known FROM hosts WHERE host=?", (host,)).fetchone()
                     if known and known[0] >= 10 * most and not _newness(published, now):
                         continue
                     # The first pages of many websites come before many pages of one.
-                    rank += place + min(known[0] if known else 0, 100) / 2 + _far(host, languages)
+                    rank += place + min(known[0] if known else 0, 100) / 2 + _far(host, languages) + places(host, languages)
                     self.db.execute("INSERT INTO hosts (host, known) VALUES (?, 1) ON CONFLICT(host) DO UPDATE SET known=known+1", (host,))
                 cur = self.db.execute("INSERT INTO pages (url, site, state, depth, rank, near, about, published, links, next_at) VALUES (?,?,0,?,?,?,?,?,?,?)",
                                       (url, site, depth, rank, words or None, about or None, published, int(count_links),
-                                       NEVER if url.lower().endswith(".pdf") else None))      # found by its name only
+                                       NEVER if wide and url.lower().endswith(".pdf") else None))     # found by its name, until somebody asks for it
                 self._words((cur.lastrowid, KNOWN, url, None, words, about, None), True)
                 new += 1
         return new
 
     def fame(self, host: str, db=None):
         """(place in the order of visits, pages to read there) for a website of the wider web."""
+        if listed(host):
+            return FAME[1000][0], LISTED
         host = host.removeprefix("www.")
         for name in (host, host.partition(".")[2]):     # a subdomain counts as its website
             if "." in name and (row := (db or self.reader()).execute("SELECT visits FROM fame WHERE host=?", (name,)).fetchone()):
@@ -343,7 +348,7 @@ class WebIndex:
                 if site:
                     self.add_known(site["id"], [entry], 2, wide=site["url"] == WIDE)
             with self.lock, self.db:
-                self.db.executemany("UPDATE pages SET rank=-300 WHERE url=? AND state=0", [(e.url,) for e in found])
+                self.db.executemany("UPDATE pages SET rank=-300, next_at=NULL WHERE url=? AND state=0", [(e.url,) for e in found])
         except sqlite3.OperationalError:
             pass    # the crawler is storing something big
 
@@ -394,9 +399,9 @@ class WebIndex:
             if points < min(scored[0][0], 4) * .45:
                 break       # much worse than the best: it only shares some words
             same = c.url.partition("://")[2].removeprefix("www.").rstrip("/")
-            if same in seen:
+            if same in seen or not c.text and same.partition("?")[0].rstrip("/") in seen:     # most likely a view of the page above
                 continue
-            seen.add(same)
+            seen.update((same, same.partition("?")[0].rstrip("/")) if c.text else (same,))
             host = urlsplit(c.url).netloc
             hosts[host] = hosts.get(host, 0) + 1
             (out if hosts[host] <= SAME_HOST or query.site else later).append((points, c))
@@ -406,13 +411,22 @@ class WebIndex:
                  "page": c.text, "fetched": c.fetched, "published": c.published, "fixed": c.fixed, "score": round(points, 3),
                  "titled": round(titled(query, c, weight), 3), "named": names_website(query, c) and well_known(c)} for points, c in out]
 
+    def _frequency(self, db, words, table):
+        """On how many pages each word is. For a word of every tenth page SQLite needs 10 ms to say it, so that is remembered for some minutes."""
+        known, vocabulary, out = self._frequencies, table.replace("words", "vocabulary"), {}
+        for w in words:
+            out[w] = known.get((table, w)) or next((n for n, in db.execute(f"SELECT doc FROM {vocabulary} WHERE term=?", (w,))), 0)
+            if out[w] > 2000:
+                known[table, w] = out[w]
+        return out
+
     def _weights(self, db, words):
         """How rare each word is, among the pages or among the known addresses, wherever it's more common."""
         if time.time() - self._counted[0] > 600:
-            self._counted = (time.time(), *(db.execute(f"SELECT COUNT(*) FROM {t}_words_docsize").fetchone()[0] for t in ("read", "known")))
+            self._counted, self._frequencies = (time.time(), *(db.execute(f"SELECT COUNT(*) FROM {t}_words_docsize").fetchone()[0] for t in ("read", "known"))), {}
         out = {}
-        for total, table in zip(self._counted[1:], ("read", "known")):
-            in_pages = {w: n for w in words for n, in db.execute(f"SELECT doc FROM {table}_vocabulary WHERE term=?", (w,))}
+        for total, table in zip(self._counted[1:], ("read_words", "known_words")):
+            in_pages = {w: n for w, n in self._frequency(db, words, table).items() if n}
             for w, value in weights(words, max(total, 200, *in_pages.values()), in_pages).items():
                 out[w] = min(value, out.get(w, value))
         return out
@@ -427,7 +441,7 @@ class WebIndex:
             if getattr(query, name):
                 limits += f" AND p.published {sign} ?"
                 values.append(getattr(query, name))
-        limits += " AND lower(p.url) LIKE '%.pdf'" if query.kind == "pdf" else " AND lower(p.url) NOT LIKE '%.pdf'"
+        limits += " AND lower(p.url) LIKE '%.pdf'" if query.kind == "pdf" else f" AND (p.state={READ} OR lower(p.url) NOT LIKE '%.pdf')"
         rows, fields = {}, "SELECT p.id, p.url, p.title, p.near, p.about, p.body, p.published, p.fetched, p.links, p.depth, p.next_at"
 
         def take(table, match, order, most=CANDIDATES):
@@ -439,15 +453,27 @@ class WebIndex:
             take("read_words", f'near : "{query.joined}"', "p.depth, p.links DESC", 10)
             take("known_words", f'near : "{query.joined}"', "p.depth, p.links DESC", 10)
         if query.words:
-            for table, vocabulary, order in (("read_words", "read_vocabulary", "bm25(read_words, 8, 4, 3, 1)"), ("known_words", "known_vocabulary", "bm25(known_words)")):
-                frequency = {w: next((n for n, in db.execute(f"SELECT doc FROM {vocabulary} WHERE term=?", (w,))), 0) for w in query.words}
+            weight = self._weights(db, query.words)
+            for table, order in (("read_words", "bm25(read_words, 8, 4, 3, 1)"), ("known_words", "bm25(known_words)")):
+                frequency = self._frequency(db, query.words, table)
                 # The rare words say most. A word that is on very many pages would only take long.
                 there = sorted((w for w in query.words if frequency[w]), key=frequency.get)
                 there = [w for i, w in enumerate(there) if not i or frequency[w] <= MANY]
+                # A page needs NEEDED of the query. One without any of these rarest words can't have that, so SQLite needn't look at it.
+                # That they stand in the search twice is good, too: they count more for the order.
+                must, left = [], sum(weight[w] for w in query.words if frequency[w])
+                if left < NEEDED * sum(weight.values()):
+                    continue
+                for w in sorted((w for w in query.words if frequency[w]), key=frequency.get):
+                    if left >= NEEDED * sum(weight.values()):
+                        must.append(w)
+                        left -= weight[w]
                 if there:
                     # Words side by side count as one more word: a Vietnamese word is often two of them, as in "dân số".
                     pairs = [f'"{a} {b}"' for a, b in zip(query.words, query.words[1:]) if a in there and b in there]
-                    take(table, " OR ".join([f'"{w}"' for w in there] + pairs), order)
+                    rest = " OR ".join([f'"{w}"' for w in there] + pairs)
+                    needed = " OR ".join(f'"{w}"' for w in must)
+                    take(table, f"({needed}) AND ({rest})", order)
         if query.recent:
             wanted = "AND p.id IN (SELECT rowid FROM read_words WHERE read_words MATCH ? UNION SELECT rowid FROM known_words WHERE known_words MATCH ?)" if query.words else ""
             match = [" AND ".join(f'"{w}"' for w in query.words)] * 2 if query.words else []
@@ -472,7 +498,7 @@ def said(near, url):
 def _rank(url, depth):
     """The order of visits, lowest first: what is close to the start page comes early."""
     parts = urlsplit(url)
-    return depth * 10 + parts.path.count("/") * 2 + (15 if parts.query else 0) + (0 if for_readers(url) else 100)
+    return depth * 10 + parts.path.count("/") * 2 + (15 if parts.query else 0) + (0 if for_readers(url) else 100) + (20 if parts.path.lower().endswith(".pdf") else 0)
 
 
 def _newness(date, now):

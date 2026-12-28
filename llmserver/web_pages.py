@@ -7,14 +7,15 @@ from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Optional
 from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit
 
+from . import workers
 from .robots import NAME, no_follow
-from .web_text import html_to_text
+from .web_text import page_text
 
 MAX_URL = 300
 MAX_LINKS = 400             # of one page
 MAX_TEXT = 100_000          # characters kept of one page
 MAX_UNPACKED = 60_000_000   # bytes of a packed sitemap
-# Addresses that lead to no page. A PDF does: it can be found by its name, but isn't read.
+# Addresses that lead to no page. A PDF does.
 _NO_PAGE = re.compile(r"\.(?:jpe?g|png|gif|webp|svg|ico|bmp|tiff?|avif|css|js|mjs|json|xml|rss|atom|gz|zip|7z|rar|tar|tgz|bz2|exe|msi|dmg|"
                       r"apk|iso|deb|rpm|whl|mp3|mp4|m4a|m4v|webm|mov|avi|mkv|wav|ogg|woff2?|ttf|eot|docx?|xlsx?|pptx?|csv|ics|torrent)$", re.I)
 # What is added to an address only to count its visitors.
@@ -94,17 +95,10 @@ def host_words(host: str) -> str:
 
 
 # Adult sites aren't added to the wider web: by their names here, or by how their pages label themselves.
-_ADULT_HOST = re.compile(r"porn|xxx|x-x-x|xvideo|xnxx|xhamster|hentai|redtube|youjizz|spankbang|chaturbate|stripchat|livejasmin|bongacams|onlyfans|"
-                         r"rule34|brazzers|erome|motherless|camgirl|phimsex|vlxx|sextop|sextube|sexviet|sexhd|javhd|javtube|missav|bokep|fuck|pussy|"
-                         r"blowjob|nsfw|bdsm|incest|(?:^|[.-])(?:sex|sexy|jav|nudes?|milfs?|erotic|escorts?|boobs)(?:[.-]|\d*\.)|\.(?:tube|xxx|porn|sex|adult)$")
 _ADULT_LABEL = re.compile(r"RTA-5042-1996-1400-1577-RTA|<meta[^>]{0,200}name=[\"']rating[\"'][^>]{0,200}content=[\"'](?:adult|mature|restricted)", re.I)
 
 _ADULT_WORDS = re.compile(r"\b(?:porn\w*|xxx|hentai|blowjobs?|milfs?|bokep|phim (?:sex|xxx|cấp 3)|(?:live |free )?sex (?:videos?|tube|movies|clips|cams?)|jav (?:hd|uncensored)|"
                           r"nude girls)\b", re.I)
-
-
-def adult_host(host: str) -> bool:
-    return bool(_ADULT_HOST.search(host.lower().partition(":")[0]))
 
 
 _SCRIPTS = ((re.compile(r"[\u0400-\u04ff]"), ("ru", "uk", "bg", "sr", "be", "mk", "kk", "mn")), (re.compile(r"[\u3040-\u30ff]"), ("ja",)),
@@ -218,8 +212,18 @@ def read_page(html: str, url: str) -> Page:
                 links.append((to, "" if _EMPTY_WORDS.fullmatch(words) else words))
     if not published and (m := _LD_DATE.search(html)):
         published = when(m[1])
-    return Page(title or heading, about, html_to_text(html, main=True)[:MAX_TEXT], published, canonical, robots.strip(","), tuple(links), tuple(feeds),
+    return Page(title or heading, about, page_text(html)[:MAX_TEXT], published, canonical, robots.strip(","), tuple(links), tuple(feeds),
                 language, bool(_ADULT_LABEL.search(html[:20_000]) or _ADULT_WORDS.search(f"{title or heading} {about}")))
+
+
+def read_pdf(data: bytes) -> Page:
+    """A PDF as a page, in a process of its own with little memory and time. Raises extract.FileError."""
+    title, text = workers.web_pdf(data)
+    return Page(title, "", text[:MAX_TEXT])
+
+
+def is_pdf(response) -> bool:
+    return response.content[:5] == b"%PDF-"
 
 
 def unpacked(data: bytes) -> bytes:

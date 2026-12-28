@@ -12,7 +12,7 @@ from typing import Callable, Dict, List, Optional
 
 from . import state as shared
 from .grounding import identifiers, normalize, patterns
-from .web_text import FULL_PAGE, html_to_text
+from .web_text import FULL_PAGE, html_to_text, page_text
 
 
 BRAVE_ENDPOINT = os.environ.get("BRAVE_ENDPOINT", "https://api.search.brave.com/res/v1/web/search")
@@ -25,6 +25,7 @@ PAGES_TEXT = 4500     # characters that the model gets of all pages together: th
 PAGES_WAIT = 6        # seconds to wait for the pages at most
 PAGES_GRACE = 2       # seconds that better results still get once READ_PAGES pages are in
 FULL_TEXT = 100_000   # characters of a page that are looked through
+PDF, PDF_BYTES = re.compile(r"\.pdf(?:$|[?#])", re.I), 10_000_000     # a longer one isn't read
 DDG_RETRY_PAUSE = float(os.environ.get("LLM_DDG_RETRY_PAUSE", 1.5))  # seconds before asking again after a bot check
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) llm-server/1.0"}
 _certificates = None
@@ -299,10 +300,13 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
 
 def fetch_page_text(url: str) -> str:
     try:
-        r = safe_get(url, headers=UA, timeout=6, max_bytes=2_000_000)
+        r = safe_get(url, headers=UA, timeout=6, max_bytes=PDF_BYTES if PDF.search(url) else 2_000_000)
+        if r.status_code == 200 and r.content[:5] == b"%PDF-" and not r.truncated:
+            from .workers import web_pdf
+            return web_pdf(r.content, 5)[1]
         if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
             return ""
-        return html_to_text(r.text, main=True)
+        return page_text(r.text)
     except Exception:
         return ""
 
