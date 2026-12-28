@@ -164,7 +164,7 @@ def plain(text: str):
             if not line or re.fullmatch(r"[\W_]*", line) or line.startswith(("{{", "}}", "|", "[[")):
                 continue
             new = [line]
-        if boxes and len(new[0]) > 60:      # the first sentence says what it is about. The figures of the box come next
+        if boxes and new and len(new[0]) > 60:      # the first sentence says what it is about. The figures of the box come next
             figures, boxes = [" ".join(_TAG.sub("", html.unescape(b)).replace("''", "").split()) for b in boxes[:80]], []
             new = [new[0], *figures, *new[1:]]
         out += new
