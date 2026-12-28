@@ -171,7 +171,7 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
-| `web_index.py`, `web_crawler.py`, `robots.py`, `web_pages.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_index.py`, `web_crawler.py`, `web_first.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
 | `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
 | `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
 | `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |
@@ -1807,7 +1807,9 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 |---|---|
 | `web_crawler.py` | Visits websites in a process of its own with low priority. A lock on `search/crawler.lock` keeps two servers of one data folder, as during an update, from crawling at once |
 | `robots.py` | robots.txt by RFC 9309 (`*`, `$`, the longest rule wins), `Crawl-delay`, `noindex`, `nosnippet`, and `Content-Signal`: a website that says `search=no` or `ai-input=no` isn't read |
-| `web_pages.py` | A page's title, text, date, links and canonical address; feeds and sitemaps |
+| `web_first.py` | A start list of 150 websites that answer questions, in English and Vietnamese, and what the name of a website says: pornography and gambling (never), sign-in pages and programs (late), other languages (last) |
+| `web_pages.py` | A page's title, text, date, links and canonical address; PDFs; feeds and sitemaps |
+| `web_scripts.py` | The text that a page of JavaScript carries as data. Nothing is run |
 | `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
 | `web_ranking.py` | Reads a query (`site:`, `filetype:`, `before:`, `after:`, "today", "mới nhất"), orders the candidates, picks the parts of a page |
 | `web_answers.py` | Whether the best pages are enough, and their text as it is now |
@@ -1817,11 +1819,27 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 **What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. The
 wider web starts from the [million most visited websites](https://github.com/zakird/crux-top-lists) (Google's Chrome UX Report,
 CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages of many websites before many pages of one, the
-countries of the wanted languages first, and then along the links. Adult websites are left out by their names and labels. A page
-that a question needed and only the backup knew is read next.
+countries of the wanted languages first, and then along the links. That list alone begins with shops, sign-in pages, films and games. So the start
+list of `web_first.py` comes before it, with up to 400 pages of each website, and names such as `login.`, `sso.` or `portal.` come later.
+Of the 100,000 most visited websites, 4,079 are left out by their names: pornography, casinos and bets. Pages can say it of themselves, too.
+A page that a question needed and only the backup knew is read next.
+
+**PDFs** of chosen websites are read, up to 10 MB and the first 60 pages, by `extract.web_pdf()` in a process of its own with little memory and
+20 seconds (`workers.web_pdf()`, two at a time, apart from the documents that people upload). Of the wider web they are known by their names, and read
+when a question needs one. A web search reads the PDFs among its results the same way. Scans have no text, and a font that doesn't say its letters
+gives nothing instead of nonsense. Of 150 PDFs on real websites 113 could be opened (13 were closed by robots.txt, 14 longer than 10 MB), and 94 of
+them had text. Each took 0.2 to 2 seconds.
+
+**Pages of JavaScript.** A page with less than 200 characters may carry its text as data: JSON for search engines, the state of Next.js, Nuxt and
+others, or `<noscript>`. `web_scripts.text_in_scripts()` takes the sentences out of it. This helps rarely. On 642 websites whose start page had come
+without text, 48 had some. Most of the others are sign-in pages and programs, where a browser would show no more either.
 
 A website that links its pages with something behind a "?" that its pages call the same without it (`rel=canonical`) is visited
-without it after three of them.
+without it after three of them. A known address with a "?" isn't shown beside the page that was read without it.
+
+**What an admin reads** about a chosen website: that it can't be reached, wants to see a human first or turns programs away, forbids visits in its
+robots.txt, answers with an error, leads somewhere else, or has a start page of JavaScript without links. The start page may lead to another part of the
+same website, whose links are then followed as far as they lead into the chosen part.
 
 **Wikipedia** isn't visited: it turns away programs that name no contact, and a few pages of it wouldn't help. Its foundation offers all
 articles of a language as one file for uses like this (`dumps.wikimedia.org/viwiki/latest/viwiki-latest-pages-articles-multistream.xml.bz2`,
@@ -3171,6 +3189,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
+| `test_web_first.py` | Which websites are visited first, late and never, by their names |
 | `test_wikipedia.py` | Wikipedia's notation as text, its file part by part, stops, new editions, errors, and what a question finds |
 | `test_plan_facts.py` | Which questions about facts are looked up first, in English and Vietnamese, and what is left alone. Invented source numbers |
 | `test_web_index.py` | The web index: robots.txt, visits, pauses after refusals, what is stored and deleted, order of results, when the backup is asked, settings and who may change them |
