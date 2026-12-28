@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from . import robots
 from .web_first import listed, places, unwanted
 from .web_pages import Entry, clean_url, for_readers, host_words, words_of
-from .web_ranking import Candidate, NEEDED, UNLISTED, focus, names_website, read_query, score, titled, tokens, weights, well_known
+from .web_ranking import Candidate, NEEDED, UNLISTED, WELL_KNOWN, focus, names_website, read_query, score, titled, tokens, weights, well_known
 
 KNOWN, READ, OUT = 0, 1, 2
 SIZES = {"small": (300, 30_000), "medium": (3_000, 300_000), "large": (30_000, 8_000_000)}     # pages read, addresses known
@@ -251,6 +251,11 @@ class WebIndex:
             if "." in name and (row := (db or self.reader()).execute("SELECT visits FROM fame WHERE host=?", (name,)).fetchone()):
                 return FAME[row[0]]
         return UNKNOWN
+
+    def website_named(self, query) -> bool:
+        """Whether a query is just the name of a well-known website, such as "facebook" or "google maps"."""
+        name = query.joined or (query.words[0] if len(query.words) == 1 else "")
+        return bool(name) and any(self.fame(name + end)[0] <= WELL_KNOWN for end in (".com", ".vn", ".com.vn", ".org", ".net"))
 
     def read_there(self, host: str) -> int:
         row = self.reader().execute("SELECT pages FROM hosts WHERE host=?", (host,)).fetchone()

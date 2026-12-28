@@ -50,7 +50,7 @@ _YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 # Request words around a query ("search the web for ...", "can you look up ..."), not search terms.
 _FILLER = re.compile(
     r"^(?:(?:please|hey|ok|okay)[, ]+)?(?:(?:can|could|would) you (?:please )?)?"
-    r"(?:(?:do a |run a )?(?:web )?search(?: the web| online| the internet)?(?: for| about)?|look up|google|"
+    r"(?:(?:do a |run a )?(?:web )?search(?: the web| online| the internet)?(?: for| about)?|look up|google(?! (?:maps?|translate|dịch|drive|docs|sheets|slides|forms|photos|flights|calendar|chrome|play|earth|meet|scholar|classroom|cloud|home|pay|ads|pixel)\b)|"
     r"find(?: me)?(?: out)?|tell me|show me)\s+", re.I)
 _SPACES = re.compile(r"\s+")
 MAX_QUERY_CHARS = 150
@@ -321,7 +321,8 @@ def read_pages(results: list, recent: bool = False) -> Dict[int, str]:
     def read(i):
         text = ""
         try:
-            text = own.text(results[i], recent) if results[i].get("source") == "index" else fetch_page_text(results[i]["url"])
+            if not results[i].get("closed"):
+                text = own.text(results[i], recent) if results[i].get("source") == "index" else fetch_page_text(results[i]["url"])
         finally:
             with news:
                 pages[i] = text
@@ -390,7 +391,7 @@ def search_one(query: str, plain: str = "", **region) -> List[dict]:
     if own:
         found = own.find(plain, MAX_RESULTS, recent=plain != query)
         if found.enough:
-            return found.results
+            return [dict(r, trusted=True) for r in found.results]
     if not shared.SETTINGS.get("search_backup", True):
         if not found or found.problem:
             raise NothingToSearch(found.problem if found else "there is no web index, and the backup search engine is turned off")
@@ -405,6 +406,17 @@ def search_one(query: str, plain: str = "", **region) -> List[dict]:
     # What the own index found wasn't enough, so it comes after.
     there = {r["url"].rstrip("/") for r in others}
     return others + [r for r in found.results if r["url"].rstrip("/") not in there] if found else others
+
+
+def not_enough(questions, results, texts, parts) -> bool:
+    """Whether the own index was trusted, and what the model would read of its pages now shows that the backup must be asked after all."""
+    if not results or not results[0].get("trusted") or not shared.SETTINGS.get("search_backup", True):
+        return False
+    if 0 not in texts:      # it was only known by a link, and it can't be opened
+        return True
+    if results[0]["named"] or not all(r.get("trusted") for r in results):
+        return False
+    return not shared.OWN_SEARCH.answered(questions, [results[i] for i in parts], list(parts.values()))
 
 
 def web_search(queries) -> List[dict]:
@@ -449,19 +461,22 @@ def web_search(queries) -> List[dict]:
                     results.append(f[i])
         return results
     results, recent = together(search_one), any(p["q"] != p["plain"] for p in plan)
-    texts = read_pages(results, recent)
-    if results and 0 not in texts and results[0].get("source") == "index" and shared.SETTINGS.get("search_backup", True):
-        # The index knew its best page only by a link, and the page can't be opened: it wasn't enough after all.
+    texts, questions = read_pages(results, recent), [p["plain"] for p in plan]
+    parts = best_parts(questions, results, texts)
+    if not_enough(questions, results, texts, parts):
         for i, text in texts.items():
             results[i].update(page=text, fetched=time.time())
+        named = [dict(r, closed=0 not in texts) for r in results[:1] if r["named"]]     # the website that was asked for stays the first
         try:
             others = together(search_dated)
             there = {r["url"].rstrip("/") for r in others}
-            results = (others + [results[i] for i in texts if results[i]["url"].rstrip("/") not in there])[:MAX_RESULTS]
+            results = (others + [results[i] for i in texts if results[i]["url"].rstrip("/") not in there])
+            results = (named + [r for r in results if not named or r["url"] != named[0]["url"]])[:MAX_RESULTS]
             texts = read_pages(results, recent)
+            parts = best_parts(questions, results, texts)
         except Exception as e:
             print("The backup search failed:", e)
-    for i, text in best_parts([p["plain"] for p in plan], results, texts).items():
+    for i, text in parts.items():
         results[i]["text"] = text
         if results[i].get("source") == "index":
             results[i]["snippet"] = ""      # these are parts of the text

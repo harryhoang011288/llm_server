@@ -172,6 +172,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `web_index.py`, `web_crawler.py`, `web_first.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_wanted.py` | `wanted()`, `says()` | What kind of thing a question wants to know (a price, a year), and whether a text says it. |
 | `web_text.py` | `html_to_text()`, `page_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
 | `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
 | `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
@@ -1922,12 +1923,16 @@ After a start the server reads the file ahead, if it fits into a third of the fr
 
 - The best page scores at least 3, and either its title says half of the question (rare words count more) or the next page is clearly behind.
 - At least half of the pages found have been read. The others are only known by the words of their links.
-- The page has what the question wants near its words: a temperature for the weather, a year for "when", a number for "how many", a price or a
-  population (`says_it()`). Else it is about the subject, but doesn't say it.
+- The page has what the question wants near its words (`web_wanted.py`): a temperature for the weather, a year for "when", an amount of money for a
+  price or a wage, a large number for a population, "206 bones" for "how many bones". Else it is about the subject, but doesn't say it. For the
+  weather, a rate or the price of gold, a page older than 36 hours doesn't count.
 - For something new, one of the best three pages is at most three days old.
 
 A website asked for by its name is enough, if it is well known: among the 100,000 most visited, or on that list and from a country of the wanted
-languages ("lazada" is lazada.vn in Vietnam). The backup is also asked when the best page was only known by a link and can't be opened now.
+languages ("lazada" is lazada.vn in Vietnam). The backup is also asked when the best page was only known by a link and can't be opened now. A website asked for by its name then stays the first result.
+
+The same is checked again on what the model is about to read, the best pieces of the pages as they are now (`not_enough()` in `websearch.py`): the stored
+page may have had the price of last week, or the piece with the number isn't among those chosen. If the backup has refused already, it isn't asked twice.
 
 | Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
 |---|---|---|---|
@@ -1969,7 +1974,7 @@ the model gets has the answer (for "a website by its name": when it is among the
 
 - DuckDuckGo asked for a human check 17 times, which it does with the addresses of data centers more than with those at home. The index
   went on answering. Without these, DuckDuckGo had 48 of 49.
-- The index was asked alone 36 times, and 32 of these were right. The four others would have needed the backup, for example "How many
+- 36 times the model only got pages of the index, because they were enough or DuckDuckGo had refused, and 32 of these were right. The four others needed the backup, for example "How many
   bones does an adult human have?", where many pages have the words and not the number.
 - General knowledge is what a small index lacks. With 350,000 Wikipedia articles in it, the index alone had 18 of these 24, DuckDuckGo
   23, both 23. Wikipedia only lets programs in that name a contact.
@@ -1996,6 +2001,19 @@ without an answer), on an index from 50 minutes of visits (13,258 texts, 448 MB,
 
 "Before" had the looser rule for "enough" (a score of 2.6, and no other condition). DuckDuckGo asked for a human check 39 times. Of the 150
 questions that it answered, both together got 145 right, 138 before. It alone got 146.
+
+**When the index was trusted wrongly.** 269 searches of 28 December 2026 were kept with their pages (these questions and `tools/search_questions_3.tsv`, which
+has 86 new ones with numbers, prices, dates and names), and answered again by the code before and after `web_wanted.py`:
+
+| | Before | Now | DuckDuckGo alone |
+|---|---|---|---|
+| Right, of the 222 that DuckDuckGo answered | 209 | 217 | 212 |
+| of these the new ones, 79 | 71 | 76 | 77 |
+| The index alone was enough, and right then | 75, 64 | 61, 56 | |
+| Right, if DuckDuckGo refuses each time, of 269 | 153 | 154 | |
+
+So 14 more searches in 269 go to the backup. How close a number must stand to the question's words (`NEAR`) was chosen on these questions, so on others it helps a little less. What
+still goes wrong is a number of the same kind about something else: "minutes" and "week" in a report about football.
 
 **Facts are looked up first.** A small model answers "Who painted the Mona Lisa?" from memory and is often right, and "population of Da Nang"
 just as surely and wrong. So `tool_loop.Reply.choose_first_search()` searches such a question itself before the model writes: `plan_facts.fact_question()`

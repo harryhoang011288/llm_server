@@ -1,29 +1,23 @@
 """What the server's own web index says to a question: the best pages, whether that is enough, and their text as it is now.
 
 websearch.py asks this first, through shared.OWN_SEARCH, and somebody else's search engine only if it isn't enough."""
-import re
 import threading
 import time
 from typing import List, NamedTuple
 
-from .grounding import unaccented
 from .web_crawler import agent, rules_for, turned_away
 from .web_index import NoSites, WebIndex
 from .web_pages import is_pdf, read_page, read_pdf
-from .web_ranking import read_query, tokens, windows
+from .web_ranking import read_query
 from .web_text import FULL_PAGE
+from .web_wanted import Said, says
 from .websearch import PDF, PDF_BYTES, safe_get
 
 # The best page is enough with this score, if its title has so much of the question or it is that much before the next one.
 GOOD, TITLED, AHEAD = 3.0, .5, .4
 READ_ALREADY = .5           # and if this many of the pages found have been read: the rest is only known by its links
-# What a question wants to know -> what must stand near its words on the best page. Else that page is about it, but doesn't say it.
-_WANTED = [(re.compile(asked), re.compile(needed)) for asked, needed in (
-    (r"\b(?:weather|forecast|temperature|thoi tiet|nhiet do)\b", r"\d ?(?:°|º|˚|do c\b|degrees|celsius|fahrenheit|c\b|f\b)"),
-    (r"\b(?:nam nao|(?:what|which) year|when (?:was|were|did))\b", r"\b[12]\d{3}\b"),
-    (r"\b(?:how (?:many|much|tall|high|long|far|old|big|large|deep|fast|heavy|hot|cold)|bao nhieu|bao xa|bao lau|gia|ty gia|lai suat|dan so|"
-     r"price|cost|exchange rate|interest rate|population|height|distance)\b", r"\d"))]
 NEW_DAYS = 3                # for a question about something new, one of the best three is at most this old
+TODAY = 36 * 3600           # seconds: an older price of gold isn't the one of today
 KEPT, KEPT_NEW = 6 * 3600, 600      # seconds for which a stored text is taken instead of reading the page again (for news)
 
 
@@ -31,19 +25,6 @@ class Found(NamedTuple):
     results: List[dict]     # [{title, url, snippet, source: "index", ...}]
     enough: bool
     problem: str = ""       # why there can't be any
-
-
-def says_it(question: str, result: dict) -> bool:
-    """Whether the page has the kind of thing that a question wants, near its words: a year, a temperature, a number."""
-    needed = next((need for asked, need in _WANTED if asked.search(unaccented(question.casefold()))), None)
-    if not needed or not result.get("page"):
-        return True
-    text = unaccented(result["page"].casefold())
-    parts = [text[i:i + 700] for i in range(0, min(len(text), 40_000), 350)]
-    weight = {w: result["weight"][w] for w in result["words"]}
-    shares = [windows(tokens(part), weight)[0] for part in parts]
-    best = max(shares, default=0)
-    return any(needed.search(part) for part, has in zip(parts, shares) if has >= .8 * best)
 
 
 def enough(question: str, found: List[dict], recent: bool, now=None) -> bool:
@@ -56,10 +37,24 @@ def enough(question: str, found: List[dict], recent: bool, now=None) -> bool:
     if sum(bool(r["page"]) for r in found) < READ_ALREADY * len(found):
         return False
     best, second = found[0]["score"], found[1]["score"] if found[1:] else 0
-    return best >= GOOD and (found[0]["titled"] >= TITLED or best - second >= AHEAD) and says_it(question, found[0])
+    return best >= GOOD and (found[0]["titled"] >= TITLED or best - second >= AHEAD) and (
+        not found[0]["page"] or answered([question], found[:1], [found[0]["page"]], now))
+
+
+def answered(questions: List[str], results: List[dict], texts: List[str], now=None) -> bool:
+    """Whether these texts of pages from the index have the kind of thing that the questions want: a price, a year, a number."""
+    now = now or time.time()
+    for question in questions:
+        words = read_query(question).words
+        said = [Said(text, {w: r["weight"].get(w, 1) for w in words}, r.get("published")) for r, text in zip(results, texts)]
+        if not says(question, said, now - TODAY):
+            return False
+    return True
 
 
 class OwnSearch:
+    answered = staticmethod(answered)
+
     def __init__(self, index: WebIndex):
         self.index = index
 
@@ -75,6 +70,8 @@ class OwnSearch:
             print(f"The web index can't be searched: {type(e).__name__}: {e}", flush=True)
             return Found([], False, "this server's own web index can't be searched right now")
         found = [dict(r, source="index", words=asked.words) for r in found]
+        if self.index.website_named(asked) and not (found and found[0]["named"]):
+            return Found(found, False)      # what is on its start page isn't known, only what others say about it
         return Found(found, enough(query, found, recent))
 
     def text(self, result: dict, recent: bool = False) -> str:
