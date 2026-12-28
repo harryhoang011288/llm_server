@@ -172,6 +172,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `web_index.py`, `web_crawler.py`, `web_first.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_text.py` | `html_to_text()`, `page_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
 | `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
 | `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
 | `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |

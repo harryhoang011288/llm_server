@@ -11,7 +11,8 @@ from .web_crawler import agent, rules_for, turned_away
 from .web_index import NoSites, WebIndex
 from .web_pages import is_pdf, read_page, read_pdf
 from .web_ranking import read_query, tokens, windows
-from .websearch import FULL_PAGE, PDF, PDF_BYTES, safe_get
+from .web_text import FULL_PAGE
+from .websearch import PDF, PDF_BYTES, safe_get
 
 # The best page is enough with this score, if its title has so much of the question or it is that much before the next one.
 GOOD, TITLED, AHEAD = 3.0, .5, .4

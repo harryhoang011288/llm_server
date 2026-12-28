@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit
 
 from . import workers
 from .robots import NAME, no_follow
-from .websearch import page_text
+from .web_text import page_text
 
 MAX_URL = 300
 MAX_LINKS = 400             # of one page
