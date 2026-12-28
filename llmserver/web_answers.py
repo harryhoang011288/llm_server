@@ -10,7 +10,7 @@ from .web_index import NoSites, WebIndex
 from .web_pages import is_pdf, read_page, read_pdf
 from .web_ranking import read_query
 from .web_text import FULL_PAGE
-from .web_wanted import Said, says
+from .web_wanted import Said, elsewhere, says
 from .websearch import PDF, PDF_BYTES, safe_get
 
 # The best page is enough with this score, if its title has so much of the question or it is that much before the next one.
@@ -34,7 +34,7 @@ def enough(question: str, found: List[dict], recent: bool, now=None) -> bool:
         return True     # the start page of a website that was asked for: it is read as it is now
     if not found or recent and not any(now - (r.get("published") or 0) < NEW_DAYS * 86400 for r in found[:3]):
         return False
-    if sum(bool(r["page"]) for r in found) < READ_ALREADY * len(found):
+    if sum(bool(r["page"]) for r in found) < READ_ALREADY * len(found) or elsewhere(question, f"{found[0]['title']} {found[0]['url']}"):
         return False
     best, second = found[0]["score"], found[1]["score"] if found[1:] else 0
     return best >= GOOD and (found[0]["titled"] >= TITLED or best - second >= AHEAD) and (

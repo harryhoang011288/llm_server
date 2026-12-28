@@ -54,6 +54,8 @@ function searchSettings() {
   const query = $("settingsSearch").value.trim().toLowerCase();
   const results = $("settingsResults");
   const previous = settingsOrigin?.textContent;
+  // The list is also made again when the account has loaded. The keyboard stays on its result.
+  const focused = results.contains(document.activeElement) && document.activeElement.textContent;
   settingsOrigin = null;
   results.replaceChildren();
   results.closest(".body").scrollTop = 0;
@@ -81,6 +83,7 @@ function searchSettings() {
     if (before === results.childElementCount && matches(name + " " + aliases)) results.append(settingResult(row, name, name));
   }
   if (previous) settingsOrigin = [...results.children].find(item => item.textContent === previous);
+  if (focused) ([...results.children].find(item => item.textContent === focused) || $("settingsSearch")).focus();
   const total = results.childElementCount;
   $("settingsMatches").textContent = total ? total + (total === 1 ? " result" : " results") : "No matching settings.";
 }

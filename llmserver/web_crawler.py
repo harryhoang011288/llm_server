@@ -12,6 +12,7 @@ import io
 import multiprocessing
 import os
 import shutil
+import socket
 import sqlite3
 import threading
 import time
@@ -22,10 +23,10 @@ from urllib.parse import urljoin, urlsplit
 
 from . import robots, web_wikipedia
 from .extract import FileError
-from .web_first import start_list, unwanted
+from .web_first import listed, start_list, unwanted
 from .web_index import FAME, KNOWN, OUT, READ, ROBOTS_KEEP, SIZES, WIDE, WIKIPEDIA, WebIndex, inside
 from .web_pages import Entry, clean_url, for_readers, is_pdf, other_language, read_list, read_page, read_pdf, unpacked
-from .websearch import PDF, PDF_BYTES, BlockedAddress, safe_get
+from .websearch import PDF, PDF_BYTES, BlockedAddress, UnknownHost, resolve_public, safe_get
 
 PAUSE = float(os.environ.get("LLM_CRAWL_PAUSE", 2))     # seconds between two visits to one host
 SPEEDS = {"slow": (4, 30), "normal": (16, 150), "fast": (64, 900)}       # visits at the same time, and in a minute
@@ -35,10 +36,13 @@ TOP_LIST = os.environ.get("LLM_TOP_LIST", "https://raw.githubusercontent.com/zak
 START_LIST = os.environ.get("LLM_START_LIST", "on") == "on"     # web_first.py. The tests turn it off: they visit nobody
 MOST_BYTES = 3_000_000
 HOUR, DAY = 3600, 86400
-PAGE = "SELECT id, url, state, depth, every, etag, modified, digest, tries, rank FROM pages "
+PAGE = "SELECT id, url, state, depth, every, etag, modified, digest, tries, published, rank FROM pages "
 WAITS = (60, 600, HOUR, 6 * HOUR, DAY, 7 * DAY)         # after the 1st, 2nd ... visit in a row that a host turned away
 FREE_BYTES = 2_000_000_000                              # left on the disk at least
 FEED_AGAIN, FRONT_AGAIN = HOUR / 2, HOUR
+NEWS = 3 * DAY          # a page is news for so long: it is read although its website has all the pages it may have
+NEW_LINKS = 20          # of a start page of the wider web that is read again, at most
+LOOK_AGAIN = 20         # seconds until a server without a connection tries again
 TEST_FIRST, TEST_AGAIN = 600, 6 * HOUR      # when the index looks for some of its own pages, and how often
 WIKIPEDIA_AGAIN, WIKIPEDIA_SHARE = 30 * DAY, .7         # a new file comes every month. How much of the index's room its articles may take
 RESTS = {"slow": 3, "normal": .5, "fast": 0}            # between two parts of it, as a multiple of the time that one takes
@@ -58,19 +62,27 @@ def rules_for(index: WebIndex, url: str, user_agent: str, timeout: float = 10) -
     rules, _, _ = index.host(parts.netloc)
     if rules is not None:
         return rules
-    keep = ROBOTS_KEEP
+    rules, keep = robots.NOTHING, HOUR / 4      # the standard: as long as it can't be read, nothing is allowed
     try:
         r = safe_get(f"{parts.scheme}://{parts.netloc}/robots.txt", {"User-Agent": user_agent}, timeout, max_bytes=robots.MAX_BYTES)
         if r.status_code == 200:
-            rules = robots.parse(r.text)
+            rules, keep = robots.parse(r.text), ROBOTS_KEEP
         elif 400 <= r.status_code < 500 and r.status_code != 429:   # there is none
-            rules = robots.EVERYTHING
+            rules, keep = robots.EVERYTHING, ROBOTS_KEEP
     except Exception:       # no such host, no answer, a private address
-        rules = None
-    if rules is None:       # the standard: as long as it can't be read, nothing is allowed
-        rules, keep = robots.NOTHING, HOUR / 4
+        keep = 60
     index.set_rules(parts.netloc, rules, keep)
     return rules
+
+
+def reachable(host: str) -> bool:
+    """Whether a connection to this website opens. Nothing is asked there."""
+    name, _, port = host.partition(":")
+    try:
+        socket.create_connection((resolve_public(name, int(port or 443)), int(port or 443)), 3).close()
+        return True
+    except (OSError, BlockedAddress) as e:
+        return isinstance(e, ConnectionRefusedError)
 
 
 def turned_away(response) -> bool:
@@ -87,17 +99,22 @@ class Crawler:
 
     def __init__(self, index: WebIndex, stop: threading.Event):
         self.index, self.stop = index, stop
-        self.options, self.full, self.sites = {}, False, []
+        self.options, self.sites = {}, []
+        self.full = self.too_big = self.nearly_full = False
         self.ready = {}         # host -> when it may be visited again
         self.busy = set()       # websites, and hosts of the wider web, with a visit under way
         self.turn = {}          # website -> number of visits so far
-        self.idle = {}          # website -> when to look for work there again
+        self.idle = {}          # website -> when to look for work there again, and
+        self.last = {}          # when it last had some
         self.waiting = deque()  # the next pages of the wider web, and
         self.queued = set()     # what is in there
         self.same = Counter()   # host -> pages there that were the same without what follows the "?" of their address
         self.refilled = 0
         self.lock = threading.Lock()
         self.reading = threading.Semaphore(3)   # Python reads one page at a time anyway, and each takes many times its size in memory
+        self.answered = deque(maxlen=3)         # websites that answered last
+        self.no_connection = None               # since when nobody can be reached
+        self.looked_out, self.looking = 0.0, threading.Lock()
 
     @property
     def agent(self):
@@ -119,19 +136,22 @@ class Crawler:
                 if now - looked > 2:
                     self.options, self.sites, looked = self.index.options(), self.index.sites(), now
                     self.look_at_disk()
-                    if now - (self.options.get("alive") or 0) > 60:
-                        self.index.set_options(alive=now, full=self.full)
+                    if now - (self.options.get("alive") or 0) > 60 or (self.options.get("offline") or None) != self.no_connection:
+                        self.index.set_options(alive=now, full=self.full, offline=self.no_connection)
                     if len(self.ready) > 50_000:
                         self.ready = {h: t for h, t in list(self.ready.items()) if t > now}
                 if now - tested > TEST_AGAIN and self.index.sites():
                     tested = now
                     threading.Thread(target=self.test, daemon=True, name="web-test").start()
-                if self.full and now - trimmed > 1:
+                if self.too_big and now - trimmed > 1:
                     trimmed = now
                     self.trim()
                 at_once, a_minute = SPEEDS.get(self.options.get("speed"), SPEEDS["normal"])
                 work = None
-                if len(self.busy) < at_once and now >= next_visit:
+                if self.no_connection:
+                    if now - self.looked_out > LOOK_AGAIN and not self.looking.locked():
+                        pool.submit(self.offline)
+                elif len(self.busy) < at_once and now >= next_visit:
                     work = self.next_work()
                 if work:
                     key, site, *job = work
@@ -153,6 +173,8 @@ class Crawler:
     def do(self, key, site, work, *args):
         try:
             work(site, *args)
+        except Offline:
+            pass        # the page stays as it is
         except sqlite3.OperationalError as e:       # e.g. a full disk
             print(f"Web index: {e}", flush=True)
             self.stop.wait(5)
@@ -167,7 +189,8 @@ class Crawler:
     def next_work(self):
         """(what is busy with it, website, what to do, its arguments), or None. Chosen websites come before the wider web."""
         now, wide = time.time(), None
-        for site in sorted(self.sites, key=lambda s: self.idle.get(s["id"], 0)):
+        # Two parts of one website share its pauses: the one that has waited for longer goes first.
+        for site in sorted(self.sites, key=lambda s: (self.idle.get(s["id"], 0), self.last.get(s["id"], 0))):
             if site["gone"]:
                 if site["id"] not in self.busy:
                     return site["id"], site, self.clear
@@ -188,10 +211,8 @@ class Crawler:
         """(what to do, its arguments) for a chosen website now, or None."""
         now, db, sid = time.time(), self.index.reader(), site["id"]
         turn = self.turn[sid] = self.turn.get(sid, 0) + 1
-        if turn == 1:
-            self.index.add_known(sid, [Entry(site["url"])], 0)
-            with self.index.lock, self.index.db as mine:    # the wider web may have had it
-                mine.execute("UPDATE pages SET site=?, depth=0, rank=0 WHERE url=?", (sid, site["url"]))
+        if turn == 1 and db.execute("SELECT site FROM pages WHERE url=?", (site["url"],)).fetchone() != (sid,):
+            self.index.take_over(site)
         lists = db.execute("SELECT url, kind, etag, modified, every FROM lists WHERE site=? AND next_at<=? "
                            "ORDER BY kind='feed' DESC, changed DESC LIMIT 1", (sid, now)).fetchone()
         again = next((r for state in (READ, OUT) if (r := db.execute(PAGE + "WHERE site=? AND state=? AND next_at<=? ORDER BY next_at LIMIT 1",
@@ -208,8 +229,8 @@ class Crawler:
             host = urlsplit(work[1][0] if work[0] == self.read_list else work[1][1]).netloc
             wait = max(self.ready.get(host, 0), self.index.host(host)[2])
             if wait <= now:
-                self.ready[host] = now + PAUSE
-                self.idle[sid] = now + PAUSE
+                self.ready[host] = self.idle[sid] = now + PAUSE
+                self.last[sid] = now
                 return work
             self.idle[sid] = min(wait, now + 5)
             return None
@@ -231,8 +252,8 @@ class Crawler:
                     if work == self.visit:
                         self.put_off(row[0], 60, wait)
                     continue
-                if work == self.visit and row[2] == KNOWN and row[-1] > -300 and self.index.read_there(host) >= self.index.fame(host)[1]:
-                    self.put_off(row[0], 1000, now + 90 * DAY)      # this website has had its share
+                if work == self.visit and row[2] == KNOWN and row[-1] > -300 and now - (row[-2] or 0) > NEWS and self.had_its_share(host):
+                    self.put_off(row[0], 1000, now + 90 * DAY)
                     continue
                 self.ready[host] = now + PAUSE
                 return host, wide, work, row
@@ -241,6 +262,9 @@ class Crawler:
             self.refilled = now
             self.refill(wide["id"], now)
         return None
+
+    def had_its_share(self, host):
+        return self.index.read_there(host) >= self.index.fame(host)[1]
 
     def refill(self, sid, now):
         """More pages of the wider web to choose from. Two of a host at most: the others can go meanwhile."""
@@ -264,8 +288,11 @@ class Crawler:
             for row in db.execute(PAGE + "WHERE site=? AND state=? AND next_at<=? ORDER BY next_at LIMIT 100", (sid, state, now)):
                 add(self.visit, row, row[1])
         added, seen = 0, 0
+        # In a full index a page takes the place of another, so it must be more useful than that. Else visits would go on for ever.
+        better = self.index.worst(sid, READ) if self.nearly_full else None
         while not self.full and added < 200 and seen < 10_000:      # a news website can have hundreds that come first
-            rows = db.execute(PAGE + "WHERE site=? AND state=? AND (next_at IS NULL OR next_at<=?) ORDER BY rank LIMIT 2000 OFFSET ?", (sid, KNOWN, now, seen)).fetchall()
+            rows = db.execute(PAGE + "WHERE site=? AND state=? AND (next_at IS NULL OR next_at<=?) AND rank<? ORDER BY rank LIMIT 2000 OFFSET ?",
+                              (sid, KNOWN, now, 1e9 if better is None else better, seen)).fetchall()
             added += sum(add(self.visit, row, row[1]) for row in rows)
             seen += 2000
             if len(rows) < 2000:
@@ -277,26 +304,59 @@ class Crawler:
 
     def look_at_disk(self):
         try:
-            self.full = self.index.bytes() > self.most_bytes or shutil.disk_usage(self.index.folder).free < FREE_BYTES
+            size, free = self.index.bytes(), shutil.disk_usage(self.index.folder).free
         except OSError:
-            self.full = False
+            size = free = 0
+        self.too_big, self.nearly_full = size > self.most_bytes, size > .97 * self.most_bytes
+        self.full = self.too_big or 0 < free < FREE_BYTES       # the file doesn't shrink, so deleting pages wouldn't help a disk that others fill
 
     @property
     def most_bytes(self):
         return float(self.options.get("max_gb") or 5) * 1e9
 
     def trim(self):
-        """The index has all the room it may take: the least useful addresses of the wider web go, then its pages."""
+        """The index has all the room it may take: the least useful addresses and pages of the wider web go."""
         wide = next((s["id"] for s in self.sites if s["url"] == WIDE), None)
-        if wide and not self.index.delete_some(wide, 2000, KNOWN):
+        known, read = (self.index.worst(wide, state) if wide else None for state in (KNOWN, READ))
+        if known is not None and (read is None or known >= read):
+            self.index.delete_some(wide, 2000, KNOWN)
+        elif read is not None:
             self.index.delete_some(wide, 500, READ)
+
+    # ------------------------------------------------------------------ is it the website, or this server?
+    def offline(self, but="") -> bool:
+        """Whether nobody can be reached: no website that answered before, except the one that failed just now. That failure then says
+        nothing about its website, and visits stop until somebody answers again."""
+        with self.looking:
+            if time.time() - self.looked_out > (LOOK_AGAIN if self.no_connection else 3):
+                others = [h for h in self.answered if h != but] or [h for h, in self.index.reader().execute(
+                    "SELECT host FROM hosts WHERE pages>0 AND fails=0 AND host!=? LIMIT 3", (but,))] or (start_list(self.languages)[:3] if START_LIST else [])
+                found = not others or any(reachable(h) for h in others)
+                self.looked_out = time.time()
+                if found and self.no_connection:
+                    print("Web index: websites can be reached again", flush=True)
+                elif not found and not self.no_connection:
+                    print("Web index: nobody can be reached, so visits wait for a connection", flush=True)
+                self.no_connection = None if found else self.no_connection or self.looked_out
+            return self.no_connection is not None
+
+    def failed(self, host, about):
+        """What to raise when a host doesn't answer. It is left alone for a while, longer each time."""
+        if self.offline(host):
+            self.index.set_rules(host, robots.NOTHING, 0)       # not known
+            return Offline()
+        _, fails, _ = self.index.host(host)
+        self.index.set_wait(host, fails + 1, time.time() + WAITS[min(fails, 4)])
+        return Away(about, fails)
 
     # ------------------------------------------------------------------ one visit
     def get(self, site, url, etag=None, modified=None):
-        """The answer, or None if this host doesn't allow it, can't be reached or turned the visit away."""
+        """The answer. Raises Refused if this host doesn't allow it, Away if it doesn't answer or turns the visit away, and Offline."""
         host = urlsplit(url).netloc
         rules = rules_for(self.index, url, self.agent)
         self.ready[host] = time.time() + max(PAUSE, rules.delay or 0)
+        if rules == robots.NOTHING:
+            raise self.failed(host, UNREAD)
         if not rules.allow(url):
             raise robots_refused(rules)
         headers = {"User-Agent": self.agent, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.5",
@@ -304,16 +364,20 @@ class Crawler:
 
         def may_go(to):     # a chosen start page may be a part of the website that has moved: its links count, and lead on
             there = site["url"] == WIDE or inside(to, site["host"], "" if url == site["url"] else site["path"])
-            return there and rules_for(self.index, to, self.agent).allow(to)
-        _, fails, _ = self.index.host(host)
+            allowed = there and rules_for(self.index, to, self.agent)
+            if allowed == robots.NOTHING:
+                raise ConnectionError(UNREAD)
+            return there and allowed.allow(to)
         try:
             r = safe_get(url, headers, timeout=15, max_bytes=PDF_BYTES if PDF.search(url) else MOST_BYTES, allow=may_go)
-        except BlockedAddress:
-            raise
         except Exception as e:
-            self.index.set_wait(host, fails + 1, time.time() + WAITS[min(fails, 4)])
-            raise Away("It can't be reached", fails) from e
+            if isinstance(e, BlockedAddress) and not isinstance(e, UnknownHost):
+                raise
+            raise self.failed(host, "It can't be reached") from e
         self.ready[host] = time.time() + max(PAUSE, rules.delay or 0)
+        if host not in self.answered:
+            self.answered.append(host)
+        _, fails, _ = self.index.host(host)
         if turned_away(r):
             try:
                 asked = float(r.headers.get("retry-after", 0))
@@ -326,7 +390,7 @@ class Crawler:
         return r
 
     def visit(self, site, page):
-        pid, url, state, depth, every, etag, modified, digest, tries, _ = page
+        pid, url, state, depth, every, etag, modified, digest, tries, *_ = page
         now, sid, front, wide = time.time(), site["id"], url == site["url"], site["url"] == WIDE
         host, asked = urlsplit(url).netloc, "?" in url
         if asked and state != READ and self.same[host] >= 3:
@@ -338,6 +402,8 @@ class Crawler:
             r = self.get(site, url, etag if state == READ else None, modified if state == READ else None)
         except Refused as e:
             if wide and depth == 0:     # it can still be found by its name
+                if state == READ:
+                    self.index.forget_text(pid)
                 return self.put_off(pid, 100, now + 7 * DAY)
             self.index.leave_out(pid, now + 7 * DAY)
             return self.index.note(sid, str(e)) if front else None
@@ -345,7 +411,7 @@ class Crawler:
             self.index.leave_out(pid, now + 30 * DAY)
             return self.index.note(sid, "It can't be visited: " + str(e)) if front else None
         except Away as e:
-            if wide and depth == 0:
+            if wide and depth == 0 and state != READ:
                 return self.put_off(pid, 100, now + 7 * DAY)
             if not wide and (front or e.args[1] > 1):       # one page that fails says nothing about its website
                 self.index.note(sid, e.args[0])
@@ -381,7 +447,7 @@ class Crawler:
         if asked:
             self.same[host] = self.same[host] + 1 if own == url.partition("?")[0] else -1000
         first = state == KNOWN
-        self.links(site, found, depth, first, front, directives)
+        self.links(site, found, depth, first, front, directives, every)
         if own != url and not front:
             pid = self.index.real_address(pid, own)
             if pid is None:
@@ -393,12 +459,14 @@ class Crawler:
             return self.index.leave_out(pid, now + 60 * DAY)
         if every is None:
             old = found.published and now - found.published > 30 * DAY
-            every = (FRONT_AGAIN if front else 60 * DAY if old else (7 if home else 45) * DAY if wide else
+            every = (FRONT_AGAIN if front else 60 * DAY if old else (45 if not home else 1 if listed(host) else 7) * DAY if wide else
                      DAY if depth <= 1 and not found.published else 14 * DAY)
         elif state == READ:
             every = min(every * 1.5, DAY if front else 60 * DAY) if mark == digest else max(every / 2, 2 * DAY if wide else FRONT_AGAIN)
         if not wide:
             self.make_room(site)
+        elif first and self.had_its_share(host):
+            self.index.forget_oldest(host, now + 90 * DAY)
         self.index.store(pid, found, every, r.headers.get("etag"), r.headers.get("last-modified"), mark)
         if front:
             self.index.note(sid, None if found.links or len(found.text) >= 200 else "Its start page is put together by JavaScript, and has no links to follow")
@@ -421,8 +489,8 @@ class Crawler:
         near = self.index.reader().execute("SELECT near FROM pages WHERE id=?", (pid,)).fetchone()[0]
         self.index.store(pid, found._replace(title=found.title or near or ""), 60 * DAY, r.headers.get("etag"), r.headers.get("last-modified"), mark)
 
-    def links(self, site, found, depth, first, front, directives):
-        """Notes where a page leads to."""
+    def links(self, site, found, depth, first, front, directives, every=None):
+        """Notes where a page leads to. every: how long ago it was read before."""
         sid, now, wide = site["id"], time.time(), site["url"] == WIDE
         if front:
             wanted = [(u, "feed") for u in found.feeds] + [(u, "sitemap") for u in rules_for(self.index, site["url"], self.agent).sitemaps
@@ -435,6 +503,9 @@ class Crawler:
                 if depth == 0 and found.feeds and self.index.fame(urlsplit(found.feeds[0]).netloc)[0] <= FAME[50_000][0]:
                     self.add_lists(site, [(found.feeds[0], "feed", None)])
                 self.index.add_known(sid, [Entry(u, words) for u, words in found.links], depth + 1, count_links=True, wide=True, languages=self.languages)
+            elif depth == 0 and not self.full:      # what is new on it since the day before yesterday is news
+                new = [Entry(u, words, published=now if every and every <= 2 * DAY else None) for u, words in self.unmet(found.links) if len(words.split()) >= 4]
+                self.index.add_known(sid, new[:NEW_LINKS], 1, wide=True, languages=self.languages, needed=True)
             return
         if depth >= 8:
             return
@@ -442,14 +513,17 @@ class Crawler:
         if self.same[urlsplit(site["url"]).netloc] >= 3:    # what follows the "?" makes no other page there
             within = list({u.partition("?")[0]: words for u, words in reversed(within)}.items())[::-1]
         # What is new on a start page that was read before is news, also where nothing says its date.
-        known = {u for u, in self.index.reader().execute(
-            f"SELECT url FROM pages WHERE url IN ({','.join('?' * len(within))})", [u for u, _ in within])} if front and not first else None
-        self.index.add_known(sid, [Entry(u, words, published=now if known is not None and u not in known and len(words.split()) >= 4 else None)
-                                   for u, words in within], depth + 1, count_links=first)
+        new = {u for u, _ in self.unmet(within)} if front and not first else ()
+        self.index.add_known(sid, [Entry(u, words, published=now if u in new and len(words.split()) >= 4 else None) for u, words in within], depth + 1, count_links=first)
         beyond = next((s["id"] for s in self.sites if s["url"] == WIDE and not s["gone"]), None)
         if beyond and first and not self.full:
             self.index.add_known(beyond, [Entry(u, words) for u, words in found.links if not inside(u, site["host"], "")],
                                  1, count_links=True, wide=True, languages=self.languages)
+
+    def unmet(self, links):
+        """Those links whose pages the index doesn't know."""
+        known = {u for u, in self.index.reader().execute(f"SELECT url FROM pages WHERE url IN ({','.join('?' * len(links))})", [u for u, _ in links])}
+        return [link for link in links if link[0] not in known]
 
     def later(self, pid, state, tries, now):
         """A visit that failed. After the third one a page counts as gone."""
@@ -515,7 +589,7 @@ class Crawler:
         if site["url"] == WIDE:
             return self.index.add_known(sid, [e for e in entries[:50] if for_readers(e.url)], depth, wide=True, languages=self.languages)
         rules = rules_for(self.index, site["url"], self.agent)
-        entries = [e for e in entries if inside(e.url, site["host"], site["path"]) and for_readers(e.url) and rules.allow(e.url)]
+        entries = [e for e in entries if inside(e.url, site["host"], site["path"]) and for_readers(e.url) and (rules == robots.NOTHING or rules.allow(e.url))]
         if sum(1 for e in entries if e.changed and now - e.changed < 2 * DAY) > max(20, len(entries) / 2):
             entries = [e._replace(changed=None) for e in entries]     # the whole sitemap was made anew: that says nothing
         entries.sort(key=lambda e: -(e.published or e.changed or 0))
@@ -540,6 +614,8 @@ class Crawler:
             r = safe_get(url, {"User-Agent": self.agent}, timeout=30, max_bytes=60_000_000)
             data = unpacked(r.content) if r.status_code == 200 else b""
         except Exception as e:
+            if self.offline(urlsplit(url).netloc):
+                raise Offline() from e
             print(f"Web index: the list of websites can't be read: {e}", flush=True)
             data = b""
         most = min(1_100_000, int(self.most_bytes / 5000))      # a small index has no room for all their names
@@ -584,6 +660,8 @@ class Crawler:
             db.execute("DELETE FROM lists WHERE site=?", (site["id"],))
             db.execute("DELETE FROM sites WHERE id=? AND gone=1", (site["id"],))
             db.execute("DELETE FROM settings WHERE name=?", (site["url"],))     # how far it was in a file
+            self.turn.pop(site["id"], None)     # the next website may get its number
+            self.idle.pop(site["id"], None)
             if site["url"] == WIDE:     # turned on again, it starts from nothing
                 db.execute("UPDATE hosts SET known=0, pages=0")
                 self.waiting.clear()
@@ -594,14 +672,19 @@ class Away(Exception):
     """The host can't be reached or turned the visit away: (a text for the admin, how many visits before this one failed)."""
 
 
+class Offline(Exception):
+    """This server has no connection, so nothing was learned about the page."""
+
+
 class Refused(Exception):
     """robots.txt doesn't allow it."""
 
 
+UNREAD = "Its robots.txt couldn't be read yet"
+
+
 def robots_refused(rules):
-    if rules.unwanted:
-        return Refused("It doesn't want to be used by an AI search (robots.txt)")
-    return Refused("Its robots.txt couldn't be read yet" if rules == robots.NOTHING else "Its robots.txt doesn't allow visits")
+    return Refused("It doesn't want to be used by an AI search (robots.txt)" if rules.unwanted else "Its robots.txt doesn't allow visits")
 
 
 # ---------------------------------------------------------------------- the process
@@ -656,16 +739,16 @@ class CrawlerProcess:
     def _supervise(self):
         delay = 1
         while not self._stop.is_set():
-            if self.index.sites():
-                started = time.monotonic()
-                try:
-                    self._run()
-                except Exception as e:
-                    print(f"The web index's crawler stopped: {e}", flush=True)
-                delay = 1 if time.monotonic() - started > 300 else min(delay * 2, 300)
-                self._stop.wait(delay)
-            else:
-                self._stop.wait(1)
+            started = time.monotonic()
+            try:
+                if not self.index.sites():
+                    self._stop.wait(1)
+                    continue
+                self._run()
+            except Exception as e:      # also a disk that can't be read for a moment
+                print(f"The web index's crawler stopped: {type(e).__name__}: {e}", flush=True)
+            delay = 1 if time.monotonic() - started > 300 else min(delay * 2, 300)
+            self._stop.wait(delay)
 
     def _run(self):
         ctx = multiprocessing.get_context("spawn")

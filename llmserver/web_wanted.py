@@ -5,7 +5,7 @@ import re
 from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 from .grounding import unaccented
-from .web_ranking import tokens, windows
+from .web_ranking import read_query, tokens, windows
 
 _ONE = r"(?:\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifty|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)\b)"
 _SUM = r"\d{1,3}(?:[.,]\d{3})+\b|\d{5,}|\b(?!19|20)\d{4}\b"      # not a year
@@ -35,6 +35,12 @@ _HOW_TO = re.compile(r"^(?:cách|how (?:to|do|can)|điều kiện|thủ tục)\b
 _TODAY = re.compile(r"\b(?:hôm nay|hiện nay|bây giờ|today|now|current|vàng|bạc|xăng|dầu|gold|silver|oil|petrol|gas|bitcoin|coin|cổ phiếu|stock)\b")
 # Typed without accents, "gia" is a price, but also a part of many other words.
 _NO_PRICE = re.compile(r"\bgia (?:dinh|canh|nhap|lam|lai|tri|su|vi|toc|han)\b|\b(?:quoc|tham|chuyen|gia) gia\b")
+
+# What a question about the weather says besides the place.
+_WEATHER, _WARMTH = _KINDS[0][0], _KINDS[1][0]
+_NOT_A_PLACE = frozenset(tokens("""weather forecast rain rainy sunny temperature today tomorrow tonight now current this next week weeks weekend day days hour hourly morning evening
+    january february march april may june july august september october november december monday tuesday wednesday thursday friday saturday sunday in at on for of the
+    thời tiết dự báo nhiệt độ mưa nắng hôm nay ngày mai mốt kia tối sáng trưa chiều đêm tuần này tới sau cuối đầu thứ hai ba tư năm sáu bảy chủ nhật tháng giờ tại ở"""))
 
 # A price in a table can be far from the words above it. Any other number must stand this close to so much of the question, by the weight of its
 # words: "population" and "Singapore" within these characters. Else it is a number about something else.
@@ -71,6 +77,14 @@ def wanted(question: str) -> Optional[Wanted]:
         thing = re.escape(unaccented(m[1]))
         return Wanted(re.compile(rf"{_ONE}[^.\n]{{0,25}}\b{thing}\b|\b{thing}\b ?[:=(] ?\d"), False)
     return None
+
+
+def elsewhere(question: str, title: str) -> bool:
+    """Whether a page with this title and address is about the weather of another place. The one of Phú Thọ has a menu with all the others."""
+    asked, query, said = question.casefold(), read_query(question), tokens(title)
+    if not any(p.search(asked) or re.search(unaccented(p.pattern), asked) for p in ((_WEATHER, _WARMTH) if query.recent else (_WEATHER,))):
+        return False
+    return any(w not in said for w in query.words if w not in _NOT_A_PLACE and not w.isdigit())
 
 
 def says(question: str, texts: Iterable[Said], since: float = 0) -> bool:

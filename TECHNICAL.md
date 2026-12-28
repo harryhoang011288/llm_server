@@ -1787,7 +1787,8 @@ characters Vietnamese comes to 53%, and 8 pages instead of 6 give the same. The 
 
 A number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text as the model. `html_to_text(main=True)` puts each row of a table on a line of its own ("1 | Hanoi | 31°"), and starts at the title (`<h1>`) if at least 1500 characters follow, or
 else at `<main>`, `<article>` or `role="main"`, because a page's first characters are often menus. It drops
-`script/style/nav/head/footer/form/svg`.
+`script/style/nav/head/footer/form/select/svg`. A form with a title in it, or with more than a third of the page, stays: ASP.NET puts the whole page into one.
+Of 658 websites that had given no text, 39 more now do (`tradingeconomics.com`, `qdnd.vn`, `vanban.chinhphu.vn`), and on 293 others nothing was lost.
 
 In a test with 32 everyday questions (English and Vietnamese, 2026-12-23), 89 of 96 texts could be filled
 (72 when only the top 3 were read) and 68 contained the answer (48). The whole search took 1.6 s instead of
@@ -1832,7 +1833,11 @@ CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages 
 countries of the wanted languages first, and then along the links. That list alone begins with shops, sign-in pages, films and games. So the start
 list of `web_first.py` comes before it, with up to 400 pages of each website, and names such as `login.`, `sso.` or `portal.` come later.
 Of the 100,000 most visited websites, 4,079 are left out by their names: pornography, casinos and bets. Pages can say it of themselves, too.
-A page that a question needed and only the backup knew is read next.
+A page that a question needed and only the backup knew is read next, whatever the share of its website.
+
+A website of the wider web that has had its share still gets its news of the last three days, from its feed or as new links of its start page.
+Its oldest page gives up its text for each, but none that a question needed. When an admin adds a website that the wider web has met, its pages
+become those of the chosen website (`WebIndex.take_over()`), and its start page is read anew: only a first visit follows its links, feeds and sitemaps.
 
 **PDFs** of chosen websites are read, up to 10 MB and the first 60 pages, by `extract.web_pdf()` in a process of its own with little memory and
 20 seconds (`workers.web_pdf()`, two at a time, apart from the documents that people upload). Of the wider web they are known by their names, and read
@@ -1884,14 +1889,19 @@ With these two languages alone, and nobody else asked, the text that the model g
 in English and 20 of 28 in Vietnamese. The index from 50 minutes of visits had 21 of them. The files of 2023 don't have what is newer, and the test had
 no other names of articles.
 
-**How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
+**How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. If an admin chose several parts of one website,
+they take turns. It introduces itself as
 `llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
-up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is. Every fetch goes through
+up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is, and what was read before stays. Every fetch goes through
 `safe_get()` (§5.7), so private addresses stay closed, also after a redirect.
 
+**Without a connection.** When a host doesn't answer, `Crawler.offline()` opens a connection to up to three websites that answered before, without asking
+them anything. If one of them answers, it's the host's fault. If none does, it is this server's: the page and its website stay as they are, visits stop, and it looks
+again every 20 seconds. The self-check says so meanwhile. (Before, each page that was due then lost its text and rested for 7 to 30 days.)
+
 **What a page costs.** About 10 KB on the disk for a read page and 0.23 KB for a known address (each page brings about 20 new ones), and
-0.1 MB of downloads. When the disk space from the settings is used up, or
-less than 2 GB are free, the least useful known addresses go first, then the wider web's pages. Chosen websites stay.
+0.1 MB of downloads. When the disk space from the settings is used up,
+the least useful known addresses go first, then the wider web's pages. Chosen websites stay.
 
 **Order.** SQLite gives 60 candidates from each of the two word indexes, for any of the words and for pairs of neighbours. The score then
 counts how much of the query's rare words the page has: in its title and first lines, close together, in the same order. Numbers and
@@ -1917,7 +1927,9 @@ With 541,000 Vietnamese articles, on four processors, each search in a thread of
 
 After a start the server reads the file ahead, if it fits into a third of the free memory, and asks itself ten questions (`warm()`).
 
-**Over months.** When the disk space is used up, pages with the highest `rank` go first. A page that has answered a question gets a low one
+**Over months.** When the disk space is used up, addresses and pages with the highest `rank` go first, and a new page is only read if it is more useful
+than the worst that is there. So a full index comes to rest instead of reading and deleting for ever. With less than 2 GB free on the disk nothing new is read, and nothing is
+deleted either, because the file doesn't shrink. A page that has answered a question gets a low rank
 (`USED`), so it stays. Four times a day the crawler's process looks for 20 of the pages by their titles (`test_itself()`), and the self-check
 (§26.2) warns when fewer than 60% are found.
 
@@ -1928,6 +1940,8 @@ After a start the server reads the file ahead, if it fits into a third of the fr
 - The page has what the question wants near its words (`web_wanted.py`): a temperature for the weather, a year for "when", an amount of money for a
   price or a wage, a large number for a population, "206 bones" for "how many bones". Else it is about the subject, but doesn't say it. For the
   weather, a rate or the price of gold, a page older than 36 hours doesn't count.
+- For the weather, the best page's title or address has the place, too (`elsewhere()`). On a weather website the page of every place has a menu
+  with all others, so the one of Phú Thọ looked good enough for Cần Thơ.
 - For something new, one of the best three pages is at most three days old.
 
 A website asked for by its name is enough, if it is well known: among the 100,000 most visited, or on that list and from a country of the wanted

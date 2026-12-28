@@ -108,7 +108,7 @@ def visits(a):
     print(f"Received {traffic / 1e6:.0f} MB, {traffic / max(1, read + out) / 1000:.0f} KB a visit, {traffic / minutes * 1440 / 1e9:.1f} GB a day at this speed")
     print(f"The index has {size / 1e6:.0f} MB ({had / 1e6:.0f} before), {now[0]} texts and {now[2]} addresses more")
     print(f"The crawler used {work[0] / minutes / 60:.0%} of one processor and at most {work[1]} MB of memory")
-    hosts = db.execute("""SELECT COUNT(*), SUM(pages>0), SUM(fails>0), SUM(robots LIKE '%["/", false]%'), SUM(robots LIKE '%true]') FROM hosts
+    hosts = db.execute("""SELECT COUNT(*), SUM(pages>0), SUM(fails>0), SUM(robots LIKE '%["/", false]%' OR robots LIKE '[[["", false]%'), SUM(robots LIKE '%true]') FROM hosts
                           WHERE robots IS NOT NULL""").fetchone()
     print(f"{hosts[0]} websites visited: {hosts[1]} with pages read, {hosts[2]} couldn't be reached or turned the visit away, {hosts[3]} have a "
           f"robots.txt that keeps programs out or can't be read, {hosts[4]} don't want to be in a search for AI")
