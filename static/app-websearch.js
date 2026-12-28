@@ -44,7 +44,7 @@ function showWebSpeed() {
   $("webSpeedText").textContent = "About " + daily[$("webSpeed").value] + " of downloads a day at full speed";
 }
 function showWebIndex(j) {
-  const count = n => n.toLocaleString(), started = j.wide || j.sites.length > 0 || j.wikipedia.length > 0 || j.known > 0;
+  const count = n => n.toLocaleString(), started = j.wide || j.sites.length > 0 || j.topics.length > 0 || j.wikipedia.length > 0 || j.known > 0;
   const engine = j.backup_engine === "brave" ? "Brave" : "DuckDuckGo";
   // Before the first build, the two limits are local choices. Keep them across a provider change.
   if (started || !webIndex || webIndex.started) {
@@ -72,6 +72,26 @@ function showWebIndex(j) {
   for (const [id, value] of [["webLanguages", j.languages.join(", ")], ["webWikipedia", j.wikipedia.join(", ")], ["webContact", j.contact]])
     if (document.activeElement !== $(id)) $(id).value = value;
   $("webSites").replaceChildren(...j.sites.map(webSite));
+  j.topic_lists.forEach(showWebTopic);
+}
+// A row stays while its numbers change, so that a switch in use keeps the focus.
+function showWebTopic(topic) {
+  const element = (tag, more) => Object.assign(document.createElement(tag), more), id = "webTopic-" + topic.id;
+  if (!$(id)) {
+    const row = element("label", { className: "row" }), name = element("span", { textContent: topic.title });
+    name.append(element("small", { id: id + "-text" }));
+    row.append(name, element("input", { type: "checkbox", className: "switch", id, onchange: e => changeWebTopic(topic.id, e.target) }));
+    $("webTopics").append(row);
+  }
+  $(id).checked = topic.on;
+  $(id + "-text").textContent = topic.about + ". " + (topic.on ? `${topic.read.toLocaleString()} pages of ${topic.websites_read} of its ${topic.websites.length} websites so far.`
+    : `${topic.websites.length} websites, up to ${topic.gb} GB.`);
+}
+async function changeWebTopic(id, box) {
+  const topic = webIndex.topic_lists.find(t => t.id === id);
+  if (!box.checked && topic.read && !await ask({ title: `Leave out ${topic.title}?`, message: `Its ${topic.read.toLocaleString()} pages leave the index. Reading them again takes hours.`,
+    action: "Leave out", danger: true })) { box.checked = true; return; }
+  changeWebIndex({ topics: [...webIndex.topics.filter(t => t !== id), ...(box.checked ? [id] : [])] });
 }
 const webWikipedia = f => `${f.language}: ` + (f.note ? f.note + "." : f.share === 1 ? `${f.read.toLocaleString()} articles.`
   : `${f.read.toLocaleString()} articles so far, ${Math.floor(f.share * 100)}% of the file.`);

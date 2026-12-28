@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from typing import Callable, List, Optional
 from urllib.parse import urlparse
 
+from . import web_topics
+
 GB = 1024 ** 3
 DISK_FAIL_GB, DISK_WARN_GB = 2, 10       # free space: below 2 GB things break, below 10 GB downloads may not fit
 BACKUP_MAX_AGE_H = 26                    # daily backups: older than this means one was missed
@@ -355,7 +357,7 @@ def check_web_index(own) -> Optional[dict]:
     if not now.get("paused") and time.time() - alive > 1800:
         return item("web_index", name, "warn", f"{' '.join(said)} Nothing has visited websites for {_ago(time.time() - alive).removesuffix(' ago') if alive else 'a while'}.",
                     "Look for lines with “Web index” in the server's log, and restart the server.")
-    noted = [s for s in sites if s.get("note")]
+    noted = [s for s in sites if s.get("note") and s["url"] not in web_topics.ALL]      # nobody chose those one by one, and the topic has others
     if noted:
         first = noted[0]["url"].partition("://")[2].strip("/") or {"*": "The wider web"}.get(noted[0]["url"], noted[0]["url"])
         return item("web_index", name, "warn", f"{' '.join(said)} {first}: {noted[0]['note']}." + (f" {len(noted) - 1} more can't be read either." if noted[1:] else ""),

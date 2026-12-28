@@ -2,7 +2,7 @@
 import re
 from typing import Optional
 
-from . import web_wikipedia
+from . import web_topics, web_wikipedia
 from .web_crawler import SPEEDS
 from .web_index import SIZES, WebIndex, address
 
@@ -10,6 +10,7 @@ MOST_SITES = 500
 DEFAULTS = {
     "wide": False,          # read the wider web, starting with the most visited websites
     "sites": [],            # [{"url", "size"}]: websites to read deeply
+    "topics": [],           # ready lists of such websites, by their names in web_topics.TOPICS
     "wikipedia": [],        # languages of Wikipedia to have here, as in its addresses: "vi", "en", "simple"
     "backup": True,         # ask Brave or DuckDuckGo when the index finds too little
     "languages": [],        # of the wider web, as "vi" and "en"; empty: all
@@ -37,6 +38,9 @@ def clean(settings: Optional[dict]) -> dict:
     if not isinstance(languages, list) or len(languages) > 20 or not all(isinstance(x, str) and re.fullmatch(r"[A-Za-z]{2,3}", x) for x in languages):
         raise ValueError("Give languages by their two letters, such as vi and en")
     out["languages"] = list(dict.fromkeys(x.lower() for x in languages))
+    if not isinstance(out["topics"], list) or not all(isinstance(x, str) and x in web_topics.TOPICS for x in out["topics"]):
+        raise ValueError(f"The topics are {' and '.join(web_topics.TOPICS)}")
+    out["topics"] = list(dict.fromkeys(out["topics"]))
     if not isinstance(out["wikipedia"], list) or len(out["wikipedia"]) > 10:
         raise ValueError("Give at most 10 languages of Wikipedia")
     out["wikipedia"] = list(dict.fromkeys(web_wikipedia.language(x) for x in out["wikipedia"]))
@@ -59,4 +63,5 @@ def clean(settings: Optional[dict]) -> dict:
 def apply(index: WebIndex, settings: dict):
     """Tells the crawler, which reads them from the index within seconds."""
     index.set_options(**{k: settings[k] for k in ("contact", "paused", "max_gb", "speed", "languages")})
-    index.set_sites(settings["sites"], settings["wide"], settings["wikipedia"])
+    # A website that an admin chose keeps the size that was chosen, also when a topic has it.
+    index.set_sites([*web_topics.websites(settings["topics"]), *settings["sites"]], settings["wide"], settings["wikipedia"])
