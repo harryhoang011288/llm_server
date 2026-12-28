@@ -172,6 +172,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
 | `web_index.py`, `web_crawler.py`, `web_first.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_wanted.py` | `wanted()`, `says()` | What kind of thing a question wants to know (a price, a year), and whether a text says it. |
 | `web_text.py` | `html_to_text()`, `page_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
 | `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
 | `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
@@ -1922,12 +1923,16 @@ After a start the server reads the file ahead, if it fits into a third of the fr
 
 - The best page scores at least 3, and either its title says half of the question (rare words count more) or the next page is clearly behind.
 - At least half of the pages found have been read. The others are only known by the words of their links.
-- The page has what the question wants near its words: a temperature for the weather, a year for "when", a number for "how many", a price or a
-  population (`says_it()`). Else it is about the subject, but doesn't say it.
+- The page has what the question wants near its words (`web_wanted.py`): a temperature for the weather, a year for "when", an amount of money for a
+  price or a wage, a large number for a population, "206 bones" for "how many bones". Else it is about the subject, but doesn't say it. For the
+  weather, a rate or the price of gold, a page older than 36 hours doesn't count.
 - For something new, one of the best three pages is at most three days old.
 
 A website asked for by its name is enough, if it is well known: among the 100,000 most visited, or on that list and from a country of the wanted
-languages ("lazada" is lazada.vn in Vietnam). The backup is also asked when the best page was only known by a link and can't be opened now.
+languages ("lazada" is lazada.vn in Vietnam). The backup is also asked when the best page was only known by a link and can't be opened now. A website asked for by its name then stays the first result.
+
+The same is checked again on what the model is about to read, the best pieces of the pages as they are now (`not_enough()` in `websearch.py`): the stored
+page may have had the price of last week, or the piece with the number isn't among those chosen. If the backup has refused already, it isn't asked twice.
 
 | Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
 |---|---|---|---|
