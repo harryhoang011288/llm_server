@@ -38,7 +38,7 @@ _NO_PRICE = re.compile(r"\bgia (?:dinh|canh|nhap|lam|lai|tri|su|vi|toc|han)\b|\b
 
 # A price in a table can be far from the words above it. Any other number must stand this close to so much of the question, by the weight of its
 # words: "population" and "Singapore" within these characters. Else it is a number about something else.
-NEAR, SHARE = 300, .75
+NEAR, SHARE = 200, .75
 
 
 class Wanted(NamedTuple):

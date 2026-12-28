@@ -161,11 +161,12 @@ def right(question, needed, text, urls=()):
 
 def compare(a, asked):
     """What the model gets for each question."""
-    own, answers, backup = OwnSearch(WebIndex(str(Path(a.folder) / "search"))), {}, websearch.search_backup
+    own, answers, backup, asked_backup = OwnSearch(WebIndex(str(Path(a.folder) / "search"))), {}, websearch.search_backup, []
     own.index.set_options(paused=True)
     own.remember = lambda results: None     # it would learn from the backup what it is asked next
 
     def once(query, **region):      # the backup is asked once for a question, not twice
+        asked_backup.append(query)
         if query not in answers:
             try:
                 answers[query] = backup(query, **region)
@@ -188,6 +189,7 @@ def compare(a, asked):
         for way in WAYS:
             state.OWN_SEARCH, state.SETTINGS["search_backup"] = None if way == "backup" else own, way != "own"
             start, problem = time.monotonic(), ""
+            asked_backup.clear()
             try:
                 found = websearch.web_search(plan)
             except Exception as e:
@@ -196,7 +198,8 @@ def compare(a, asked):
             row[way] = {"right": right(question, needed, text, [r["url"] for r in found]), "seconds": round(time.monotonic() - start, 1),
                         "sources": Counter(r.get("source", "?") for r in found), "first": [urlsplit(r["url"]).hostname for r in found[:3]],
                         "opened": sum(len(r.get("text") or "") >= websearch.FULL_PAGE for r in found), **({"problem": problem} if problem else {})}
-        row["enough"] = "index" in row["both"]["sources"] and len(row["both"]["sources"]) == 1
+            if way == "both":       # only pages of the index can also mean that the backup was asked and refused
+                row["enough"] = not asked_backup
         if needed == ["none"]:      # the server must not be content with what it has
             for way in WAYS:
                 row[way]["right"] = not row["enough"]

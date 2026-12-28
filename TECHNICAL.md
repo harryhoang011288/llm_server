@@ -1974,7 +1974,7 @@ the model gets has the answer (for "a website by its name": when it is among the
 
 - DuckDuckGo asked for a human check 17 times, which it does with the addresses of data centers more than with those at home. The index
   went on answering. Without these, DuckDuckGo had 48 of 49.
-- The index was asked alone 36 times, and 32 of these were right. The four others would have needed the backup, for example "How many
+- 36 times the model only got pages of the index, because they were enough or DuckDuckGo had refused, and 32 of these were right. The four others needed the backup, for example "How many
   bones does an adult human have?", where many pages have the words and not the number.
 - General knowledge is what a small index lacks. With 350,000 Wikipedia articles in it, the index alone had 18 of these 24, DuckDuckGo
   23, both 23. Wikipedia only lets programs in that name a contact.
@@ -2001,6 +2001,19 @@ without an answer), on an index from 50 minutes of visits (13,258 texts, 448 MB,
 
 "Before" had the looser rule for "enough" (a score of 2.6, and no other condition). DuckDuckGo asked for a human check 39 times. Of the 150
 questions that it answered, both together got 145 right, 138 before. It alone got 146.
+
+**When the index was trusted wrongly.** 269 searches of 28 December 2026 were kept with their pages (these questions and `tools/search_questions_3.tsv`, which
+has 86 new ones with numbers, prices, dates and names), and answered again by the code before and after `web_wanted.py`:
+
+| | Before | Now | DuckDuckGo alone |
+|---|---|---|---|
+| Right, of the 222 that DuckDuckGo answered | 209 | 217 | 212 |
+| of these the new ones, 79 | 71 | 76 | 77 |
+| The index alone was enough, and right then | 75, 64 | 61, 56 | |
+| Right, if DuckDuckGo refuses each time, of 269 | 153 | 154 | |
+
+So 14 more searches in 269 go to the backup. How close a number must stand to the question's words (`NEAR`) was chosen on these questions, so on others it helps a little less. What
+still goes wrong is a number of the same kind about something else: "minutes" and "week" in a report about football.
 
 **Facts are looked up first.** A small model answers "Who painted the Mona Lisa?" from memory and is often right, and "population of Da Nang"
 just as surely and wrong. So `tool_loop.Reply.choose_first_search()` searches such a question itself before the model writes: `plan_facts.fact_question()`
