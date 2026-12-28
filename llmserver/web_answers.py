@@ -79,7 +79,7 @@ class OwnSearch:
     def text(self, result: dict, recent: bool = False) -> str:
         """A page's text: as it is now if its website allows the visit, else as it was stored."""
         stored = result.get("page") or ""
-        if stored and time.time() - (result.get("fetched") or 0) < (KEPT_NEW if recent else KEPT):
+        if stored and (result.get("fixed") or time.time() - (result.get("fetched") or 0) < (KEPT_NEW if recent else KEPT)):
             return stored
         try:
             name = agent(self.index.options().get("contact") or "")

@@ -1,8 +1,8 @@
 """The server's own web index: which websites it visits, the pages it has read there and the addresses it has only seen,
 in one SQLite file (<data>/search/index.db). web_crawler.py fills it, websearch.py asks it.
 
-Two kinds of websites are in it: those that an admin chose, which are read deeply, and the wider web (WIDE), where many
-websites get a few pages each, the most visited ones first.
+Three kinds of websites are in it: those that an admin chose, which are read deeply, the wider web (WIDE), where many
+websites get a few pages each, the most visited ones first, and languages of Wikipedia, which come from a file (web_wikipedia.py).
 
 A page is known (state 0: seen as a link or in a sitemap, found by the words of the link), read (1: found by its text), or
 left out (2: gone, a copy, or it doesn't want to be found). Losing the file loses nothing that can't be fetched again, so
@@ -23,6 +23,7 @@ from .web_ranking import Candidate, UNLISTED, focus, names_website, read_query, 
 KNOWN, READ, OUT = 0, 1, 2
 SIZES = {"small": (300, 30_000), "medium": (3_000, 300_000), "large": (30_000, 8_000_000)}     # pages read, addresses known
 WIDE = "*"          # the "website" that stands for the wider web
+WIKIPEDIA = "wikipedia"     # the size of one that stands for a language of Wikipedia: "wikipedia:vi"
 # How many people visit a website, as the list of the most visited ones says it (1000: among the first thousand) ->
 # (its place in the order of visits, pages read there). Ten times as many addresses are known.
 FAME = {1000: (0, 200), 5000: (6, 100), 10_000: (10, 60), 50_000: (20, 25), 100_000: (26, 15), 500_000: (45, 6), 1_000_000: (55, 3)}
@@ -41,6 +42,7 @@ CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS hosts (host TEXT PRIMARY KEY, robots TEXT, robots_at REAL, fails INTEGER DEFAULT 0, wait_until REAL DEFAULT 0,
     known INTEGER DEFAULT 0, pages INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS fame (host TEXT PRIMARY KEY, visits INTEGER) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS names (url TEXT, name TEXT, PRIMARY KEY (url, name)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS lists (url TEXT PRIMARY KEY, site INTEGER, kind TEXT, next_at REAL, every REAL, changed REAL, etag TEXT, modified TEXT);
 CREATE TABLE IF NOT EXISTS pages (id INTEGER PRIMARY KEY, url TEXT UNIQUE, site INTEGER, state INTEGER DEFAULT 0, depth INTEGER,
     rank REAL, title TEXT, near TEXT, about TEXT, published REAL, fetched REAL, next_at REAL, every REAL, tries INTEGER DEFAULT 0,
@@ -107,21 +109,22 @@ class WebIndex:
         return self._readers.db
 
     # ------------------------------------------------------------------ websites
-    def set_sites(self, sites: List[dict], wide: bool = False):
+    def set_sites(self, sites: List[dict], wide: bool = False, wikipedia=()):
         """The websites from the settings. The pages of one that isn't among them any more are deleted by the crawler."""
         now = time.time()
         wanted = {s["url"]: s["size"] for s in sites}
         if wide:
             wanted[WIDE] = "large"
+        wanted.update({f"{WIKIPEDIA}:{language}": WIKIPEDIA for language in wikipedia})
         with self.lock, self.db:
             self.db.execute("UPDATE sites SET gone=1")
             for url, size in wanted.items():
-                host, path = scope(url) if url != WIDE else ("", "")
+                host, path = scope(url) if "://" in url else ("", "")
                 self.db.execute("INSERT INTO sites (start, host, path, size, added) VALUES (?,?,?,?,?) "
                                 "ON CONFLICT(start) DO UPDATE SET size=excluded.size, gone=0", (url, host, path, size, now))
 
     def set_options(self, **options):
-        """For the crawler, which is a process of its own: contact, paused, max_gb, speed, languages."""
+        """For the crawler, which is a process of its own: contact, paused, max_gb, speed, languages. And from it: how far it is in a file."""
         with self.lock, self.db:
             self.db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?)", [(k, json.dumps(v)) for k, v in options.items()])
 
@@ -273,6 +276,55 @@ class WebIndex:
         with self.lock, self.db:
             self._change(pid, state=OUT, body=None, next_at=next_at, digest=None)
 
+    # ------------------------------------------------------------------ articles from a file
+    def put_articles(self, site: int, articles, names, now: float) -> int:
+        """articles: [web_wikipedia.Article], names: [(address, another name of the article there)]. Returns the characters of new texts."""
+        new = 0
+        with self.lock, self.db:
+            for url, title, text, revision in articles:
+                pid, state, whose, etag = self.db.execute("SELECT id, state, site, etag FROM pages WHERE url=?", (url,)).fetchone() or (None,) * 4
+                if state == READ and whose != site:
+                    continue        # read on the website itself
+                if state == READ and etag == revision:
+                    self.db.execute("UPDATE pages SET fetched=? WHERE id=?", (now, pid))
+                    continue
+                values = {"site": site, "state": READ, "depth": 1, "rank": 0, "title": title, "body": zlib.compress(text.encode(), 6),
+                          "fetched": now, "next_at": NEVER, "tries": 0, "etag": revision, "digest": None}
+                if pid:
+                    self._change(pid, **values)
+                else:
+                    pid = self.db.execute(f"INSERT INTO pages (url, {', '.join(values)}) VALUES (?{',?' * len(values)})", (url, *values.values())).lastrowid
+                    self._words((pid, READ, url, title, None, None, values["body"]), True)
+                new += len(text)
+            self.db.executemany("INSERT OR IGNORE INTO names VALUES (?,?)", names)
+        return new
+
+    def other_names(self, most=300) -> int:
+        """Gives articles the other names that put_articles() was told, some at a time. Returns how many are left."""
+        with self.lock, self.db:
+            rows = self.db.execute("SELECT url, group_concat(name, char(10)) FROM (SELECT url, name FROM names ORDER BY url, name LIMIT ?) GROUP BY url", (most,)).fetchall()
+            for url, names in rows[:-1] if len(rows) > 1 else rows:         # the last one may go on
+                page = self.db.execute("SELECT id, title, near FROM pages WHERE url=? AND state=? AND next_at=?", (url, READ, NEVER)).fetchone()
+                if page:
+                    near, there = "", {frozenset(tokens(page[1]))}
+                    for name in sorted(names.split("\n"), key=len):
+                        if (words := frozenset(tokens(name))) and words not in there and len(near) + len(name) < 300:
+                            there.add(words)
+                            near += f"{name}. "
+                    if near.strip() != (page[2] or ""):
+                        self._change(page[0], near=near.strip() or None)
+                self.db.execute("DELETE FROM names WHERE url=?", (url,))
+            return self.db.execute("SELECT EXISTS (SELECT 1 FROM names)").fetchone()[0]
+
+    def delete_older(self, site: int, than: float, most=500) -> int:
+        """Deletes pages of a website that weren't in the newest file any more. Returns how many."""
+        with self.lock, self.db:
+            rows = self.db.execute(self._ROW.replace("id=?", "site=? AND fetched<? LIMIT ?"), (site, than, most)).fetchall()
+            for row in rows:
+                self._words(row, False)
+            self.db.executemany("DELETE FROM pages WHERE id=?", [(r[0],) for r in rows])
+        return len(rows)
+
     def forget_text(self, pid: int):
         """Makes room: the page stays known by its title."""
         with self.lock, self.db:
@@ -332,7 +384,7 @@ class WebIndex:
         found, languages = self._candidates(db, query), self.options().get("languages")
         for i, c in enumerate(found):
             host = urlsplit(c.url).netloc
-            found[i] = c._replace(fame=self.fame(host, db)[0], local=_far(host, languages) < 0)
+            found[i] = c._replace(fame=0 if c.fixed else self.fame(host, db)[0], local=_far(host, languages) < 0)
         now = time.time()
         weight = self._weights(db, query.words)
         scored = [(score(query, c, weight, now), c) for c in found]
@@ -351,7 +403,7 @@ class WebIndex:
         out = (out + later)[:n]
         return [{"title": c.title or c.near or words_of(c.url).capitalize() or urlsplit(c.url).netloc, "url": c.url,
                  "snippet": focus(c.about + "\n" + c.text if c.text else c.about, query.words, 400, weight), "weight": weight,
-                 "page": c.text, "fetched": c.fetched, "published": c.published, "score": round(points, 3),
+                 "page": c.text, "fetched": c.fetched, "published": c.published, "fixed": c.fixed, "score": round(points, 3),
                  "titled": round(titled(query, c, weight), 3), "named": names_website(query, c) and well_known(c)} for points, c in out]
 
     def _weights(self, db, words):
@@ -376,10 +428,10 @@ class WebIndex:
                 limits += f" AND p.published {sign} ?"
                 values.append(getattr(query, name))
         limits += " AND lower(p.url) LIKE '%.pdf'" if query.kind == "pdf" else " AND lower(p.url) NOT LIKE '%.pdf'"
-        rows = {}
+        rows, fields = {}, "SELECT p.id, p.url, p.title, p.near, p.about, p.body, p.published, p.fetched, p.links, p.depth, p.next_at"
 
         def take(table, match, order, most=CANDIDATES):
-            for row in db.execute(f"SELECT p.id, p.url, p.title, p.near, p.about, p.body, p.published, p.fetched, p.links, p.depth FROM {table} f "
+            for row in db.execute(f"{fields} FROM {table} f "
                                   f"JOIN pages p ON p.id = f.rowid WHERE {table} MATCH ?{limits} ORDER BY {order} LIMIT ?", (match, *values, most)):
                 rows.setdefault(row[0], row)
             return len(rows)
@@ -399,12 +451,12 @@ class WebIndex:
         if query.recent:
             wanted = "AND p.id IN (SELECT rowid FROM read_words WHERE read_words MATCH ? UNION SELECT rowid FROM known_words WHERE known_words MATCH ?)" if query.words else ""
             match = [" AND ".join(f'"{w}"' for w in query.words)] * 2 if query.words else []
-            for row in db.execute("SELECT p.id, p.url, p.title, p.near, p.about, p.body, p.published, p.fetched, p.links, p.depth FROM pages p "
+            for row in db.execute(f"{fields} FROM pages p "
                                   f"WHERE p.state!={OUT} AND p.published > ? {wanted}{limits} ORDER BY p.published DESC LIMIT ?",
                                   (time.time() - 30 * 86400, *match, *values, CANDIDATES)):
                 rows.setdefault(row[0], row)
         return [Candidate(r[0], r[1], r[2] or "", r[3] or "", r[4] or "", zlib.decompress(r[5]).decode() if r[5] else "", *r[6:9], r[9] or 0,
-                          words_of(r[1]), host_words(urlsplit(r[1]).netloc)) for r in rows.values()]
+                          words_of(r[1]), host_words(urlsplit(r[1]).netloc), fixed=bool(r[5]) and r[10] == NEVER) for r in rows.values()]
 
 
 def _rules(text):
