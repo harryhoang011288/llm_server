@@ -366,6 +366,31 @@ function canRecoverRun(m) {
   return planningOn() || !(m.planId || m.plan?.length || m.plans?.length || ["standard", "deep"].includes(m.runMode));
 }
 
+function recoveryControls(m, runAction) {
+  if (!runAction && !(m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish)
+      || m.assessment?.steps?.some(step => step.state === "partial" && step.coverage?.next_part)))) return null;
+  const bar = document.createElement("div");
+  bar.className = "planRecovery";
+  const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[runAction] || "Resume plan";
+  if (!canRecoverRun(m)) {
+    const hint = document.createElement("span");
+    hint.textContent = "Answer plan is off. Turn it on to " + (runAction ? runAction + " this run." : "resume this plan.");
+    bar.append(hint, btn("Turn on Answer plan", () => {
+      // Restore the setting only. Starting work always takes a separate click.
+      $("planningMode").value = "on";
+      $("planningMode").dispatchEvent(new Event("change"));
+      $("messages").querySelector(".planRecovery button")?.focus();
+    }));
+  } else {
+    if (m.planId && (runAction === "resume" || m.finish === "paused")) {
+      bar.append(Object.assign(document.createElement("span"), {textContent: "Resume to reuse completed work."}));
+    }
+    bar.append(btn(label, () => runAction ? recoverRun(m, runAction) : changePlan(m, "resume"),
+      runAction ? label : "Reuse completed work"));
+  }
+  return bar;
+}
+
 async function recoverRun(m, action) {
   if (controller || current.messages.at(-1) !== m || !m.runId || !canRecoverRun(m)) return;
   const chat = current;
@@ -379,6 +404,48 @@ async function recoverRun(m, action) {
     chat.revision = result.revision;
     await generate(null, null, null, result.run_id);
   } catch (e) { showError(e.message, false); }
+}
+
+// A completed plan already remembers its open steps and keyboard focus. Reuse its
+// disclosure for the reply, keeping plans that need attention above the answer.
+const openMetrics = new WeakSet();
+function appendReplyDetails(wrap, plan, m) {
+  const s = m.stats || {};
+  const fold = plan._complete && m.finish === "stop" && m.answer && !m.limit &&
+    (!m.status || m.status === "completed") && (!m.assessment?.state || m.assessment.state === "done") &&
+    !["limited", "mixed"].includes(m.assessment?.confidence);
+  const metrics = document.createElement("dl");
+  const add = (label, value) => {
+    metrics.append(Object.assign(document.createElement("dt"), {textContent: label}),
+      Object.assign(document.createElement("dd"), {textContent: value}));
+  };
+  if (s.model) add("Model", s.model);
+  if (s.completion) add("Output", s.completion + (s.completion === 1 ? " token" : " tokens"));
+  if (s.tps) add("Speed", s.tps + " tok/s");
+  if (Number.isFinite(s.elapsedMs)) add("Total time", (s.elapsedMs / 1000).toFixed(1) + " s");
+  if (Number.isFinite(s.firstMs)) add("First output", s.firstMs + " ms");
+  if (s.total) add("Context", s.total.toLocaleString() + (s.ctx ? " of " + s.ctx.toLocaleString() : "") + " tokens");
+  if (s.autoReason) add("Reasoning", "Automatic");
+  if (!fold && !metrics.childElementCount) return;
+  const details = fold ? plan : document.createElement("details");
+  details.classList.add("replyDetails");
+  const summary = document.createElement("summary");
+  summary.textContent = "Reply details";
+  if (fold) {
+    const heading = document.createElement("div");
+    heading.className = "planHeading";
+    heading.append(...plan.firstElementChild.childNodes);
+    plan.firstElementChild.replaceWith(summary, heading);
+  } else {
+    details.append(summary);
+    details.open = openMetrics.has(m);
+    // A chat redraw can happen before the native toggle event.
+    new MutationObserver(() => {
+      if (details.open) openMetrics.add(m); else openMetrics.delete(m);
+    }).observe(details, {attributes: true, attributeFilter: ["open"]});
+  }
+  if (metrics.childElementCount) details.append(metrics);
+  wrap.append(details);
 }
 
 function assistantBubble(m, i) {
@@ -413,8 +480,11 @@ function assistantBubble(m, i) {
     acts.append(read);
   }
   const last = !controller && !messageEdit && i === current.messages.length - 1;
-  if (last && (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status)))
-    acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
+  const runAction = last && m.runId && (["paused","interrupted"].includes(m.status) ? "resume" :
+    m.status === "failed" ? "retry" : m.status === "waiting_approval" ? "approve" : null);
+  const recovery = last && recoveryControls(m, runAction);
+  if (last && !runAction)
+    acts.appendChild(iconBtn("retry", "Retry", retry, recovery ? "Start over with a new answer" : "Generate a new answer"));
   if (!controller && m.answer) {
     const more = [
       { label: "Open in Canvas", run: () => openCanvas(i), title: "Edit a copy and preview files" },
@@ -425,23 +495,12 @@ function assistantBubble(m, i) {
     button.setAttribute("aria-haspopup", "menu");
     acts.append(button);
   }
-  if (last) {
-    if (m.runId && ["paused","interrupted","failed","waiting_approval"].includes(m.status)) {
-      const action = m.status === "waiting_approval" ? "approve" : m.status === "failed" ? "retry" : "resume";
-      const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[action];
-      if (canRecoverRun(m)) acts.appendChild(btn(label, () => recoverRun(m, action)));
-    } else if (planningOn() && m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish)
-               || m.assessment?.steps?.some(step => step.state === "partial" && step.coverage?.next_part))) {
-      acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
-    } else if (m.finish === "length" || m.finish === "stopped")
-      acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
-  }
-  const foot = document.createElement("div");
-  foot.className = "foot";
-  addTime(foot, m);
-  foot.append(stats);
-  acts.append(foot);
-  wrap.append(b, acts);
+  if (last && !runAction && (!recovery || !planningOn()) && (m.finish === "length" || m.finish === "stopped"))
+    acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
+  addTime(acts, m);
+  wrap.append(b, stats);
+  if (recovery) wrap.append(recovery);
+  wrap.append(acts);
   wrap._update = (streaming, isThinking) => {
     wrap.classList.toggle("live", streaming);
     taskProgress.update(plan, m, streaming);
@@ -505,18 +564,21 @@ function assistantBubble(m, i) {
       ans.textContent = streaming && isThinking && mode === "hide" ? "Thinking…" : "";
       if (streaming && !isThinking) ans.innerHTML = '<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>';
     }
-    stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : statsText(m.stats) +
-      (!streaming && Array.isArray(m.verification) && m.verification.length ? " · " + m.verification.join(" · ") : "") +
-      (Number.isFinite(m.stats?.elapsedMs) ? " · " + (m.stats.elapsedMs / 1000).toFixed(1) + " s total" : "") +
-      (Number.isFinite(m.stats?.firstMs) ? " · " + m.stats.firstMs + " ms to first output" : "") +
-      (m.stats?.autoReason ? " · automatic reasoning" : "") +
-      (m.stats?.repeated ? " · repeated ending detected" : "") +
-      (m.status && m.status !== "completed" ? " · " + m.status.replaceAll("_", " ") : "") +
-      (m.finish === "error" ? " · incomplete reply" : "") +
-      (m.finish === "stopped" ? " · stopped" : "") +
-      (m.finish === "length" ? (m.stats ? " · " : "") + "cut off at max tokens" : "");
+    const reviewing = plan.classList.contains("needsReview");
+    const statusInPlan = reviewing && m.status === "incomplete" ||
+      !plan.hidden && (m.status === "interrupted" || m.status === "paused" && m.planId);
+    const verification = Array.isArray(m.verification) ? m.verification : [];
+    stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : [
+      ...verification.filter(note => !reviewing || !m.assessment.notes?.includes(note)),
+      m.stats?.repeated && "repeated ending detected",
+      m.status && m.status !== "completed" && !statusInPlan && m.status.replaceAll("_", " "),
+      m.finish === "error" && "incomplete reply",
+      m.finish === "stopped" && "stopped",
+      m.finish === "length" && "cut off at max tokens"
+    ].filter(Boolean).join(" · ");
   };
   wrap._update(false, false);
+  if (!current._generating || i !== current.messages.length - 1) appendReplyDetails(wrap, plan, m);
   return wrap;
 }
 
@@ -594,8 +656,9 @@ function usesPreview(f) { return !!f.preview && (f.previewOnly || tableToolOn())
 function fileText(f) { return usesPreview(f) ? f.preview : f.text; }
 function fileTokens(f) { return usesPreview(f) ? f.previewTokens : f.tokens; }
 
-function replyStatus(text = "") {
+function replyStatus(text = "", inPlan = false) {
   $("replyStatus").textContent = text;
+  $("replyStatus").classList.toggle("inPlan", inPlan);
   $("replyStatus").hidden = !text;
 }
 function setBusy(busy) {

@@ -13,7 +13,7 @@ from .api_errors import error_response, public_api
 
 MAX_BODY = 64 * 1024 * 1024  # one request: fits a 40 MB chat or a 30 MB file
 ADMIN_PATHS = ("/api/monitor", "/metrics", "/api/models", "/api/downloads", "/api/hf/", "/api/settings", "/api/remote",
-               "/api/connect", "/api/search", "/api/keys", "/api/users", "/api/roles", "/api/backups", "/api/tools/", "/api/database",
+               "/api/connect", "/api/keys", "/api/users", "/api/roles", "/api/backups", "/api/tools/", "/api/database",
                "/api/selfcheck")
 # What of it a member can reach whose role manages documents or members. Which ones, the endpoint checks.
 MANAGER_PATHS = {"documents": re.compile(r"POST /api/kb/upload|DELETE /api/kb/docs/[^/]+|POST /api/kb/docs/[^/]+/reindex"),

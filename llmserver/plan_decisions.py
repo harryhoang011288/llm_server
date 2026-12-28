@@ -6,7 +6,7 @@ import operator
 import re
 
 from . import office_comparisons, office_sorting
-from .plan_roles import named_values
+from .plan_values import named_values
 
 
 _LABEL = r"[^\W\d_][\w-]{0,31}"

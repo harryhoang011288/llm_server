@@ -76,7 +76,7 @@ administrator, because it installs services).
 |---|---|
 | Use the official engine binary | No compiler, CUDA toolkit or Python wheels for CUDA on the user's PC; new model architectures arrive with llama.cpp releases. |
 | Secure by default | Server binds to `127.0.0.1`; only the machine itself is trusted; remote access requires a password session or API key and goes through HTTPS (Tailscale on a PC, Caddy on a server); proxied requests can never be the trusted local admin. |
-| Self-contained and offline-capable | Vendored JavaScript, no CDN; web search from an index of its own (§9.3), and the DuckDuckGo fallback needs no key. |
+| Self-contained and offline-capable | Vendored JavaScript, no CDN; DuckDuckGo search fallback needs no key. |
 | One installer, idempotent | Re-running updates the install and preserves all user data and settings. |
 | Small footprint | One Python gateway, one or two engine processes (one more for each further GPU) and up to three Office workers; SQLite for all storage. |
 
@@ -171,7 +171,11 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
-| `web_index.py`, `web_crawler.py`, `robots.py`, `web_pages.py`, `web_ranking.py`, `web_answers.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `search_counts.py` | `SearchCounts` | How often DuckDuckGo and Brave answered, refused or couldn't be reached, per day. |
+| `web_text.py`, `web_scripts.py` | `html_to_text()`, `page_text()`, `text_in_scripts()` | The readable text of a web page: no menus or scripts, one line for each row of a table. If a page of JavaScript has none, the sentences in its data. |
+| `web_parts.py`, `web_ranking.py` | `choose()`, `compare()`, `model()`, `worth()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
+| `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
+| `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
 | `knowledge.py` | `KnowledgeBase` | Collections, upload, background indexing, hybrid search. |
 | `scans.py` | `ScanReader` | Has the chat model read scanned pages for the knowledge base, in the background. |
@@ -589,7 +593,7 @@ HTML in a reply only formats text: `renderMarkdown()` (`app-core.js`) keeps the 
 styles, classes (except a code block's language) and form fields are dropped, because `$()` and the page's CSS would take them
 for parts of the page.
 
-The web index's visits (§9.3), `read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
+`read_url` and plugins (`ctx.fetch`) use the same `safe_get()`. `read_url` additionally opens only
 links (or sites) **the user typed** in the chat (`hosts_in()` of `ctx.typed_text`: the user's messages
 without attached files and saved chat notes; subdomains and `www.` count as the same site; a bare `setup.py`
 or `README.md` is a file, `https://readme.md` a site): a page, a
@@ -644,7 +648,6 @@ knowledge\
   knowledge.db
 files\<user hash>\    files for tools (§9.4): kept attachments + files tools made, <id>.bin + <id>.json;
                      deleted after files_keep_days; not in backups
-search\              the web index (§9.3): index.db, crawler.lock; not in backups, it fills again
 tools\               the admin's tool plugins (§9.2)
 logs\                stats.db, llama-server.log, llama-server-embeddings.log (.1 to .3: earlier starts),
                      server.out.log, server.err.log (rotated at 5 MB),
@@ -1203,7 +1206,6 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 | POST | `/api/connect/tailscale` | local desktop admin | `{"enabled":true}` enables private HTTPS through Tailscale Serve on port 443. False removes this chat’s root handler. Checks the route before and after the change. |
 | POST | `/api/connect/lan` | local desktop admin | `{"enabled":true}` changes the listener to all IPv4 interfaces. False returns it to loopback. |
 | GET/POST | `/api/settings` | admin | `brave_api_key`, `parallel` (1/2/3/4/6/8), `ctx` (2K–128K), `draft` (on/off), `draft_model` (path in the models folder, `""` = none); applying parallel/ctx/draft restarts the engine (`409` while busy). GET also returns `draft`: `{use, model, reason, enabled, drafted, accepted}` (§26). |
-| GET/POST | `/api/search` | admin | The web index (§9.3). GET: its settings, `sites` and `wider_web` with `read`, `known`, `note`, and `bytes`. POST changes what is given: `wide`, `backup`, `paused`, `languages`, `max_gb`, `speed`, `contact`, `add` (`{url, size}`), `remove` (an address). |
 | GET | `/api/selfcheck` | admin (not key) | Runs the self-check (§26) → `{checks: [{id, name, status: ok/warn/fail/off, detail, fix, action?}], summary, time}`. |
 | GET | `/api/stats?days=30` | user | Totals, by day/model/client/endpoint/user; members get only their own (`mine: true`). |
 | GET | `/api/tools` | user | The server tools this account may use (`name`, `description`, `source`). The admin (not with a key) gets every tool with `enabled`, `available`, `requires`, `parameters`, `timeout`, plus `problems` (files that failed to load) and `folder`; `can_edit` says which. |
@@ -1252,8 +1254,10 @@ The same selection applies to foreground and background turns and retries.
   Simple tasks receive local answer and check steps without a planner call.
   Approval and recovery keep the selected review depth when available.
 - Off sends `task_plan: false` and `planning_mode: "off"`. No plan events,
-  approval, specialist passes or checkpoints run. Local checks, web exclusions
+  approval or checkpoints run. Local checks, web exclusions
   and permitted tools still work. Earlier plans remain visible in history.
+  The recovery control can switch planning back on. Only a separate resume
+  action sends the recovery request.
 
 API clients can opt in with `planning_mode: "on"`. An explicit `task_plan: false`
 or `planning_mode: "off"` takes precedence. The legacy strategies `auto`, `fast`,
@@ -1276,9 +1280,9 @@ stop strings and response formats keep their normal paths.
   normal recovery. The converter can return just the number when requested.
 - A single explicitly supplied code can be copied verbatim without a model
   generation. The code stays out of public step labels.
-- The writer receives no tool definitions for a standalone literal JSON assignment,
-  an exactly checkable percentage change or a supported ranking with specialist
-  roles. The normal writer and verification rules apply.
+- The writer receives no tool definitions for a standalone literal JSON assignment
+  or an exactly checkable percentage change. A supported ranking of supplied
+  values can be answered locally. The usual verification rules apply.
   A separate lookup or export instruction prevents this optimization.
 
 Extra stream frames have empty choices and report the selected mode, plan labels and
@@ -1322,8 +1326,8 @@ limit stops generation without appending a second JSON fragment.
 
 Both an early request for missing information and a reviewer verdict of
 `waiting` produce `waiting_input`. Neither trains Auto. Durable chat turns
-retain up to eight plan versions, 32 final steps, the review and specialist
-labels. Search events link evidence by step and event ID. The page also reads
+retain up to eight plan versions, 32 final steps and the review. Search events
+link evidence by step and event ID. The page also reads
 older single-plan messages and preserves the selected mode for recovery even
 after a switch to Deep.
 Local checks and model output are fallible. They do not certify a document's contents.
@@ -1334,7 +1338,7 @@ examples. The public labels contain counts instead of copied field values. Corre
 are compared by individual field, section or part so a new omission blocks replacement.
 See [output checks](ANSWER_PLANS.md#checking-the-requested-output) for the supported formats.
 
-For automatic plans, `plan_output.py`, `plan_comparison.py` and `plan_roles.py`
+For automatic plans, `plan_output.py`, `plan_comparison.py` and `plan_values.py`
 handle bounded instructions with explicit values. A conversion with an offset
 requires two sequential, validated tool calls. `plan_checks.py` checks completion
 after any repair, including missing table evidence and inconsistent labels.
@@ -1464,7 +1468,7 @@ flowchart TD
   X -- yes --> Y[Return only the app's calls: tool_calls delta/message, finish_reason tool_calls]
   X -- no --> E[For each call: emit search 'searching']
   E --> F{tool}
-  F -- web_search --> G[Own index, else Brave or DuckDuckGo + read the result pages]
+  F -- web_search --> G[Brave or DuckDuckGo + read the result pages]
   F -- search_documents --> H[KB hybrid search in allowed collections]
   F -- plugin --> P[ToolRegistry.run: own thread, time limit, output cap]
   F -- unknown --> U[Error result: no such tool]
@@ -1740,25 +1744,65 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 
 | Tool | Parameters | Result content given to the model |
 |---|---|---|
-| `web_search` | `queries` (1–2 short keyword queries; `query` still accepted) | `[n] Title\nURL: …\nsnippet\npage text (≤1500 chars)`; both queries run in parallel, results interleaved, at most 6, month and year added to news queries |
+| `web_search` | `queries` (1–2 short keyword queries; `query` still accepted) | `[n] Title\nURL: …\nsnippet\nthe best pieces of its text` (4500 characters for all pages); both queries run in parallel, results interleaved, at most 6, month and year added to news queries |
 | `search_documents` | `query`, optional `collection` (enum of allowed) | `[n] file (collection, page p)\nheadings\npassage` |
 | `read_document` | `document` (enum of names, up to 25), optional `from_part` | The whole text, or the model's notes on each part of a long one |
 | `analyze_table` | As for attached files, with `file` = a spreadsheet in the knowledge base | `[n]` and the exact figures |
 
 **Web search details**: Brave API (`count=5`, header `X-Subscription-Token`) when a key is set;
 otherwise or on Brave failure, DuckDuckGo HTML (`POST html.duckduckgo.com/html/`, redirect links
-decoded, ads skipped). A failed search tells the model not to retry or guess, and `web_search` is
-dropped for the next round.
+decoded, ads skipped). Each result says who found it (`source`: `brave` or `duckduckgo`). A failed search tells
+the model not to retry or guess, and `web_search` is dropped for the next round.
 
-`read_pages()` reads all result pages (at most 6) side by side, public addresses only (§5.7), and gives
-the model the text of 3: the best-ranked ones with at least 200 characters. About a quarter of all pages
-can't be read (they refuse programs or need JavaScript), so later results stand in for them. Once 3 are in,
+**When DuckDuckGo refuses.** It asks some servers for a human check: whole networks, or for a while, and longer searches more than short ones.
+The server asks once more after 1.5 seconds and then leaves it. `search_one()` counts what became of each search (`search_counts.py`, table
+`searches` in `stats.db`: day, engine, "answered", "refused" or "failed", never the words; kept for a month). Settings shows the last seven days,
+and the self-check warns when half of the searches since yesterday, and at least three, were refused or failed. If one of two searches of a
+question is missing, `web_search()` returns the results of the other with the reason in `Found.missing`. The model reads it as a note after the
+pages, and the chat shows it in the line of that search.
+
+`read_pages()` reads all result pages (at most 6) side by side, public addresses only (§5.7). About a quarter
+of all pages can't be read (they refuse programs or need JavaScript). Once 3 with at least 200 characters are in,
 better-ranked pages that are still loading get 2 more seconds; after 6 s it goes on with what is there.
-The pages share 4500 characters (`PAGES_TEXT`): 1500 each, more when fewer pages open or one is short. A
-number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text
-as the model. `html_to_text(main=True)` starts at the title (`<h1>`) if at least 1500 characters follow, or
+
+- **PDFs** among the results are read, up to 10 MB and the first 60 pages, by `extract.web_pdf()` in a process of its own with little memory and
+  20 seconds (`workers.web_pdf()`, two at a time, apart from the documents that people upload). Scans have no text, and a font that doesn't say
+  its letters gives nothing instead of nonsense. Of 113 PDFs on real websites 94 had text. Each took 0.2 to 2 seconds.
+- **Pages of JavaScript** with less than 200 characters may carry their text as data: JSON for search engines, the state of Next.js, Nuxt and
+  others, or `<noscript>`. `web_scripts.text_in_scripts()` takes the sentences out of it. Nothing is run. This helps rarely: on 642 websites whose
+  start page had come without text, 48 had some. Most of the others are sign-in pages and programs.
+
+`web_parts.choose()` cuts the texts into pieces of whole lines and sentences, about 450 characters long, and the model gets
+the best ones of all pages, 4500 characters together (`PAGES_TEXT`), in the order in which they stand on their page, with a "…"
+where something is left out. Two queries take turns.
+
+1. Words: how many of the question's words a piece has, how rare they are among the pieces, how close together, how early on the page.
+   A page loses a little for each better result before it.
+2. Meaning: if the embedding model of the knowledge base is ready (§10), it reads the question and the 32 best pieces, 8 at a time. A
+   piece that says the answer in other words, or in another language, moves up. After 1.5 s it starts no other call, and after 3 s the search
+   goes on without it. So a busy model costs at most 3 s, and one that fails nothing.
+3. Order: the piece after a chosen one gets half a point. If the question wants a list ("G20 countries", "bảng xếp hạng", "giá vàng hôm nay")
+   and both are part of a table or list (four lines under 90 characters), it gets 5, so the list goes on to its end or the room's.
+
+| The text that the model gets has the answer | English (220 questions) | Vietnamese (100) |
+|---|---|---|
+| The best parts of the first 3 pages, 1500 characters each (before) | 49% | 46% |
+| The best pieces of all pages by words | 56% | 49% |
+| By words and meaning (now) | 68% | 52% |
+| The full texts of all 6 pages, for comparison: 100,000 characters and more | 81% | 60% |
+
+On the pages of 173 real searches (December 2026; the ways were compared on the same questions) the text has the answer for 95% of 140
+questions, and 91% before. For 33 questions about a list it has 74% of the entries, and 61% before. Without the rule for lists it would
+have 65%, because no row of a table says what the question says.
+
+English: Natural Questions with 108,593 Wikipedia articles. Vietnamese: ViQuAD with 350,000 articles. More room helps little: with 6000
+characters Vietnamese comes to 53%, and 8 pages instead of 6 give the same. The model (bekko-embedding-v1-a25m, Q8) reads 32 pieces in
+0.9 s on 3 processor cores.
+
+A number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text as the model. `html_to_text(main=True)` puts each row of a table on a line of its own ("1 | Hanoi | 31°"), and starts at the title (`<h1>`) if at least 1500 characters follow, or
 else at `<main>`, `<article>` or `role="main"`, because a page's first characters are often menus. It drops
-`script/style/nav/head/footer/form/svg`.
+`script/style/nav/head/footer/form/select/svg`. A form with a title in it, or with more than a third of the page, stays: ASP.NET puts the whole page into one.
+Of 658 websites that had given no text, 39 more now do (`tradingeconomics.com`, `qdnd.vn`, `vanban.chinhphu.vn`), and on 293 others nothing was lost.
 
 In a test with 32 everyday questions (English and Vietnamese, 2026-12-23), 89 of 96 texts could be filled
 (72 when only the top 3 were read) and 68 contained the answer (48). The whole search took 1.6 s instead of
@@ -1776,115 +1820,21 @@ doesn't send. Its results only come with their snippet.
 Before interleaving results, each web query favors exact technical identifiers in
 titles and snippets. The provider order breaks ties. This needs no extra page fetches.
 
-#### The server's own web index
+**Facts are looked up first.** A small model answers "Who painted the Mona Lisa?" from memory and is often right, and "population of Da Nang"
+just as surely and wrong. So `tool_loop.Reply.choose_first_search()` searches such a question itself before the model writes: `plan_facts.fact_question()`
+knows them by their form, in English and Vietnamese (who, when, how many, the capital, the price, the newest version, "là ai", "bao nhiêu",
+"năm nào"). It leaves out what needs no search: greetings, sums, translations, requests to write, and questions about this chat, its files or
+the company. With a SQL Server connected it only takes what can't be in its tables. The model may still search again.
 
-`websearch.search_one()` asks the own index first (`shared.OWN_SEARCH`, a `web_answers.OwnSearch`) and goes to
-`search_backup()` (Brave with a key, DuckDuckGo without one or if Brave fails) only if the index finds too little. What the index
-had then comes after the backup's results. Each result says who found it: `source` is `index`, `brave` or `duckduckgo`. Without an
-index, or before an admin starts one, everything is as before. With `backup` off nothing is asked outside. The rule that keeps
-names from the SQL Server tables out of a web search (§9.5) runs before both.
+**No invented sources.** `citations.RealSources` takes "[n]" out of the answer while it is written, if no source of this chat has that number, as
+long as nothing else checks the answer. Code, links and lists that start with a number stay.
 
-| File | What it does |
-|---|---|
-| `web_crawler.py` | Visits websites in a process of its own with low priority. A lock on `search/crawler.lock` keeps two servers of one data folder, as during an update, from crawling at once |
-| `robots.py` | robots.txt by RFC 9309 (`*`, `$`, the longest rule wins), `Crawl-delay`, `noindex`, `nosnippet`, and `Content-Signal`: a website that says `search=no` or `ai-input=no` isn't read |
-| `web_pages.py` | A page's title, text, date, links and canonical address; feeds and sitemaps |
-| `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
-| `web_ranking.py` | Reads a query (`site:`, `filetype:`, `before:`, `after:`, "today", "mới nhất"), orders the candidates, picks the parts of a page |
-| `web_answers.py` | Whether the best pages are enough, and their text as it is now |
-| `web_settings.py`, `api_search.py` | `web_index` in `config.json`, and the admin's page |
-
-**What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. The
-wider web starts from the [million most visited websites](https://github.com/zakird/crux-top-lists) (Google's Chrome UX Report,
-CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages of many websites before many pages of one, the
-countries of the wanted languages first, and then along the links. Adult websites are left out by their names and labels. A page
-that a question needed and only the backup knew is read next.
-
-A website that links its pages with something behind a "?" that its pages call the same without it (`rel=canonical`) is visited
-without it after three of them.
-
-**How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
-`llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
-up to a week. It never tries another way in. As long as a robots.txt can't be read, nothing of that host is. Every fetch goes through
-`safe_get()` (§5.7), so private addresses stay closed, also after a redirect.
-
-**What a page costs.** About 10 KB on the disk for a read page and 0.23 KB for a known address (each page brings about 20 new ones), and
-0.1 MB of downloads. When the disk space from the settings is used up, or
-less than 2 GB are free, the least useful known addresses go first, then the wider web's pages. Chosen websites stay.
-
-**Order.** SQLite gives 60 candidates from each of the two word indexes, for any of the words and for pairs of neighbours. The score then
-counts how much of the query's rare words the page has: in its title and first lines, close together, in the same order. Numbers and
-versions must match. Vietnamese words with accents count in full only for the same accents; typed without accents they match all.
-The weights were fitted on 640 questions with a known answer (Natural Questions with 108,593 Wikipedia articles, and an index of
-350,000 English and Vietnamese ones) and checked on 500 others.
-
-**When it is enough.** The best page scores at least 2.6, and either its title says half of the question (rare words count more) or
-the next page is clearly behind. A website asked for by its name is enough. For something new, one of the best three pages must be at
-most three days old. Otherwise the backup is asked, and also when the best page was only known by a link and can't be opened now.
-
-| Test without the network (December 2026) | Right page first | Among 3 | Among 6 |
-|---|---|---|---|
-| 200 questions of Natural Questions, 108,593 articles | 60% | 75% | 84% |
-| The same with SQLite's own order (BM25) | 42 to 49% | 64 to 67% | 75% |
-| 120 Vietnamese questions (ViQuAD), 350,000 articles | 47% | 58% | 60% |
-
-"Enough" was said for 56% of the English and 20% of the Vietnamese questions, and then the right article was among the first three
-in 90% and 80%. Vietnamese questions of that set often name what they are about only by the text they were written for. The score
-alone was a worse sign: pages with 3.4 and more were right in 87% and 57%. A search takes about half a second (four processes at
-the same time on 4 processors).
-
-**On real websites** (GitHub's machine in the USA, 27 December 2026, `tools/benchmark_search.py`): 71 minutes at the speed "fast" with
-English and Vietnamese, the wider web and four chosen websites (docs.python.org/3, learn.microsoft.com/en-us/sql/t-sql, vnexpress.net,
-tuoitre.vn).
-
-| | |
-|---|---|
-| Websites | 10,366 tried: 4,674 read, 1,882 couldn't be reached or refused, 1,269 have a robots.txt that keeps programs out or can't be read |
-| Pages | 14,082 read, 5,526 left out (other languages, copies, gone, second addresses), 1.3 million more known by their links |
-| Speed | 196 visits a minute with 24 at the same time, 705 with 64. A visit takes 5 to 7 seconds, mostly waiting |
-| Downloads | 112 KB a visit: 25 GB a day at "normal", 110 GB at "fast" |
-| Crawler | a tenth to a third of one processor. Up to 784 MB of memory at "fast"; since then only three pages are taken apart at a time (a third less in a test with pretended websites) |
-| Index | 457 MB |
-
-Then the same 66 questions went to the index alone, to DuckDuckGo alone, and to both as the server uses them. It counts when the text that
-the model gets has the answer (for "a website by its name": when it is among the first three).
-
-| Questions | | Index | DuckDuckGo | Both |
-|---|---|---|---|---|
-| General knowledge, English | 12 | 1 | 11 | 11 |
-| General knowledge, Vietnamese | 12 | 7 | 7 | 10 |
-| Python, T-SQL, Excel | 12 | 10 | 7 | 12 |
-| A website by its name | 12 | 10 | 11 | 10 |
-| Weather, prices, exchange rates | 8 | 8 | 8 | 8 |
-| Newest version, next holidays | 4 | 4 | 4 | 4 |
-| Headlines of that hour | 6 | 6 | 0 | 6 |
-| All | 66 | 46 | 48 | 61 |
-
-- DuckDuckGo asked for a human check 17 times, which it does with the addresses of data centers more than with those at home. The index
-  went on answering. Without these, DuckDuckGo had 48 of 49.
-- The index was asked alone 36 times, and 32 of these were right. The four others would have needed the backup, for example "How many
-  bones does an adult human have?", where many pages have the words and not the number.
-- General knowledge is what a small index lacks. With 350,000 Wikipedia articles in it, the index alone had 18 of these 24, DuckDuckGo
-  23, both 23. Wikipedia only lets programs in that name a contact.
-- Median time for searching and reading: 0.3 s, 1.8 s and 0.5 s.
-
-A real model (Qwen3.5-4B on 4 processors, through the whole server) got 23 of these questions, without the bare names of websites. It
-decided itself when to search. Its answers were right for 21 of 23 with the index alone, with DuckDuckGo alone and with both. All three missed
-Python's `zip(strict=True)`, because the model answered without a search. With the index, "weather in London today" came without
-figures, from a newspaper's article. With DuckDuckGo, one question met the human check, and the model said that it can't search.
-
-**Why its own index and not one of these** (looked up in December 2026):
-
-| Alternative | Why not |
-|---|---|
-| Common Crawl | A crawl of August 2026 has 2.14 billion pages, 85 TB compressed. Even its plain texts are 6 TB |
-| Open Web Index | Its licence is for research, and the project ended in February 2026 |
-| SearXNG | It has no index. It asks other search engines, and has no native Windows version |
-| YaCy | Its own index, but a separate Java server to install, watch and update, without regular releases |
+With both, a real model (Qwen3.5-4B, 42 questions of the kinds above) got 40 right, and 39 before. It answered 9 without a search instead of 15,
+and invented no source. Before, 6 answers had one.
 
 After streaming, the browser resolves numeric citations against returned URLs in
 sanitized Markdown, skips code, and marks missing numbers as unverified. This checks
-the source number only. Raw response text stays unchanged. Document results link to
+the source number only. Document results link to
 `/api/kb/file/{id}#page=p`. Plugin results aren't numbered (no citations).
 
 ---
@@ -2632,7 +2582,10 @@ give-up.
 ### 14.1 Structure
 
 `index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
-sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
+sidebar (chats, search). The message box keeps attachments, Docs, SQL when available, the native assistant
+picker, voice and Send on one line. A container query shortens the assistant label when space is tight.
+The source line names the selected document collections. SQL mode temporarily replaces it and leaves
+the selection intact. The Docs menu loads collections on demand and closes on Done, Escape or leaving it.
 Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools and web search, Users, Apps and devices,
 Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
 
@@ -2654,12 +2607,16 @@ SF Symbols. The rules that keep new parts in line:
   a phone, where a pull down on the title closes them. One shows at a time: a row in Settings closes
   Settings and opens the other sheet with a Back button (`fromSettings`). Pages inside a sheet are its
   `[data-view]` parts (`showView`). Esc, or Back on Android, goes one step back.
+- **Settings search** matches menu names and the labels and aliases in `app-settings.js`. It uses
+  the existing menu buttons after permission checks, expands matching sections and keeps the search
+  until Settings closes. Search terms and field values stay out of the search index and server requests.
 - **Lists** in sheets are `.cells` with `.row`s, or `listRow()` for a name with details and buttons. What isn't
   needed often is in the row's `⋯` menu (`moreBtn`).
 - **Questions** use `ask()` and `say()`, never the browser's `alert`, `confirm` or `prompt`. The button names
   the action, and something that deletes never has the focus.
 - Motion, transparency, contrast and Windows' contrast themes follow the device's settings (the end of
-  `app.css`).
+  `app.css`). In forced colors the assistant picker uses the native control. Sheet headings wrap on
+  phones and the welcome screen switches to a single column when two examples no longer fit.
 
 ### 14.2 State and persistence
 
@@ -2728,6 +2685,12 @@ notes and the recent unsummarized turns are unchanged.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
+- **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
+  the final redraw. A collapsed live plan shows the current step. The pause button sits outside
+  the disclosure. Completed checks with warnings show a finding above the answer and keep
+  the step count and remaining notes under **Show checks**. The page saves the model's
+  context limit with each new reply's measurements. The header shows the ready model and warns
+  when the last reply used more than 80% of the current context limit.
 - Read aloud strips Markdown and splits text into ≤220-character chunks for `speechSynthesis`.
   Leaving the chat or replacing the spoken answer stops playback.
 - **Voice input** (`app-voice.js`): a microphone button beside Send when the browser has `SpeechRecognition`
@@ -2761,8 +2724,12 @@ notes and the recent unsummarized turns are unchanged.
   Ordinary replies leave reasoning to the model when permitted. Continue and accounts
   without thinking permission explicitly disable it. Display settings control visibility.
   Settings > Tools and web search lets an admin switch tools on or off, inspect load
-  problems and reload the folder. Search provider settings load independently of
-  the tool list. The forms of a user and a role have the tools they may use.
+  problems and reload the folder. The page groups tools by task and filters by name, ID,
+  group and source. Plugins and unknown IDs appear in Other tools. The forms of a user
+  and a role have the tools they may use. On opening the sheet, search settings and
+  the tool list load independently, each with a retry button on failure. Before the
+  first build, disk space and speed stay in the form until Build sends them with the
+  initial index settings. Changes to a running or paused index apply immediately.
 - **Big spreadsheets**: when the server kept an attached xlsx/csv and returned a `preview`, the model
   gets only the first rows of each sheet while `analyze_table` is on (it reads the whole file); with
   the tool off it gets the whole text. A sheet too big for the context is attached with its preview
@@ -2858,8 +2825,9 @@ notes and the recent unsummarized turns are unchanged.
    creates its own socket helper under its virtual account. The installer monitors cancellation
    through an authenticated loopback connection, so Winsock never has to transfer a listener to
    the administrator. Desktop mode uses a private pipe or Unix socket.
-   `Door.pause` finishes pending accepts. The server retires keep-alives, waits up to a second for the first request of a new connection, and checks requests through final
-   delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
+   `Door.pause` finishes pending accepts. From then on every reply says `Connection: close`. `Server.retire()` waits up to a second for
+   the first request of a new connection and half a second for the next one of an open connection, then closes those that nobody uses, but none
+   in which a request has already arrived: closing it would reset it. The server checks requests through final delivery, durable runs and both schedulers. On timeout, incompatible protocol or lost contact before
    acknowledgement, release the helper and keep the existing server. See [update limits](INSTALL.md#live-upgrade-limits).
    New connections wait in the OS backlog. The replacement inherits the listeners but does not accept until
    the configured engine produces a nonempty reply with a finish reason. The helper retains its copy during rollback.
@@ -3029,8 +2997,7 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 | `api_keys[]` | Connect panel | `{id, name, prefix, hash, user, created, scopes, limits, expires_at}`. `scopes`: what the key may do, `null` = everything a key can. `limits`: any of `tokens_per_day`, `requests_per_minute`, `concurrent`. `expires_at`: Unix seconds or `null` |
 | `password_hash` | set-password / accounts | Mirror of the admin's hash (read by setup scripts) |
 | `session_secret` | server | HMAC key for sessions |
-| `brave_api_key` | Settings | Brave Search instead of DuckDuckGo, as the backup of the web index |
-| `web_index` | Settings | The web index (§9.3): `wide`, `sites` (`{url, size}`), `backup`, `languages`, `max_gb` (5), `speed` (`slow`, `normal`, `fast`), `contact`, `paused` |
+| `brave_api_key` | Settings | Brave Search instead of DuckDuckGo |
 | `start_at_boot` | enable-boot.ps1 | Tray checkmark state |
 | `server_mode`, `domain`, `public_url`, `proxy_port` | installer (server mode) | Marks a server install; Caddy forwards to `proxy_port` |
 | `backup_dir`, `backup_keep`, `backup_hour` | installer | Daily backups (§6.6) |
@@ -3054,7 +3021,6 @@ for non-interactive use), `chat --model …` (terminal chat), `backup --config <
 |---|---|---|
 | `HF_ENDPOINT`, `HF_TOKEN` | server | Hugging Face mirror / gated models |
 | `BRAVE_API_KEY`, `BRAVE_ENDPOINT`, `DDG_ENDPOINT` | server | Search provider and endpoints |
-| `LLM_CRAWL_PAUSE`, `LLM_TOP_LIST` | web index | Seconds between two visits to one host (2), and the list of the most visited websites |
 | `LLM_TAILSCALE` | server | Path to the `tailscale` CLI (tests use a fake) |
 | `LLM_FETCH_ALLOW_PRIVATE` | server | Tests only: `ip:port` pairs web search may fetch although not public (§5.7) |
 | `LLM_INFERENCE_OVERFLOW` | server | Requests at once that the peer takes when the local engines have no room (default 0) |
@@ -3081,7 +3047,6 @@ each with its own temporary folder, and replace external systems with fakes:
 | `tests/fakes/fake_llama_server.py` | llama-server: loading phase, SSE with reasoning, fragmented tool calls (`news` → web_search, `policy` → search_documents, `tool:NAME {json}` → a call to any offered tool, several = parallel calls), usage/timings, embeddings, crash-on-start via `FAKE_CRASH_FILE`, an exit that takes a second via `FAKE_SLOW_EXIT`, self-exit after 10 min; logs roles, tool names, `tool_choice`, call/result ids |
 | `tests/fakes/fake_hf.py` | Hugging Face search, file tree, slow resumable downloads |
 | `tests/fakes/fake_search.py` | Brave API (key `good-key`, or `urls\|<url>\|…` to list given pages), DuckDuckGo HTML, result pages (also refused, empty and late ones), `/redirect?to=` |
-| `tests/fakes/fake_sites.py` | Websites for the web index: robots.txt, sitemaps, feeds, redirects, refusals, bot checks |
 | `tests/fakes/fake_tailscale.py` | Tailscale status and Serve commands with optional temporary configuration |
 | `EchoBackend` (built in) | A model: fake reasoning, fake tool calls (`search …`, `docs …`), usage |
 
@@ -3095,7 +3060,9 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
-| `test_web_index.py` | The web index: robots.txt, visits, pauses after refusals, what is stored and deleted, order of results, when the backup is asked, settings and who may change them |
+| `test_web_search.py` | DuckDuckGo turns this server away or can't be reached: it is counted, admins see it, and the answer says so. The web index of older builds is deleted |
+| `test_web_text.py` | The text of web pages: forms, pages of JavaScript, PDFs. Which words of a question matter |
+| `test_plan_facts.py` | Which questions about facts are looked up first, in English and Vietnamese, and what is left alone. Invented source numbers |
 | `test_search_models_kb.py` | Web search (DDG, Brave, fallback), private-address blocking (direct, redirect, DNS, pinning), model manager flow, resume, chunking, knowledge base, embedding upgrade |
 | `test_ops.py` | Engine watchdog (crash, chats that wait for the restart, crash loop, freeze — POSIX/slow), no orphan engines, supervisor, tray notifications, engine update + rollback, installer build, PowerShell checks (real parser on Windows) |
 | `test_ui.py` | Playwright: rendering, member view + limit, document citations, phone header, voice input (stand-in recognizer), Markdown/PDF export, self-check panel |
@@ -3186,8 +3153,7 @@ with `$LASTEXITCODE` checks, `ConvertTo-Json -Depth 10`, nested JSON edited via 
 | `429` for a member | Users panel | Daily message/token limit reached; resets at midnight. |
 | `503 Server busy` | Usage panel | Queue full; increase parallel replies or reduce simultaneous use. |
 | Tray warning "watchdog gave up" | `logs\watchdog.log`, engine log | Persistent crash; fix cause, then Restart server. |
-| Web search returns nothing | `server.err.log` | DuckDuckGo HTML changed or rate-limited → build the web index (Settings > Tools and web search), or add a Brave key. |
-| The web index doesn't grow | Settings > Tools and web search, `server.out.log` | Visits are off; the disk space is used up; a chosen website shows why (robots.txt, refused, unreachable). |
+| Web search returns nothing | `server.err.log` | DuckDuckGo HTML changed or rate-limited (Settings > Tools and web search shows how often) → add a Brave key. |
 | Server: `https://<domain>` doesn't load | `<data>\caddy\logs`, `Get-Service LLMCaddy` | DNS A record not pointing at the VM yet; cloud firewall missing 80/443; another program (IIS) on 80/443; certificate rate limit after many retries. |
 | Server: `502` from Caddy | `<data>\logs\server.err.log`, `llmserver-service*.log` | LLMServer service stopped or crashing; `Restart-Service LLMServer`. |
 | Server: service won't start | Event Viewer > Windows Logs > System; WinSW logs | Python/venv not readable by `NT SERVICE\LLMServer` (made from one user's Python: run the installer again, it rebuilds it), missing Visual C++ runtime, data-folder permissions. |
@@ -3542,7 +3508,8 @@ of the data, models and backups folders; warn below 10 GB, fail below 2 GB), bac
 yet; unreadable or failed ZIP integrity check; newest older than 26 h; the row offers **Back up now**), HTTPS certificate on a public server (Caddy on
 `127.0.0.1:443` asked for the public name: not answering, expired, untrusted, `tls internal`, under 14
 days left; then whether the domain resolves and reaches the server from itself, a warning only since some
-clouds block that), the SQL Server connection and its rights (§9.5), and tool files that failed to load. Restart and log hints follow the platform
+clouds block that), the SQL Server connection and its rights (§9.5), web search (half of the
+searches since yesterday refused or failed, §9.3), and tool files that failed to load. Restart and log hints follow the platform
 (services, systemd, tray, run.sh). Live numbers (queue, GPU memory, restarts over time) stay in Usage >
 Server performance (added in pull request 18); the self-check points there. The certificate is decoded with Python's
 own `ssl._ssl._test_decode_cert` (no extra package). Tests use a local TLS server with an openssl-made

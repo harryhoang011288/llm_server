@@ -17,7 +17,7 @@ from .plan_quantities import quantity
 from .plan_chain import Chain, chain
 from .plan_comparison import Adjustment, adjustment, comparison
 from .plan_output import exact_output
-from .plan_roles import label_target
+from .plan_values import label_target
 from .verification import arithmetic, arithmetic_expression, percentage_target
 
 
@@ -72,7 +72,7 @@ def parse_steps(raw, limit=4):
     return list(dict.fromkeys(x.strip() for x in steps))
 
 
-def draft_task_plan(backend, messages, cancel, tools, previous, outcomes, deep=False, specialists=False):
+def draft_task_plan(backend, messages, cancel, tools, previous, outcomes, deep=False):
     recent = text_only([m for m in messages if m["role"] in ("user", "assistant")][-3:])
     data = {
         "context": [str(m.get("content") or "")[-280:] for m in recent[:-1]],
@@ -84,10 +84,6 @@ def draft_task_plan(backend, messages, cancel, tools, previous, outcomes, deep=F
     if isinstance(messages[-1].get("content"), list):
         data["image_count"] = sum(p.get("type") == "image_url" for p in messages[-1]["content"])
     instructions = _INSTRUCTIONS
-    if specialists:
-        instructions += (" Planner. Separate required evidence from calculations and the final deliverable. "
-                         "Plan only necessary, available tools. Keep independent lookups separate. "
-                         "Do not include role names or a review step.")
     if deep:
         instructions = instructions.replace("1 to 4", "2 to 7") + (
             " Break complex requests into specific actions. For research, plan distinct evidence "
@@ -248,7 +244,6 @@ class PlanOptions:
     scores: dict = None
     seconds: int = None
     tokens: int = None
-    specialists: bool = False
     continuations: int | None = None
     local_json: bool = True
     infer_json_object: bool = True
@@ -284,14 +279,13 @@ class PlanOptions:
         if "convert_units" in tools and "calculator" in tools and (offset := adjustment(text)):
             return LocalPlan("convert_units", conversion_args(offset.conversion), offset=offset)
         allow_json = self.local_json and self.infer_json_object
-        if not self.specialists:
-            if value := label_target(text) or comparison(text, allow_json) or decision(text, allow_json) or time_answer(text):
-                return LocalPlan(answer=value)
-            if job := quantity(text):
-                expr, expected = job
-                if "calculator" in tools:
-                    return LocalPlan("calculator", {"expression": expr}, answer=expected)
-                return LocalPlan(answer=expected)
+        if value := label_target(text) or comparison(text, allow_json) or decision(text, allow_json) or time_answer(text):
+            return LocalPlan(answer=value)
+        if job := quantity(text):
+            expr, expected = job
+            if "calculator" in tools:
+                return LocalPlan("calculator", {"expression": expr}, answer=expected)
+            return LocalPlan(answer=expected)
         if value := exact_output(text, allow_json):
             return LocalPlan(answer=value)
         if value := render_fields(text, allow_json) or allow_json and list_answer(text):
@@ -300,8 +294,7 @@ class PlanOptions:
             # A code is supplied verbatim. Avoid treating an ordinary noun as a value to copy.
             if match[1].isupper() or any(ch.isdigit() for ch in match[1]):
                 return LocalPlan(answer=match[1], copy_code=True)
-        if (self.local_json and self.infer_json_object and requirements(text).literal_only
-                or percentage_target(text) or self.specialists and label_target(text)):
+        if (allow_json and requirements(text).literal_only) or percentage_target(text):
             return LocalPlan()
 
     def normalize(self, steps, tools, question, calculator=False, gap=False, direct=None):

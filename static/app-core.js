@@ -205,24 +205,10 @@ async function copyText(text, btn) {
 }
 
 const fmtK = n => n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, "") + "K" : String(n);
-function statsText(s) {
-  if (!s) return "";
-  const parts = [];
-  if (s.tps) parts.push(s.tps + " tok/s");
-  if (s.completion) parts.push(s.completion + (s.completion === 1 ? " token" : " tokens"));
-  return parts.join(" · ");
-}
 function updateMeter(s) {
-  const m = $("meter");
-  if (!s) { m.textContent = ""; m.classList.remove("warn"); return; }
-  const parts = [];
-  if (s.total && info.ctx) parts.push(`${fmtK(s.total)}/${fmtK(info.ctx)} context`);
-  if (s.tps) parts.push(s.tps + " tok/s");
-  m.textContent = parts.join(" · ");
-  m.classList.toggle("warn", !!(s.total && info.ctx && s.total / info.ctx > 0.8));
-  m.title = m.classList.contains("warn")
-    ? "Context is over 80% full: start a new chat soon, or older messages may be cut off"
-    : "Context used by the last reply, and generation speed";
+  const used = s?.total && info.ctx ? s.total / info.ctx : 0;
+  const warning = used > 0.8 ? `Context ${Math.round(100 * used)}% full` : "";
+  if ($("meter").textContent !== warning) $("meter").textContent = warning;
 }
 function scrollDown() { if (followReply) $("chat").scrollTop = $("chat").scrollHeight; }
 function btn(label, fn, title) {
@@ -242,6 +228,8 @@ const readinessLabels = new Map([
 let healthTimer, healthRequest, lastReady = 0;
 function setReadiness(state) {
   const el = $("serverStatus");
+  const name = state === "ok" ? info.model || "" : "";
+  if ($("activeModel").textContent !== name) $("activeModel").textContent = $("activeModel").title = name;
   if (el.dataset.status === state) return;
   el.dataset.status = state;
   el.textContent = readinessLabels.get(state);
@@ -268,7 +256,9 @@ async function loadInfo(afterLoad = null) {
     const j = await hr.json();
     if (request !== healthRequest) return;
     $("appVersion").textContent = j.app_version ? "LLM Server v" + j.app_version : "LLM Server";
+    const oldCtx = info.ctx;
     info = { ...info, local: j.local, vision: !!j.vision, ctx: j.ctx, model: j.model };
+    if (oldCtx !== info.ctx) updateMeter(current?.messages.findLast(m => m.role === "assistant")?.stats);
     state = readinessLabels.has(j.status) ? j.status : "error";
     if (state === "ok" || state === "loading") loadQuality(j.model, j.embedding_model);
   } catch {

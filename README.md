@@ -22,7 +22,7 @@ and installs from a single script. The examples below use the v1.1.0 release fil
   - edit, retry, copy and **Continue** buttons
   - a speed and context meter
   - **file attachments**: PDF, Word (.docx), Excel (.xlsx), text and code; the text goes into the chat
-  - **Automatic web search** lets the model decide when to search the web for accounts with permission (your own web index if you start one, then the Brave Search API if a key is set in Settings, otherwise DuckDuckGo), writes one or two short queries (the server adds the month and year for news), reads the top pages, and cites them as [1], [2] with a source list
+  - **Automatic web search** lets the model decide when to search the web for accounts with permission (Brave Search API if a key is set in Settings, otherwise DuckDuckGo), writes one or two short queries (the server adds the month and year for news), reads the top pages, and cites them as [1], [2] with a source list
   - **Docs** toggle and **Knowledge base** panel: upload documents into collections; the model searches them when needed and cites file and page
   - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature settings
   - **Long-chat memory**: when the prompt exceeds its budget, the browser keeps notes for the model while you can still read the full chat
@@ -89,10 +89,15 @@ from a partial answer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
   chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
   **Ctrl**. **Settings → General** lists them all, and you can change some.
+- Use the paperclip to attach files to one message. **Docs** searches saved collections across chats.
+  The message box shows the selected collections or **SQL Server tables only** when SQL mode is on.
+  Choose an assistant next to **Docs**. On small screens the person icon opens the same picker.
 - In **Settings**, choose your name for account security. **Chat** groups your preferences,
   **Tools and data** covers connected sources, and **Server** groups models, performance,
   users and connections. Find usage, diagnostics and version information under **Activity and support**.
-  Each account sees only the groups and controls available to it.
+  Each account sees only the groups and controls available to it. **Search settings** finds pages
+  and individual controls such as Voice, OCR, Max tokens and Brave. Enter opens the first match.
+  Back returns to the results. Press Escape in the search field to clear it.
 - **Settings → General** includes automatic, light and dark themes and reasoning visibility.
   Under **Attachments**, turn on local OCR to read text in PNG and JPEG files.
   Expand **Voice** for dictation and read-aloud preferences available in this browser.
@@ -129,9 +134,15 @@ With **On**, select **Edit and approve before running** to change labels or add 
 Press **Enter** in a step label to move to the next label or the approval button.
 Choose **Approve and run** to start.
 Only the listed tools can run after approval. A listed tool can run more than once.
-Cancel to leave the request unanswered. Switching **Off** keeps earlier plans in chat
-history. Switch **On** again to resume a paused plan.
+If you close a changed plan, choose **Keep editing** or **Discard edits**. Cancelling leaves
+the request unanswered. Switching **Off** keeps earlier plans in chat history. On a paused
+reply, choose **Turn on Answer plan**, then **Resume plan** or **Resume run** to continue.
+Turning planning on by itself leaves the work paused.
 
+Open **Reply details** below a successful answer for its completed plan, token counts
+and timing. Active steps and plans needing attention stay above the answer.
+Collapse a running plan to keep the current step and **Pause plan** in view.
+If a check flags a problem, choose **Show checks** for the step count and review notes.
 Expand a finished step to inspect its result, sources, files or warnings. An empty
 search shows **Insufficient evidence**. If the assistant needs clarification, reply in
 the chat. Unapproved automatic plans can update once after a problem. Approved plans
@@ -1059,7 +1070,11 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Settings > Tools and web search): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+In **Settings → Tools and web search**, admins can browse tools by task or search by name, ID, group or source file.
+Tap a tool's name to read its description. Its switch turns it on or off for everyone. Each group shows how many tools are on.
+This page also shows tools that failed to load and lets you reload the tools folder.
+In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model.
+Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 
@@ -1241,39 +1256,17 @@ Every request is logged in `logs/stats.db` (SQLite) with its time, app (key name
 
 ## Web search API
 
-Send `"web_search": true` with a chat request. The model gets a `web_search` tool and may call it up to 3 times. While streaming, the server sends extra events, `{"choices": [], "search": {"query", "status", "results": [{"n","title","url","source"}]}}`, so clients can show what was searched. `source` says who found a result: `index` (your own web index), `brave` or `duckduckgo`.
+Send `"web_search": true` with a chat request. The model gets a `web_search` tool and may call it up to 3 times. While streaming, the server sends extra events, `{"choices": [], "search": {"query", "status", "results": [{"n","title","url","source"}]}}`, so clients can show what was searched. `source` says who found a result: `brave` or `duckduckgo`.
 
 Each call can carry one or two short queries (`{"queries": [...]}`; the older `{"query": "..."}` also works). The server tidies them (drops request words such as "search the web for", outer quotes and a trailing question mark), adds the month and year to a query that asks for something recent (news, latest, today, current, tin tức, mới nhất, ...) but names no year, runs both queries side by side and merges the results (at most 6, no address twice). If a dated query finds nothing, it is tried once without the date. The event's `query` shows the queries as searched, joined by ` · `.
 
-Open **Settings → Tools and web search** to see who answers searches. Without an index of your own, that is DuckDuckGo, or
-Brave with a key. Expand **Web search** to save, replace or remove the Brave Search key.
+Open **Settings → Tools and web search** to see who answers searches: DuckDuckGo, or Brave with a key. Expand **Web search** to
+save, replace or remove the Brave Search key. Removing it switches searches to DuckDuckGo.
 Admins can also use `POST /api/settings {"brave_api_key": "..."}` or the `BRAVE_API_KEY` environment variable.
 
-### Your own web search
-
-The server can visit websites itself and search what it read there. A question goes to that index first. If it finds too little,
-the search goes on to Brave (with a key) or DuckDuckGo, and what the index had comes after their results.
-
-1. Open **Settings → Tools and web search → Web search** and press **Build your own web index**. The server starts with a public
-   list of the million most visited websites and reads a few pages of each, those in your browser's languages first.
-2. Under **Websites to read in depth**, add the ones that you often need answers from, such as a newspaper, the documentation of
-   your tools or your supplier. Their news is in the index within half an hour if they have a feed. An address with a path, such as
-   `docs.python.org/3/`, takes only what is below it.
-3. Choose the disk space and the speed. 5 GB hold about 300,000 pages. At the normal speed that is full after about three days,
-   with up to 25 GB of downloads a day. It answers from the first minutes. When it is full, better pages take the place of others.
-
-What to expect:
-
-- It is good at the websites that you add, at finding a website by its name, and at questions that are close to what a page says.
-  Anything rare still needs the backup, because DuckDuckGo knows billions of pages and yours a few million at most.
-- A page that the backup had to find is read by your index next, so the same question stays at home the next time.
-- With **Ask DuckDuckGo** switched off, no search leaves the server. The server still opens the pages that it found, and says so when it finds nothing.
-- The visits follow each website's robots.txt, wait two seconds or more between two pages of a website, and stop where a website
-  asks for a human or refuses programs. Wikipedia and some others only let programs in that name a contact. If you enter one, every visited website can read it.
-- Backups leave the index out. The list of websites is in them.
-
-Admins can use `GET /api/search` and `POST /api/search` as well, for example `{"wide": true, "languages": ["vi", "en"]}`,
-`{"add": {"url": "docs.python.org/3/", "size": "large"}}` or `{"backup": false}`.
+DuckDuckGo turns some servers away because it takes them for a program. **Web search** shows how often that happened in the last seven
+days, and the self-check warns when it is half of the searches. A question then gets no results, or only those of one of its two
+searches, and the answer says so. A Brave key helps.
 
 ## Phone access (Tailscale + password)
 

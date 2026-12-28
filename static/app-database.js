@@ -171,6 +171,8 @@ function showSqlMode() {
   button.setAttribute("aria-pressed", String(on));
   button.title = on ? "SQL mode is on: answers come only from your SQL Server tables" : "SQL mode: answer only from your SQL Server tables";
   $("form").classList.toggle("sql", on);
+  if (on) closeDocsPop();
+  showDocs();
   $("input").placeholder = on ? "Ask about your data…" : "Ask anything…";
   document.querySelector(".welcome h2").textContent = on ? "Ask your database" : "How can I help?";
   document.querySelector(".starters").hidden = on && tables.length > 0;

@@ -1,7 +1,7 @@
 """Small, independent checks for completed plans whose tools may have answered a different question."""
 import re
 
-from .plan_roles import label_target
+from .plan_values import label_target
 
 
 def undefined_change(text):

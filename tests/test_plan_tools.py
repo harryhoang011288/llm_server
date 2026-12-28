@@ -52,8 +52,9 @@ def test_one_permitted_call_with_normal_plan_and_evidence(bundled, text, tool, e
     ("Reply with exactly the code Sky-123 and nothing else.", "Sky-123"),
     ("Chỉ trả lời đúng mã X1-Ba, không thêm gì khác.", "X1-Ba"),
     ("Return exactly OK.", "OK"),
+    ("A=19, B=13. Return only the name with the smallest value.", "B"),
 ])
-def test_copy_exact_code_without_model_prose_or_code_in_plan(bundled, text, expected):
+def test_exact_output_without_model_prose_or_value_in_plan(bundled, text, expected):
     events = automatic(Script(), text, bundled)
     value, report = answer(events)
     assert value == expected and report["state"] == "done" and events[-1]["usage"]["total_tokens"] == 0
@@ -64,17 +65,14 @@ def test_copy_exact_code_without_model_prose_or_code_in_plan(bundled, text, expe
     ("Return JSON only with key ready set to false.", '{"ready":false}', '{"ready":false}'),
     ('Chỉ trả về JSON với một khóa duy nhất "giá" có giá trị số nguyên 0.', '{"giá":0}', '{"giá":0}'),
     ("Compare 60 units in Q1 and 75 in Q2. Calculate the percentage increase. Return only the percentage.", "0%", "25%"),
-    ("A=19, B=13. Return only the name with the smallest value.", "A", "B"),
 ])
 def test_one_writer_and_no_tool_definitions_for_self_contained_outputs(bundled, text, reply, expected):
     mode = choose_mode(messages(text), "auto")
     assert mode != "deep"
-    policy = PlanOptions("standard", auto=True, specialists=True, local_simple=mode == "fast")
+    policy = PlanOptions("standard", auto=True, local_simple=mode == "fast")
     script = Script(reply)
     events = automatic(script, text, bundled, policy)
     assert answer(events)[0] == expected
-    if "smallest" in text:
-        assert events[0] == {"stage": "specialist", "specialist": "planner", "local": True}
     (_, options), = script.calls
     assert "tools" not in options and not any("search" in p for p in events)
     assert ("response_format" in options) == ("JSON" in text)
@@ -186,7 +184,7 @@ def test_plain_profile_and_off_over_http(make_server):
     from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     opts = dict(server_tools=True, office_tools=True, web_search=True, quality_profile="balanced",
-                plan_checkpoint=True, verify_answers=True, plan_specialists=True)
+                plan_checkpoint=True, verify_answers=True)
     text, events = server.stream("Calculate (70 - 4) * 2", planning_mode="on", **opts)
     assert text == "132" and not server.engine_requests()
     assert next(p["plan_tools"] for p in events if "plan" in p) == ["calculator", "answer", "verify"]

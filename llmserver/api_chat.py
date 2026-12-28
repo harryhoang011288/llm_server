@@ -146,7 +146,7 @@ def register(app, deps):
                     yield frame("run.started", role="assistant")
                     if mode:
                         yield frame("plan.mode", planning_mode=mode, estimate_ms=estimate,
-                                    approved=bool(req.approved_plan), plan_specialists=req.plan_specialists)
+                                    approved=bool(req.approved_plan))
                     async for item in pieces:
                         piece = item.data
                         if item.kind == Kind.DRAFT:  # only the page shows drafts: apps get the checked answer

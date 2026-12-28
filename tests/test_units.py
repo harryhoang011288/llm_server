@@ -276,7 +276,7 @@ def test_web_search_merges_two_queries(mod, monkeypatch):
                    [{"title": f"B{i}", "url": f"https://b.test/{i}", "snippet": ""} for i in range(1, 5)]
         raise RuntimeError("down")
     ws = sys.modules["llmserver.websearch"]
-    monkeypatch.setattr(ws, "search_backup", one)
+    monkeypatch.setattr(ws, "search_one", one)
     monkeypatch.setattr(ws, "fetch_page_text", lambda url: "page " + url)
     found = ws.web_search([{"q": "a", "plain": "a"}, {"q": "b dated", "plain": "b"}])
     assert [r["title"] for r in found] == ["A0", "A1", "B1", "A2", "B2", "A3"]   # interleaved, no repeats, max 6
@@ -291,10 +291,11 @@ def test_web_search_merges_two_queries(mod, monkeypatch):
 
 
 @pytest.mark.parametrize("pages, want", [
-    (["full", "full", "full", "full"], [0, 1, 2]),
+    (["full", "full", "full", "full"], [0, 1, 2, 3]),
     (["", "short", "full", "full", "full"], [2, 3, 4]),         # refused or nearly empty: the next results stand in
     (["", "short", "full", ""], [1, 2]),                        # little text is better than none
-    (["full later", "full", "full", "full"], [0, 1, 2]),        # a better result gets a moment more
+    (["full later", "full", "full", "full"], [0, 1, 2, 3]),     # a better result gets a moment more
+    (["full", "full", "full", "full never"], [0, 1, 2]),        # three are enough: the rest only counts if it is there already
     (["full never", "full", "full", "", "full"], [1, 2, 4]),    # but a stuck site isn't waited for
     (["full", "full never"], [0]),
     ([], []),
@@ -319,24 +320,11 @@ def test_read_pages_picks_the_best_that_arrive(mod, monkeypatch, pages, want):
     assert time.monotonic() - start < 10
 
 
-@pytest.mark.parametrize("lengths,want", [
-    ([9000, 9000, 9000, 9000], [1500, 1500, 1500]),
-    ([9000, 0, 9000], [2250, 2250]),             # fewer pages open: more text of each
-    ([0, 9000, 0], [4500]),
-    ([9000, 300, 9000], [2100, 300, 2100]),      # what a short page doesn't need goes to the others
-    ([1000, 900, 800], [1000, 900, 800]),
-])
-def test_read_pages_share_the_text(mod, monkeypatch, lengths, want):
+def test_a_number_is_never_cut_in_half(mod):
     ws = sys.modules["llmserver.websearch"]
-    monkeypatch.setattr(ws, "fetch_page_text", lambda url: "x" * lengths[int(url)])
-    assert [len(t) for t in ws.read_pages([str(i) for i in range(len(lengths))]).values()] == want
-
-
-def test_read_pages_never_cut_a_number_in_half(mod, monkeypatch):
-    ws = sys.modules["llmserver.websearch"]
-    monkeypatch.setattr(ws, "fetch_page_text", lambda url: "x" * int(url) + " 1,299,000" * 900)
     for n in range(10):                          # each time the cut falls on another digit
-        assert set(ws.read_pages([str(n)])[0].split()) - {"x" * n} == {"1,299,000"}
+        text = ws.best_parts(["price"], [{"title": "Prices"}], {0: "x" * n + " 1,299,000" * 900})[0]
+        assert set(text.split()) - {"x" * n, "…"} == {"1,299,000"}
 
 
 # ---------------------------------------------------------------- host and origin checks

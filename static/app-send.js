@@ -32,7 +32,6 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   if (reconnect) {
     m.runId = m.messageId = m.backgroundRun = reconnect;
     m.approved = last.approved;
-    m.useSpecialists = last.useSpecialists;
     chat.messages[chat.messages.length - 1] = m;
   } else if (previous) {
     if (recovery) m.approved = previous.approved;
@@ -128,7 +127,6 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     };
     if (planning && !reconnect) {
       request.plan_checkpoint = !!recovery || planCheckpoints;
-      request.plan_specialists = m.useSpecialists = recovery?.previous.useSpecialists ?? specialistRoles;
       if (recovery) request.resume_plan = recovery.command;
     }
     if (review) {
@@ -239,10 +237,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         }
         if (j.limit) m.limit = j.limit;
         if (j.stage || j.assessment) {
-          if (j.specialist) {
-            taskProgress.specialize(m, j.specialist, j.local);
-            if (controller === active && m.specialist) replyStatus(m.specialist + "…");
-          } else taskProgress.stage(m, j.stage, j.assessment);
+          taskProgress.stage(m, j.stage, j.assessment);
           if (j.stage === "drafting" || j.stage === "recovering") draft = "";
           clearTimeout(timer);
           paint();
@@ -317,7 +312,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       m.finish = paused ? "paused" : active.signal.aborted ? "stopped" : failed ? "error" : finish || "stop";
       taskProgress.finish(m);
       m.stats = {
-        model: info.model || "",
+        model: info.model || "", ctx: info.ctx,
         elapsedMs: Math.round(performance.now() - started),
         firstMs: t0 ? Math.round(t0 - started) : null,
         repeated: repeatedEnding(m.answer),
@@ -630,15 +625,17 @@ document.querySelector(".welcome").onclick = e => {
 function showAssistant() {
   const sel = $("assistant");
   sel.innerHTML = "";
-  for (const a of assistants) sel.appendChild(new Option(a.name, a.id));
+  for (const a of assistants) sel.appendChild(new Option(a.id === "default" ? "Default assistant" : a.name, a.id));
   sel.appendChild(new Option("Manage assistants…", "__manage"));
   sel.value = getAssistant(current && current.assistantId).id;
+  sel.title = sel.selectedOptions[0]?.text || "Assistant";
   showQuality();
 }
 $("assistant").onchange = () => {
   const v = $("assistant").value;
   if (v === "__manage") { showAssistant(); openAssistants(); return; }
   const a = getAssistant(v);
+  $("assistant").title = $("assistant").selectedOptions[0].text;
   current.assistantId = a.id;
   showQuality();
   store.set("llm_assistant", a.id);

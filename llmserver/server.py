@@ -1,6 +1,7 @@
 """The web server process: uvicorn, plus handing the port over to an update and stopping without cutting replies off."""
 import asyncio
 import os
+import select
 import threading
 import time
 
@@ -132,26 +133,44 @@ class Server(uvicorn.Server):
     def port_changed(self, given):
         """The update's helper holds the port now: visitors who are still connected come back through it."""
         # Door.pause has already handed every accepted connection to the loop.
-        # Close idle keep-alives there and let active requests finish their bodies. The request of somebody
-        # who has only just connected is still on its way: wait a second for it.
-        if given:
-            async def retire():
-                here, end = self.server_state.connections, time.monotonic() + 1
-                new = {c for c in here if getattr(c, "cycle", c) is None}
-                for connection in here - new:
-                    connection.shutdown()
-                while new and time.monotonic() < end:
-                    await asyncio.sleep(0.02)
-                    new = {c for c in new & here if c.cycle is None}
-                for connection in list(here):
-                    connection.shutdown()
-            asyncio.run_coroutine_threadsafe(retire(), self.door.loop).result(timeout=5)
-        elif not self.should_exit and not self.door.closed:
-            self.door.loop.call_soon_threadsafe(self.pace_restart)
-        takeover.handed(given)
+        # From now on every reply says that its connection ends, so most of them end by themselves.
         close = (b"connection", b"close")
         for place, name in ((self.config, "encoded_headers"), (self.server_state, "default_headers")):
             setattr(place, name, [h for h in getattr(place, name) if h != close] + [close] * given)
+        if given:
+            asyncio.run_coroutine_threadsafe(self.retire(), self.door.loop).result(timeout=5)
+        elif not self.should_exit and not self.door.closed:
+            self.door.loop.call_soon_threadsafe(self.pace_restart)
+        takeover.handed(given)
+
+    async def retire(self):
+        """Closes the connections that nobody uses. Active requests finish their bodies. A connection that is closed while a request is
+        on its way there resets it: so somebody who has only just connected gets a second to send one, and an app that keeps its
+        connection half a second to send its next."""
+        here, start = self.server_state.connections, time.monotonic()
+
+        def waiting(c):
+            """Whether a request has arrived that the loop hasn't read yet."""
+            sock = c.transport.get_extra_info("socket") if getattr(c, "transport", None) else None
+            try:
+                return bool(sock and sock.fileno() >= 0 and select.select([sock], [], [], 0)[0])
+            except (OSError, ValueError):
+                return False
+        before = set(here)
+        while time.monotonic() < start + 1:
+            idle = {c for c in before & here if getattr(c, "cycle", None) is None or c.cycle.response_complete}
+            new = {c for c in idle if getattr(c, "cycle", c) is None}
+            if not idle or not new and time.monotonic() > start + 0.5:
+                break
+            await asyncio.sleep(0.02)
+        for _ in range(20):
+            for connection in [c for c in here if not waiting(c)]:
+                connection.shutdown()
+            await asyncio.sleep(0.01)       # what has arrived is read, and then answered with the end of its connection
+            if not any(waiting(c) for c in here):
+                break
+        for connection in list(here):
+            connection.shutdown()
 
     async def shutdown(self, sockets=None):
         if self.checking:

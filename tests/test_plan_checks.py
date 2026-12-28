@@ -2,7 +2,7 @@
 import pytest
 
 from llmserver.plan_checks import completion_issue, limitation
-from llmserver.plan_roles import label_target
+from llmserver.plan_values import label_target
 from test_adaptive_plans import Script
 from tools import benchmark_plan_on as bench
 

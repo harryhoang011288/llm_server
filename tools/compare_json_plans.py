@@ -37,7 +37,7 @@ def measure(engine, case, seed, local, history=None, *, constrained=True):
     mode = choose_mode(messages, "auto")
     if history:
         mode, _, _ = history.recommend(key, mode, True)
-    policy = PlanOptions(mode, auto=True, specialists=True, local_json=local, infer_json_object=constrained)
+    policy = PlanOptions(mode, auto=True, local_json=local, infer_json_object=constrained)
     sample, answer, finish = Sample(perf_counter(), mode), [], None
     for piece in stream_with_tools(backend, messages, threading.Event(), task_plan=policy, temperature=0,
                                    template_kwargs={"enable_thinking": False}, max_tokens=256):

@@ -95,7 +95,6 @@ class AnswerCheck:
         self.expected = arithmetic(prompt) if calculator else None
         self.percentage = percentage_target(self.prompt)
         self.ranking = None
-        self.specialists = False
         self.units = []
         self.unit_number = None
         self.sources = {}
@@ -308,9 +307,6 @@ def _review(check, backend, cancel, draft, charge, plan):
               "and claimed files against saved_files. Only flag concrete errors. Honest caveats about "
               "unavailable data are appropriate. Use clarify only if essential user input is requested. "
               "Output ONLY a JSON array of applicable codes or [] if none. Allowed codes: " + ", ".join(_FLAGS))
-    if check.specialists:
-        system += (" Reviewer. Check direction of comparisons, units, missing evidence and omitted requests. "
-                   "Do not require explanations for exact-output tasks.")
     result = _generate(backend, cancel, [{"role": "system", "content": system},
                        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}], 80, charge)
     try:
