@@ -5,7 +5,7 @@ import time
 import pytest
 
 from llmserver import selfcheck, web_answers, web_crawler, web_first, web_settings, web_topics
-from llmserver.web_index import WebIndex, address
+from llmserver.web_index import SIZES, WebIndex, address
 from llmserver.web_pages import Entry
 
 
@@ -49,15 +49,17 @@ def test_the_start_list_comes_first(tmp_path, monkeypatch):
 
 
 def test_topics_are_ready_lists_of_websites(tmp_path):
-    for topic, (title, about, _) in web_topics.TOPICS.items():
-        urls = [s["url"] for s in web_topics.websites([topic])]
-        assert title and about and len(urls) == len(set(urls)) > 4 and all(url == address(url) and not web_first.unwanted(url.split("/")[2]) for url in urls)
+    for name, topic in web_topics.TOPICS.items():
+        urls = [s["url"] for s in web_topics.websites([name])]
+        assert topic.title and topic.about and 1000 < topic.pages <= len(urls) * SIZES[web_topics.SIZE][0] and len(urls) == len(set(urls)) > 4 and all(url == address(url) and not web_first.unwanted(url.split("/")[2]) for url in urls)
     index, one = WebIndex(str(tmp_path)), web_topics.websites(["programming"])[0]["url"]
     web_settings.apply(index, web_settings.clean({"topics": ["programming", "programming"], "sites": [{"url": one, "size": "large"}, "a.org"]}))
     sites = {s["url"]: s["size"] for s in index.sites()}
     assert sites[one] == "large" and set(sites) == {s["url"] for s in web_topics.websites(["programming"])} | {"https://a.org/"}
     web_settings.apply(index, web_settings.clean({"sites": ["a.org"]}))
     assert [s["url"] for s in index.sites() if not s["gone"]] == ["https://a.org/"]
+    with pytest.raises(ValueError, match="small, medium or large"):
+        web_settings.clean({"sites": [{"url": "a.org", "size": web_topics.SIZE}]})
     for bad in ("programming", ["cooking"], [["programming"]]):
         with pytest.raises(ValueError, match="work-vietnam and programming"):
             web_settings.clean({"topics": bad})

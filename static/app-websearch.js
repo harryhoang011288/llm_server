@@ -84,8 +84,8 @@ function showWebTopic(topic) {
     $("webTopics").append(row);
   }
   $(id).checked = topic.on;
-  $(id + "-text").textContent = topic.about + ". " + (topic.on ? `${topic.read.toLocaleString()} pages of ${topic.websites_read} of its ${topic.websites.length} websites so far.`
-    : `${topic.websites.length} websites, up to ${topic.gb} GB.`);
+  $(id + "-text").textContent = topic.about + ". " + (topic.on ? `${topic.read.toLocaleString()} of about ${topic.pages.toLocaleString()} pages read, from ${topic.websites_read} of ${topic.websites.length} websites.`
+    : `${topic.websites.length} websites, about ${topic.pages.toLocaleString()} pages and ${topic.gb} GB.`);
 }
 async function changeWebTopic(id, box) {
   const topic = webIndex.topic_lists.find(t => t.id === id);

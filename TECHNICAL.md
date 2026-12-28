@@ -2031,6 +2031,18 @@ has 86 new ones with numbers, prices, dates and names), and answered again by th
 So 14 more searches in 269 go to the backup. How close a number must stand to the question's words (`NEAR`) was chosen on these questions, so on others it helps a little less. What
 still goes wrong is a number of the same kind about something else: "minutes" and "week" in a report about football.
 
+**Topics in depth.** The 261 of these questions that have an answer, with nobody but the index to give it. The index of 13,000 pages from above, and the same one after
+both topics (`web_topics.py`) had been on for 24 minutes at the speed "fast". By then it had read 12,000 of their 65,000 pages. (The list for programming had 30 websites then, and has 34 now.)
+
+| | Before | With the topics |
+|---|---|---|
+| Work in Vietnam | 11 of 28 | 23 |
+| Computers and Excel | 12 of 29 | 20 |
+| Documentation of programming languages and databases | 16 of 19 | 17 |
+| Everything else | 108 of 185 | 110 |
+
+The websites come from 122 candidates that the crawler visited for 12 to 25 minutes. A page of a topic takes 17 KB in the index, with its words and the addresses that it brings.
+
 **Facts are looked up first.** A small model answers "Who painted the Mona Lisa?" from memory and is often right, and "population of Da Nang"
 just as surely and wrong. So `tool_loop.Reply.choose_first_search()` searches such a question itself before the model writes: `plan_facts.fact_question()`
 knows them by their form, in English and Vietnamese (who, when, how many, the capital, the price, the newest version, "là ai", "bao nhiêu",

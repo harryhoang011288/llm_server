@@ -4,7 +4,7 @@ from typing import Optional
 
 from . import web_topics, web_wikipedia
 from .web_crawler import SPEEDS
-from .web_index import SIZES, WebIndex, address
+from .web_index import WebIndex, address
 
 MOST_SITES = 500
 DEFAULTS = {
@@ -53,7 +53,7 @@ def clean(settings: Optional[dict]) -> dict:
     sites = {}
     for site in out["sites"]:
         site = {"url": site} if isinstance(site, str) else site
-        if not isinstance(site, dict) or (size := site.get("size") or "medium") not in SIZES:
+        if not isinstance(site, dict) or (size := site.get("size") or "medium") not in ("small", "medium", "large"):
             raise ValueError("A website has an address and a size: small, medium or large")
         sites[address(site.get("url"))] = size
     out["sites"] = [{"url": url, "size": size} for url, size in sites.items()]

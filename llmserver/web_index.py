@@ -23,7 +23,8 @@ from .web_pages import Entry, clean_url, for_readers, host_words, words_of
 from .web_ranking import Candidate, NEEDED, UNLISTED, WELL_KNOWN, focus, names_website, read_query, score, titled, tokens, weights, well_known
 
 KNOWN, READ, OUT = 0, 1, 2
-SIZES = {"small": (300, 30_000), "medium": (3_000, 300_000), "large": (30_000, 8_000_000)}     # pages read, addresses known
+# Pages read, addresses known. A topic has dozens of websites (web_topics.py).
+SIZES = {"small": (300, 30_000), "medium": (3_000, 300_000), "large": (30_000, 8_000_000), "topic": (2_000, 20_000)}
 WIDE = "*"          # the "website" that stands for the wider web
 WIKIPEDIA = "wikipedia"     # the size of one that stands for a language of Wikipedia: "wikipedia:vi"
 # How many people visit a website, as the list of the most visited ones says it (1000: among the first thousand) ->
