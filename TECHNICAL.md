@@ -1837,7 +1837,7 @@ Of the 100,000 most visited websites, 4,079 are left out by their names: pornogr
 A page that a question needed and only the backup knew is read next, whatever the share of its website.
 
 **The head start.** Before all of that, except pages that a question needed, an index of the wider web reads the pages of `web_head_start.py`
-(`WebIndex.read_first()`): the first results of DuckDuckGo for @N@ questions that people often ask, such as "cách tính lương tăng ca" or "excel vlookup example", with the
+(`WebIndex.read_first()`): the first results of DuckDuckGo for 474 questions that people often ask, such as "cách tính lương tăng ca" or "excel vlookup example", with the
 best page of every question before the second of any. Only addresses are in the program, no texts. An index from before the list reads them too, and those of
 another language once that is wanted (option `head_start`). They stay when the index is full, like pages that have answered a question.
 Wikipedia, videos, shops and websites that need an account were left out, and so was what the crawler couldn't read.
