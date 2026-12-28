@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 SKILL = Path(__file__).resolve().parents[1].relative_to(ROOT).as_posix()
+CLAUDE_SKILL = f".claude/skills/{Path(SKILL).name}"
 
 # Cross-cutting checks beyond the area table. Use the repository's test names.
 EXTRA = {
@@ -88,9 +89,10 @@ def main():
     args = parser.parse_args()
     try:
         paths = {Path(p.replace("\\", "/")).as_posix() for p in args.paths} or changed_files()
-        if any(p.startswith(SKILL + "/") for p in paths):
+        skill_paths = {p for p in paths if p.startswith((SKILL + "/", CLAUDE_SKILL + "/"))}
+        if skill_paths:
             print(f"For the skill, run python {SKILL}/scripts/project_check.py --skill-only")
-            paths = {p for p in paths if not p.startswith(SKILL + "/")}
+            paths -= skill_paths
         tests, unmapped = select(paths)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.error(f"{exc}. Check the checkout or supply repository-relative paths.")

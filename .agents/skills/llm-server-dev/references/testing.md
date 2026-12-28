@@ -5,6 +5,14 @@ CI uses Python 3.12. For a fresh environment install the pinned dependencies wit
 `python -m pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt`.
 The two skill helpers use the standard library. Running the server tests needs the project packages.
 
+## Check skill discovery
+
+Use `$llm-server-dev` in Codex or `/llm-server-dev` in Claude Code. Both tools can select
+the skill automatically when a request matches its description. The [Claude Code entry](../../../../.claude/skills/llm-server-dev/SKILL.md)
+points to the [shared instructions](../SKILL.md). Keep both entries' frontmatter in sync.
+Check the project skill in Claude Code with `/skills` or validate its files locally with
+`claude plugin validate .claude/skills` on Claude Code 2.1.233 or newer.
+
 ## Select focused tests
 
 ```sh

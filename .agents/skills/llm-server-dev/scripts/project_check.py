@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from select_tests import ROOT, select, test_map
+from select_tests import CLAUDE_SKILL, ROOT, select, test_map
 
 SKILL = Path(__file__).resolve().parents[1]
 
@@ -23,6 +23,14 @@ def check_skill():
         raise ValueError("Check the skill name and description in SKILL.md")
     if f"${SKILL.name}" not in (SKILL / "agents/openai.yaml").read_text(encoding="utf-8"):
         raise ValueError("The default prompt should name this skill")
+
+    claude = ROOT / CLAUDE_SKILL / "SKILL.md"
+    wrapper = claude.read_text(encoding="utf-8")
+    if not wrapper.startswith(header + end):
+        raise ValueError("Keep the Claude Code and Codex skill frontmatter in sync")
+    target = Path(os.path.relpath(entry, claude.parent)).as_posix()
+    if f"]({target})" not in wrapper:
+        raise ValueError(f"Link the Claude Code entry to {target}")
 
     guides = sorted((SKILL / "references").glob("*.md"))
     for guide in guides:
