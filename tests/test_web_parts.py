@@ -109,8 +109,7 @@ def test_the_embedding_model_of_the_server(monkeypatch):
 
 def test_a_web_search_uses_it(monkeypatch):
     texts = {"https://a.org/": "Menu. " + FILLER * 60, "https://b.org/": FILLER * 40 + "It rises 324 metres above the ground. " + FILLER * 40}
-    monkeypatch.setattr(state, "OWN_SEARCH", None)
-    monkeypatch.setattr(websearch, "search_backup", lambda q: [{"title": u, "url": u, "snippet": "s", "source": "duckduckgo"} for u in texts])
+    monkeypatch.setattr(websearch, "search_one", lambda q: [{"title": u, "url": u, "snippet": "s", "source": "duckduckgo"} for u in texts])
     monkeypatch.setattr(websearch, "fetch_page_text", texts.get)
     monkeypatch.setattr(web_parts, "model", lambda: meaning("324"))
     found = websearch.web_search("how tall is the tower")

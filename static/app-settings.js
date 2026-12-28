@@ -22,7 +22,7 @@ const settingsTopics = {
     ["Answer profile", "qualityProfile"], ["Temperature", "temperature"], ["Max tokens", "maxTokens", "reply length"],
     ["Sampling and document relevance", "qualityOptions", "top k min p repeat penalty cosine"]
   ],
-  toolsBtn: [["Web search", "webSearch", "brave api key duckduckgo index wikipedia"]]
+  toolsBtn: [["Web search", "webSearch", "brave api key duckduckgo"]]
 };
 const settingsAliases = {
   kbBtn: "documents collections folders", database: "database connection tables",

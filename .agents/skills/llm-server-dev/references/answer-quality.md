@@ -11,7 +11,7 @@ still work and one ambiguous request that should trigger clarification.
 |---|---|---|
 | Lost correction or stale context | Inspect the selected notes and turns in `chat_context.py` and `conversations.py`. Check whether the corrected value reached the model. | `test_generation_policy.py`, `test_app_runs.py`, `test_ui.py -k memory` |
 | Tool skipped, repeated or used unnecessarily | Compare allowed tools, `tool_routing.shortlist`, `tool_loop.Reply.choose_tools`, actual arguments, handler result and `tool_recovery.py`. Distinguish app calls returned to the caller from tools the server executes. | `test_tool_routing.py`, `test_tool_recovery.py`, `test_chat_tools.py` |
-| Weak web results | Follow `websearch.plan_queries`, `web_ranking.py`, `web_answers.enough` and the backup setting. Check dated queries, top pages, snippets and the source numbers the model received. | `test_web_index.py`, `test_plan_web.py` |
+| Weak web results | Follow `websearch.plan_queries`, `search_one`, `read_pages` and `web_parts.choose`. Check dated queries, refusals, top pages, snippets and the source numbers the model received. | `test_web_search.py`, `test_web_parts.py`, `test_plan_web.py` |
 | Missing document or wrong citation | Check collection access, indexing, `knowledge.py`, `grounding.select_evidence` and `lookups.SearchDocuments`. Match each claim with its numbered passage, including after truncation. | `test_search_models_kb.py`, `test_grounding.py`, `test_passages.py` |
 | Wrong file, sheet, total or edit | Trace `office_route.py`, `office_scope.py`, `office_inputs.py` and `office_verify.py`. Reopen the saved copy and verify both changed and untouched cells. | `test_excel_followup.py`, `test_number_styles.py`, `test_office_bilingual_files.py` |
 | Excess steps, bad JSON or unsupported final claim | Inspect `planning.choose_mode`, `plan_requirements.py`, `plan_evidence.py` and `verification.AnswerCheck`. Check the visible answer and terminal events. | `test_adaptive_plans.py`, `test_plan_final.py`, `test_verification.py` |
@@ -66,11 +66,9 @@ with `--engine /path/llama-server --model /path/model.gguf`. Develop on
 `--split tune` and reserve `--split held` for final scoring. It checks only
 the arguments for web and OCR calls.
 
-For web changes, start with the fake sites in `tests/test_web_index.py`.
-Only use `tools/benchmark_search.py visit` or `ask` for live network work.
-Use a disposable index folder. Both can contact external sites and change
-index state, and model runs write `config.json` there. Separate retrieval
-hits from answer correctness and record the date and provider.
+For web changes, start with the fake search engines in `tests/fakes/fake_search.py`.
+In live runs separate retrieval hits from answer correctness, and record the
+date and provider.
 
 Compare per-case failures even when a benchmark exits successfully. Report
 counts by language and task, retries, latency, remaining misses and whether

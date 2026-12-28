@@ -48,9 +48,9 @@ def check_skill():
                 raise ValueError(f"{source} refers to missing tests matching {pattern}")
 
     cases = {
-        "llmserver/web_ranking.py": ["test_web_index.py"],
+        "llmserver/web_ranking.py": ["test_web_parts.py"],
         "llmserver/scheduler.py": ["test_load_policy.py", "test_document_queue.py"],
-        "llmserver/api_search.py": ["test_access.py", "test_web_index.py"],
+        "llmserver/api_admin.py": ["test_lan.py", "test_ui.py"],
         "static/app-settings.js": ["test_ui.py"],
         "office_tools/_tables.py": ["test_workbook.py", "test_chat_tools.py"],
         "tests/test_docs.py": ["test_docs.py"],

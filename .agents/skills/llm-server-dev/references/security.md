@@ -55,6 +55,6 @@ python -m pytest -q tests/test_access.py tests/test_auth.py tests/test_second_st
 | Proxy or role delegation | `test_server_mode.py`, `test_roles.py`, `test_role_managers.py` |
 | Keys and limits | `test_key_usage.py`, `test_quota.py` |
 | Office, files and MCP | `test_office_authorization.py`, `test_office_tools.py`, `test_knowledge_mcp.py` |
-| Web, plugins or SQL | `test_search_models_kb.py`, `test_web_index.py`, `test_tools.py`, `test_sql_server.py` |
+| Web, plugins or SQL | `test_search_models_kb.py`, `test_web_search.py`, `test_tools.py`, `test_sql_server.py` |
 
 Assert that denied requests leave protected data unchanged and never start the denied operation.

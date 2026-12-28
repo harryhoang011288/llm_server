@@ -13,8 +13,6 @@ from datetime import datetime, timezone
 from typing import Callable, List, Optional
 from urllib.parse import urlparse
 
-from . import web_topics
-
 GB = 1024 ** 3
 DISK_FAIL_GB, DISK_WARN_GB = 2, 10       # free space: below 2 GB things break, below 10 GB downloads may not fit
 BACKUP_MAX_AGE_H = 26                    # daily backups: older than this means one was missed
@@ -331,62 +329,21 @@ def check_database(database) -> Optional[dict]:
     return item("database", "SQL Server", "fail", wrong, "Questions about its tables can't be answered. Look at Settings > SQL Server.")
 
 
-def check_web_index(own) -> Optional[dict]:
-    """The server's own web index, once an admin has started it."""
-    if not own:
+def check_web_search(searches) -> Optional[dict]:
+    """Whether DuckDuckGo answers this server. It turns some away: whole networks, or for a while."""
+    if not searches:
         return None
-    name, index = "Web index", own.index
-    try:
-        sites, now = [s for s in index.sites() if not s["gone"]], index.options()
-        if not sites:
-            return None
-        size = index.bytes()
-    except Exception as e:
-        return item("web_index", name, "fail", f"Its file can't be read: {e}",
-                    "Stop the server, delete the folder search in the data folder, and start it again. The index then fills anew.")
-    test, alive, said = now.get("test") or {}, now.get("alive") or 0, [f"{size / 1e9:.1f} of {now.get('max_gb', 5):g} GB used."]
-    if test.get("asked"):
-        said.append(f"It found {test['found']} of {test['asked']} of its own pages by their titles, in {test['ms'] / 1000:.1f} s each ({_ago(time.time() - test['at'])}).")
-    if test.get("problem") or test.get("asked", 0) >= 10 and test["found"] < .6 * test["asked"]:
-        return item("web_index", name, "warn", " ".join(said) + (f" The last test failed: {test['problem']}" if test.get("problem") else ""),
-                    "Its list of words may be damaged. Web search still asks the backup search engine. To fill it anew, stop the server, delete the folder "
-                    "search in the data folder, and start it again.")
-    if now.get("offline") and time.time() - alive < 1800:
-        return item("web_index", name, "warn", f"{' '.join(said)} No website can be reached. The last one answered {_ago(time.time() - now['offline'])}. The index still answers questions.",
-                    "Check this computer's internet connection. The visits go on by themselves.")
-    if not now.get("paused") and time.time() - alive > 1800:
-        return item("web_index", name, "warn", f"{' '.join(said)} Nothing has visited websites for {_ago(time.time() - alive).removesuffix(' ago') if alive else 'a while'}.",
-                    "Look for lines with “Web index” in the server's log, and restart the server.")
-    noted = [s for s in sites if s.get("note") and s["url"] not in web_topics.ALL]      # nobody chose those one by one, and the topic has others
-    if noted:
-        first = noted[0]["url"].partition("://")[2].strip("/") or {"*": "The wider web"}.get(noted[0]["url"], noted[0]["url"])
-        return item("web_index", name, "warn", f"{' '.join(said)} {first}: {noted[0]['note']}." + (f" {len(noted) - 1} more can't be read either." if noted[1:] else ""),
-                    "See Settings > Tools and web search > Web search.")
-    if now.get("full"):
-        said.append("It is full, so new pages take the place of the least useful ones. More disk space keeps more.")
-    return item("web_index", name, "ok", " ".join(said))
-
-
-def check_backup_search(own, wanted=True) -> Optional[dict]:
-    """Whether the search engine that the web search falls back on answers this server. DuckDuckGo turns some away: whole networks, or for a while."""
-    if not own or not wanted:
-        return None
-    try:
-        now, has_index = own.index.searches("duckduckgo", 2), any(not s["gone"] for s in own.index.sites())
-    except Exception:
-        return None     # check_web_index says what is wrong with the file
+    now = searches.days("duckduckgo", 2)
     asked, bad = sum(now.values()), max(now["refused"], now["failed"])
     if not asked:
         return None
     said = f"DuckDuckGo answered {now['answered']} of {asked} searches since yesterday."
     if bad < 3 or bad < asked / 2:
-        return item("backup_search", "Backup search", "ok", said)
+        return item("web_search", "Web search", "ok", said)
     if now["refused"] >= now["failed"]:
-        return item("backup_search", "Backup search", "warn", said + " It asks this server to prove that it is a human, so " +
-                    ("only your own web index answers." if has_index else "those searches found nothing."),
-                    "It often passes after some hours. A web index of your own with Wikipedia in it answers most questions about facts, and a Brave Search key takes DuckDuckGo's place. "
-                    "Both are in Settings > Tools and web search > Web search.")
-    return item("backup_search", "Backup search", "warn", said + " It couldn't be reached.", "Check this computer's internet connection, and whether it may open html.duckduckgo.com.")
+        return item("web_search", "Web search", "warn", said + " It asks this server to prove that it is a human, so those searches found nothing.",
+                    "It often passes after some hours. A Brave Search key takes DuckDuckGo's place, under Settings > Tools and web search > Web search.")
+    return item("web_search", "Web search", "warn", said + " It couldn't be reached.", "Check this computer's internet connection, and whether it may open html.duckduckgo.com.")
 
 
 def run_all(checks: List[Callable[[], Optional[dict]]]) -> List[dict]:

@@ -42,6 +42,6 @@ Inspect `api_guard.py` → `one_address()` first. Most `/app/v1/` paths map to `
 ## Trace a missing tool or source
 
 - **Selection** — Compare the permitted tools with `tool_loop.py` → `Reply.choose_tools()` and `offer()`. Inspect `check_calls()` for unoffered names and `tool_contract.py` for argument validation. App calls return to the caller through `hand_back()`. Server calls go through `use_tools()` and `_dispatch()`.
-- **Web** — Follow `lookups.WebSearch` into `websearch.py`. Inspect `web_answers.py` for local sufficiency, `web_index.py` and `web_ranking.py` for ranking, and `web_crawler.py` for ingestion. Check backup settings and page fetches when a top result cannot be read.
+- **Web** — Follow `lookups.WebSearch` into `websearch.py`. `search_one()` asks Brave or DuckDuckGo, `read_pages()` opens the results, and `web_parts.py` picks the pieces that the model reads. Check `search_counts.py` for refusals and page fetches when a top result cannot be read.
 - **Documents** — Check allowed collections before tracing `lookups.SearchDocuments` or `ReadDocument`. Inspect `passages.py` for splitting, `knowledge.py` for full-text and embedding retrieval, and `grounding.py` for reranking.
 - **Office and MCP** — Chat enters through `office_chat.py`. Native `POST /mcp` enters through `office_endpoint.py`, with `knowledge_mcp.py` handling document search. For Office operations follow `office_mcp.py`, `office_worker.py` and `office_verify.py`. Check file ownership and expiry in `tool_files.py`.

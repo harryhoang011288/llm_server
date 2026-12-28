@@ -22,7 +22,7 @@ and installs from a single script. The examples below use the v1.1.0 release fil
   - edit, retry, copy and **Continue** buttons
   - a speed and context meter
   - **file attachments**: PDF, Word (.docx), Excel (.xlsx), text and code; the text goes into the chat
-  - **Automatic web search** lets the model decide when to search the web for accounts with permission (your own web index if you start one, then the Brave Search API if a key is set in Settings, otherwise DuckDuckGo), writes one or two short queries (the server adds the month and year for news), reads the top pages, and cites them as [1], [2] with a source list
+  - **Automatic web search** lets the model decide when to search the web for accounts with permission (Brave Search API if a key is set in Settings, otherwise DuckDuckGo), writes one or two short queries (the server adds the month and year for news), reads the top pages, and cites them as [1], [2] with a source list
   - **Docs** toggle and **Knowledge base** panel: upload documents into collections; the model searches them when needed and cites file and page
   - **Assistants**: saved presets (Coder, Translator, Researcher, or your own) with their own instructions, temperature settings
   - **Long-chat memory**: when the prompt exceeds its budget, the browser keeps notes for the model while you can still read the full chat
@@ -1256,46 +1256,17 @@ Every request is logged in `logs/stats.db` (SQLite) with its time, app (key name
 
 ## Web search API
 
-Send `"web_search": true` with a chat request. The model gets a `web_search` tool and may call it up to 3 times. While streaming, the server sends extra events, `{"choices": [], "search": {"query", "status", "results": [{"n","title","url","source"}]}}`, so clients can show what was searched. `source` says who found a result: `index` (your own web index), `brave` or `duckduckgo`.
+Send `"web_search": true` with a chat request. The model gets a `web_search` tool and may call it up to 3 times. While streaming, the server sends extra events, `{"choices": [], "search": {"query", "status", "results": [{"n","title","url","source"}]}}`, so clients can show what was searched. `source` says who found a result: `brave` or `duckduckgo`.
 
 Each call can carry one or two short queries (`{"queries": [...]}`; the older `{"query": "..."}` also works). The server tidies them (drops request words such as "search the web for", outer quotes and a trailing question mark), adds the month and year to a query that asks for something recent (news, latest, today, current, tin tức, mới nhất, ...) but names no year, runs both queries side by side and merges the results (at most 6, no address twice). If a dated query finds nothing, it is tried once without the date. The event's `query` shows the queries as searched, joined by ` · `.
 
-Open **Settings → Tools and web search** to see who answers searches. Without an index of your own, that is DuckDuckGo, or
-Brave with a key. Expand **Web search** to save, replace or remove the Brave Search key.
+Open **Settings → Tools and web search** to see who answers searches: DuckDuckGo, or Brave with a key. Expand **Web search** to
+save, replace or remove the Brave Search key. Removing it switches searches to DuckDuckGo.
 Admins can also use `POST /api/settings {"brave_api_key": "..."}` or the `BRAVE_API_KEY` environment variable.
 
-### Your own web search
-
-The server can visit websites itself and search what it read there. A question goes to that index first. If it finds too little,
-the search goes on to Brave (with a key) or DuckDuckGo, and what the index had comes after their results.
-
-1. Open **Settings → Tools and web search → Web search**. Choose **Disk space** and **Speed**, check the estimated daily downloads,
-   then press **Build your own web index**. The server starts with a public
-   list of the million most visited websites and reads a few pages of each, those in your browser's languages first. It
-   begins with about 2,250 pages that answer common questions, in English and Vietnamese.
-2. Under **Topics to read in depth**, switch on **Work in Vietnam** or **Programming** if people ask about that. Each is a ready list of
-   websites, with up to 2,000 pages of each. The few pages that an index of the wider web has of a website often don't answer such questions.
-3. Under **Websites to read in depth**, add the ones that you often need answers from, such as a newspaper, the documentation of
-   your tools or your supplier. Their news is in the index within half an hour if they have a feed. An address with a path, such as
-   `docs.python.org/3/`, takes only what is below it.
-4. You can adjust disk space and speed any time. 5 GB hold about 300,000 pages. At the normal speed that is full after about three days,
-   with roughly 25 GB of downloads a day. It answers from the first minutes. When it is full, better pages take the place of others.
-
-What to expect:
-
-- It is good at the websites that you add, at finding a website by its name, and at questions that are close to what a page says.
-  Anything rare still needs the backup, because DuckDuckGo knows billions of pages and yours a few million at most.
-- With an embedding model in the knowledge base, it also finds pages that say something in other words. Such a search takes about a second longer on a processor.
-- A page that the backup had to find is read by your index next, so the same question stays at home the next time.
-- DuckDuckGo turns some servers away because it takes them for a program. Settings shows how often that happened in the last seven days, the
-  self-check warns when it is half of the searches, and an answer that only had your own index to go by says so. Wikipedia in the index helps most then.
-- With **Ask DuckDuckGo** switched off, no search leaves the server. The server still opens the pages that it found, and says so when it finds nothing.
-- The visits follow each website's robots.txt, wait two seconds or more between two pages of a website, and stop where a website
-  asks for a human or refuses programs. Wikipedia and some others only let programs in that name a contact. If you enter one, every visited website can read it.
-- Backups leave the index out. The list of websites is in them.
-
-Admins can use `GET /api/search` and `POST /api/search` as well, for example `{"wide": true, "languages": ["vi", "en"]}`,
-`{"topics": ["programming"]}`, `{"add": {"url": "docs.python.org/3/", "size": "large"}}` or `{"backup": false}`.
+DuckDuckGo turns some servers away because it takes them for a program. **Web search** shows how often that happened in the last seven
+days, and the self-check warns when it is half of the searches. A question then gets no results, or only those of one of its two
+searches, and the answer says so. A Brave key helps.
 
 ## Phone access (Tailscale + password)
 

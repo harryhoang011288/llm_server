@@ -16,9 +16,8 @@ import time
 from . import state as shared
 from .office_metrics import measure, observe, snapshot
 from .raw_files import MAX_FILE_BYTES
+from .search_counts import SearchCounts
 from .office_base import OfficeError
-from .web_answers import OwnSearch
-from .web_index import WebIndex
 from .office_mcp import execute, operations
 
 log = logging.getLogger(__name__)
@@ -38,9 +37,8 @@ def _execute(files, body):
     store = Store(files, job["account"])
     store.cache_tables = True
     if tool.requires == "web":
-        shared.SETTINGS.update(brave_api_key=job["search_key"], search_backup=job["search_backup"])
-        if job["search_index"] and not shared.OWN_SEARCH:
-            shared.OWN_SEARCH = OwnSearch(WebIndex(job["search_index"]))
+        shared.SETTINGS["brave_api_key"] = job["search_key"]
+        shared.SEARCHES = SearchCounts(job["search_counts"]) if job["search_counts"] else None
         store.evidence = job["evidence"]
     # The normal verifier runs before this outer buffer receives any bytes. Only
     # the gateway commits them, under the same quota lock as uploads and deletes.
@@ -220,8 +218,7 @@ class OfficeWorker:
         job = dict(operation=op, arguments=arguments, account=store.user)
         if operations()[op].requires == "web":
             job.update(evidence=getattr(store, "evidence", {}), search_key=shared.SETTINGS.get("brave_api_key", ""),
-                       search_backup=shared.SETTINGS.get("search_backup", True),
-                       search_index=shared.OWN_SEARCH.index.folder if shared.OWN_SEARCH else "")
+                       search_counts=shared.SEARCHES.path if shared.SEARCHES else "")
         try:
             body = json.dumps(job, ensure_ascii=False, allow_nan=False).encode()
         except (ValueError, TypeError, RecursionError) as exc:
