@@ -1821,7 +1821,11 @@ of each part, and notes where the next one starts: nothing big is kept on the di
 Measured with files made from [the texts of November 2023](https://huggingface.co/datasets/wikimedia/wikipedia), on one processor core: 541,000
 Vietnamese articles in 7.5 minutes and 1.4 GB, 195,000 of Simple English in 95 seconds and 0.33 GB. At the speeds "normal" and "slow" it rests in
 between and takes 1.5 and 4 times as long, plus the download. The real files also have boxes and tables. The notation was tested on 100 articles of a
-real English file.
+real English file. The download from Wikipedia itself wasn't tested.
+
+With these two languages alone, and nobody else asked, the text that the model gets has the answer to 41 of the 56 questions about facts: 21 of 28
+in English and 20 of 28 in Vietnamese. The index from 50 minutes of visits had 21 of them. The files of 2023 don't have what is newer, and the test had
+no other names of articles.
 
 **How it behaves.** One page at a time per host, two seconds apart or as far as `Crawl-delay` asks. It introduces itself as
 `llm-server-search`. After a refusal, a "429" or a page that asks for a human, the host rests for a minute, then ten, then an hour,
@@ -1926,8 +1930,8 @@ the company. With a SQL Server connected it only takes what can't be in its tabl
 **No invented sources.** `citations.RealSources` takes "[n]" out of the answer while it is written, if no source of this chat has that number, as
 long as nothing else checks the answer. Code, links and lists that start with a number stay.
 
-With both, a real model (Qwen3.5-4B, 31 questions of the kinds above) got 29 right, and 28 before. It answered 7 without a search instead of 12,
-and invented no source. Before, 5 answers had one.
+With both, a real model (Qwen3.5-4B, 42 questions of the kinds above) got 40 right, and 39 before. It answered 9 without a search instead of 15,
+and invented no source. Before, 6 answers had one.
 
 **Why its own index and not one of these** (looked up in December 2026):
 
