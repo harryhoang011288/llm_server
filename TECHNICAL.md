@@ -1672,7 +1672,7 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   use its own tool loop, limited by `protect_fallback()`.
 - Tests: `tests/test_office_split.py` sends what the page sends.
 
-### 9.5 Tables of a SQL Server (`sql_server.py`, `sql_tool.py`, `sql_lookup.py`)
+### 9.5 Tables of a SQL Server (`sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `sql_turn.py`)
 
 `query_database` is a built-in tool that is offered once an admin has saved a connection. Its description lists the picked tables with
 their columns and links; from about 3,000 characters on, only the names, and `describe` gives the columns.
@@ -1717,10 +1717,19 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 - **Close values:** when no row fits a value that differs from one in the column only by accents or capitals, `Lookup.nothing()` asks once
   more with that one. A question about what is overdue or owed leaves the paid and the cancelled bills out when the values of the status tell them apart
   (`Lookup.settle()`), and otherwise gets a figure for each status (`Lookup.owed`, `careful`). From a query that somebody pastes, `unjoined()` drops the join of two linked tables.
-- **SQL mode** (`database_only`, the SQL button of the message box in `app-database.js`): `prepare()` in `chat_service.py` leaves only
-  `SQL_MODE_TOOLS`, and the system message gets `SQL_MODE` in place of the usual line about tools. `Lookup.told()` keeps the statement that
-  the figures come from, with its values, and the event of the call carries it as `sql`. The page shows it under the reply, and it is saved
-  with the chat. The page keeps the button's state in the browser, and gets the tables for its first screen from `/api/tools`.
+- **SQL mode** (`database_only`) accepts only the built-in database and calculator tools. The chat service rejects client tools and
+  client tool results. The tool loop withholds model text, including drafts, until this turn has a successful read. A correctable
+  argument error gets one retry with different arguments. Timeouts, empty results and missing evidence have separate responses.
+  `Lookup.told()` records successful answer statements including those for `describe`. The `sql` event field includes the values,
+  displayed under the reply and saved with the chat. Failed calls carry a separate error event.
+- **Direct results.** For a simple aggregate, SQL returns the value, row count and non-null count together. The server can
+  render these or a verified workbook without another model round. Column counts, different filters and different tables stay separate.
+  For a month-only follow-up, `SqlTurn` looks up the previous validated arguments by a digest of the account and conversation.
+  At most 128 entries are kept in memory. Entries are usable for ten minutes and cleared on a connection change. Every follow-up
+  goes through the regular schema, rights and query checks again. No answer rows are cached here.
+- **Query scope.** The dispatch schema rejects extra arguments. A function in a column such as `AVG(Total)` must agree with
+  the requested aggregate. Only known foreign-key equalities can be removed. The current request must allow export both at
+  dispatch and when saving. Display limits and requested workbook limits are separate.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
@@ -3394,6 +3403,15 @@ and token counts as an order of size. Speed without tools: §22.
   still guess, so an answer without sources deserves care.
 - **Forced calls:** a model that must call a tool it can't fill invents an argument (New York for "hello"). Apps should
   force a call only when it makes sense. Easy arithmetic it sometimes does itself, correctly.
+
+**Repeating the SQL benchmark.** On Windows with LocalDB, run
+`python tools/benchmark_database.py --llama-server llama-server.exe --model model.gguf --sql-mode --repeat 2 --planning-mode auto --strict --output answers.json`.
+Use the same engine, model and hardware with `--planning-mode off` to compare. SQL mode has 48 chats and 50 turns.
+The first pass includes startup effects and later passes reuse the running engine. The JSON records admission wait, engine prompt
+and generation times when available, SQL tool time, and wall time. A client must measure its own rendering time.
+The summary gives nearest-rank p50 and p95 per pass. The scorer checks successful tool calls, signed and scaled quantities,
+labelled group values, workbook keys and values, and unexpected files. `--strict` exits with an error for a scored failure.
+Read the separate `READ` cases for requests that require human judgement. Older scores below used the earlier checks.
 
 **Questions about SQL Server tables** (§9.5), measured on 2026-12-26 with the same model and engine on GitHub's Windows machines
 (4 vCPU) and SQL Server 2025 LocalDB. `tools/benchmark_database.py` makes up a shop of 420 orders with English tables (`Orders`,

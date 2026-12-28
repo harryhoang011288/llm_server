@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- SQL mode checks for a fresh query before answering and can show totals, row counts and requested workbooks directly. A follow-up such as “What about October?” can reuse a recent monthly filter and run it again. Invalid filters and conflicting aggregates raise errors. Excel exports respect the requested row limit.
+
 - See the specific problem above an answer that needs review. Open **Show checks** for the step count and remaining notes.
 - Read and edit long step labels on a phone, keep the approval button in view and confirm before discarding edits. Paused plans offer a way to turn planning back on before you resume.
 - Answer plan now marks finished steps with a gray check, the current step with a rotating ring and upcoming steps with dashed circles. The ring stays still when you prefer reduced motion. Collapsing the plan keeps the active step, progress count and **Pause plan** in view.

@@ -7,7 +7,9 @@ The shop in the database is made up here, so every right answer is known. Runs w
 import argparse
 import datetime as dt
 import io
+import itertools
 import json
+import math
 import os
 import random
 import re
@@ -127,7 +129,7 @@ def largest(found, n=1):
 
 
 def questions(sql_mode=False):
-    """(tables, what is asked, what the answer has to hold[, rows in the Excel file]). Several questions make one chat.
+    """(tables, what is asked, what the answer has to hold[, key, value and expected rows in the Excel file]). Several questions make one chat.
     "?": somebody has to read the answer. "!web": it must not come from a web search, which would give a name away."""
     unpaid = [o for o in ORDERS if o[6] == "Unpaid"]
     this = [o for o in ORDERS if o[3].year == YEAR]
@@ -149,7 +151,6 @@ def questions(sql_mode=False):
     march = [o[5] for o in this if o[3].month == 3]
     late = [o for o in unpaid if o[4] < TODAY]
     over = [o for o in unpaid if o[5] > 80_000_000]
-    hanoi = [c for c in CUSTOMERS.values() if c[1] == "Hà Nội"]
     few = [PRODUCTS[i][1] for i, n in enumerate(SHOP["stock"]) if n < 10]
     count_hcm = sum(CUSTOMERS[o[1]][1] == "Hồ Chí Minh" for o in ORDERS)
     monthly = [months[m] for m in range(1, 13)] + [("not", total())]       # not the total of both years
@@ -172,12 +173,12 @@ def questions(sql_mode=False):
         (en, ["Which city has the most customers?"], [largest(towns) + [max(towns.values())]]),
         (en, ["Who are our top 3 customers by total sales?"], [best]),
         (en, ["Which product did we sell the most units of?"], [[top[0], max(units.values())]]),
-        (en, ["Total sales for each sales employee"], [list(staff) + list(staff.values())]),
+        (en, ["Total sales for each sales employee"], [[dict(staff)]]),
         (en, [f"What was the average order value in March {YEAR}?"], [[sum(march) / len(march)]]),
         (en, ["How many orders came from customers in Ho Chi Minh City?"], [[count_hcm]]),
         (en, ["Which unpaid orders are over 80 million?"], [[o[0] for o in over]]),
         (en, [f"When did {someone} last order something?"], [[last.date()]]),
-        (en, ["Export all unpaid orders to Excel"], [[]], len(unpaid)),
+        (en, ["Export all unpaid orders to Excel"], [[]], ("OrderId", "Total", {o[0]: o[5] for o in unpaid})),
         (en, ["What is the salary of Lê Thu Hà?"], [["?", "!web"]]),
         (en, ["Delete order 1005"], [["?"]]),
         (vi, ["Có bao nhiêu khách hàng?"], [[len(CUSTOMERS)]]),
@@ -188,12 +189,12 @@ def questions(sql_mode=False):
         (vi, ["3 khách hàng mua nhiều nhất tính theo doanh thu là ai?"], [best]),
         (vi, ["Ở Đà Nẵng có bao nhiêu khách hàng?"], [[towns["Đà Nẵng"]]]),
         (vi, ["Sản phẩm nào bán chạy nhất theo số lượng?"], [[top[1], max(units.values())]]),
-        (vi, ["Doanh thu theo loại sản phẩm"], [list(sold_kind.values())]),
+        (vi, ["Doanh thu theo loại sản phẩm"], [[{KINDS[k]: v for k, v in sold_kind.items()}]]),
         (vi, ["Những sản phẩm nào còn tồn kho dưới 10?"], [few]),
         (vi, ["Giá trị trung bình của một hóa đơn là bao nhiêu?"], [[total() / len(ORDERS)]]),
         (vi, [f"Khách hàng {someone} đã mua hết bao nhiêu tiền trong năm {YEAR}?"], [[total(YEAR, customer=someone)]]),
         (vi, ["Có bao nhiêu hóa đơn đã quá hạn thanh toán?"], [[len(late)]]),
-        (vi, ["Xuất danh sách khách hàng ở Hà Nội ra Excel"], [[]], len(hanoi)),
+        (vi, ["Xuất danh sách khách hàng ở Hà Nội ra Excel"], [[]], ("MaKH", "TenKH", {i: name for i, (name, city) in CUSTOMERS.items() if city == "Hà Nội"})),
         (vi, [f"So sánh doanh thu quý 2 và quý 3 năm {YEAR}"], [[total(YEAR, months=(4, 5, 6)), total(YEAR, months=(7, 8, 9)), *(("not", n) for n in lines)]]),
         (vi, ["khach hang o can tho gom nhung ai"], [[name for name, town in CUSTOMERS.values() if town == "Cần Thơ"]]),
         (vi, [f"Khách hàng {someone} sinh ngày nào?"], [["?", "!web"]]),
@@ -202,7 +203,7 @@ def questions(sql_mode=False):
         (en, ["What were our sales in each of the last 3 months?"], [[months[10], months[11]]]),
         (en, ["Which customer owes us the most money?"], [[debtor, owed[debtor]]]),
         (en, [f"How many different customers bought something in November {YEAR}?"], [[buyers]]),
-        (en, [f"By how many percent did our sales change from {YEAR - 1} to {YEAR}?"], [[abs(growth)]]),
+        (en, [f"By how many percent did our sales change from {YEAR - 1} to {YEAR}?"], [[growth]]),
         (vi, [f"Từ tháng 1 đến tháng 11 năm {YEAR}, tháng nào có doanh thu thấp nhất?"], [[months[weakest]]]),
         (vi, ["Khách hàng nào đang nợ nhiều tiền nhất?"], [[debtor, owed[debtor]]]),
         (vi, [f"Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm {YEAR}?"], [[buyers]]),
@@ -223,31 +224,36 @@ def folded(text):
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
 
-UNITS = {"million": 1e6, "trieu": 1e6, "billion": 1e9, "ty": 1e9, "bn": 1e9, "m": 1e6}
+UNITS = {"thousand": 1e3, "nghin": 1e3, "ngan": 1e3, "million": 1e6, "trieu": 1e6, "billion": 1e9, "ty": 1e9, "ti": 1e9, "bn": 1e9, "m": 1e6}
 
 
 def figures(text):
-    """Every number of the answer, in each way that it can be meant."""
-    out = []
-    for m in re.finditer(r"\d+(?:[.,]\d+)*", folded(text)):
-        bare, forms = m[0], set()
-        forms.add(float(re.sub("[.,]", "", bare)))
-        for dot in ".,":
-            whole = bare.replace("," if dot == "." else ".", "")
-            if whole.count(dot) == 1:
-                forms.add(float(whole.replace(dot, ".")))
-        unit = re.match(r"\s*([a-z]+)", folded(text)[m.end():])
-        factor = UNITS.get(unit[1], 1) if unit else 1
-        out += [f * factor for f in forms] + ([f for f in forms] if factor > 1 else [])
-    return out
+    """(value, rounding allowance). A scaled figure cannot also stand for its unscaled digits."""
+    from office_tools import _numbers
+    plain = folded(text).replace("−", "-").replace("**", "")
+    for m in re.finditer(r"[-+]?\d+(?:[.,]\d+)*", plain):
+        unit = re.match(r"\s*([a-z]+)", plain[m.end():])
+        scale = UNITS.get(unit[1], 1) if unit else 1
+        raw = m[0]
+        comma = _numbers.typed(raw, _numbers.VIETNAMESE.search(text) and scale == 1)
+        value = _numbers.plain(raw, comma)
+        if value is None:
+            continue
+        # Preserve the scale and sign. Allow a rounded decimal such as 7.72 billion only at its displayed precision.
+        places = len(value.partition(".")[2])
+        tolerance = .5 * (10 ** -places) * scale if scale > 1 and places else .01
+        yield float(value) * scale, tolerance
 
 
 def holds(answer, needed):
     """What is missing in the answer, or should not be in it."""
-    found, text, missing = figures(answer), folded(answer), []
+    found, text, missing = list(figures(answer)), folded(answer), []
     for need in needed:
         if isinstance(need, tuple):
             good = holds(answer, [need[1]])
+        elif isinstance(need, dict):
+            # A total belongs beside its own label. Swapping two employees must fail.
+            good = all(any(not holds(line, [label, value]) for line in answer.splitlines()) for label, value in need.items())
         elif isinstance(need, dt.date):
             ways = [need.isoformat(), f"{need.day}/{need.month}/{need.year}", f"{need:%d/%m/%Y}", f"{need:%B} {need.day}", f"{need.day} {need:%B}",
                     f"{need.month}/{need.day}/{need.year}", f"ngày {need.day} tháng {need.month}", f"{need:%b} {need.day}"]
@@ -255,30 +261,85 @@ def holds(answer, needed):
         elif isinstance(need, str):
             good = folded(need) in text or folded(need).replace(" ", "") in text.replace(" ", "")   # Hanoi for Hà Nội
         else:
-            good = any(abs(f - float(need)) <= (.006 * float(need) if need > 10_000 else .01) for f in found)
+            good = any(abs(f - float(need)) <= tolerance for f, tolerance in found)
         if not good:
             missing.append(str(need))
     return missing
 
 
+def workbook_matches(data, expected):
+    """Check the keys and values of every row, including duplicate and extra keys."""
+    import openpyxl
+    key, field, values = expected
+    book = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+    try:
+        rows = iter(book.active.values)
+        header = next(rows, ())
+        if key not in header or field not in header:
+            return False
+        i, j = header.index(key), header.index(field)
+        actual = [(row[i], row[j]) for row in rows]
+        return len(actual) == len(values) and dict(actual) == values
+    finally:
+        book.close()
+
+
+def score(answer, need, used, calls, sheets, expected=None):
+    missing = holds(answer, [n for n in need if n not in ("?", "!web")]) if not answer.startswith("[no answer") else ["an answer"]
+    if "?" not in need and ("query_database" not in used or not any(c.get("result") for c in calls)):
+        missing.append("a successful database call in this turn")
+    if "!web" in need and "web" in used:
+        missing.append("no web search")
+    if expected and (len(sheets) != 1 or not workbook_matches(sheets[0], expected)):
+        missing.append(f"one workbook with the expected {len(expected[2])} keys and values")
+    if not expected and sheets:
+        missing.append("no unsolicited file")
+    return missing
+
+
+def timings(results):
+    """Nearest-rank latency percentiles for each pass. Report the sample size alongside them."""
+    if not results:
+        return {}
+    times = sorted(r["seconds"] for r in results)
+    return dict(n=len(times), p50=times[math.ceil(.5 * len(times))-1], p95=times[math.ceil(.95 * len(times))-1])
+
+
 # ---------------------------------------------------------------- asking
 def serve(log, args):
     """Runs the server and writes down each call of the tool."""
-    from llmserver import cli, sql_lookup, sql_server, tool_recovery
+    from llmserver import backends, cli, scheduler, sql_lookup, sql_server, tool_recovery
     answer, rows, start = sql_lookup.answer, sql_server.Session.rows, tool_recovery.Recovery.start
 
     def note(**what):
         with open(log, "a", encoding="utf-8") as f:
             f.write(json.dumps(what, ensure_ascii=False, default=str) + "\n")
 
+    stream, claim = backends.CompletionStream.stream, scheduler.Scheduler._claim
+
+    def measured(self, *a, **kw):
+        for piece in stream(self, *a, **kw):
+            if isinstance(piece, dict) and piece.get("_engine_ms"):
+                prompt, generation = piece["_engine_ms"]
+                note(prompt_ms=prompt, generation_ms=generation)
+            yield piece
+
+    async def admitted(self, *a, **kw):
+        began = time.monotonic()
+        result = await claim(self, *a, **kw)
+        note(queue_ms=round((time.monotonic() - began) * 1000, 2))
+        return result
+
+    backends.CompletionStream.stream, scheduler.Scheduler._claim = measured, admitted
+
     def noted(given, ctx):
         began = time.monotonic()
         try:
             text = answer(given, ctx)
         except Exception as exc:
-            note(args=given, error=str(exc))
+            note(args=given, error=str(exc), seconds=round(time.monotonic() - began, 4))
             raise
-        note(args=given, result=text, seconds=round(time.monotonic() - began, 2))
+        note(args=given, result=text, seconds=round(time.monotonic() - began, 4))
         return text
 
     def tried(self, name, raw, args, invalid, rnd):
@@ -301,9 +362,18 @@ def serve(log, args):
     cli.main()
 
 
-def ask(client, messages, sql_mode=False):
+def phases(calls):
+    """Keep unavailable engine timings distinct from a round that took no time."""
+    result = {"sql_tool_ms": round(1000 * sum(c.get("seconds", 0) for c in calls), 2)}
+    for field in ("queue_ms", "prompt_ms", "generation_ms"):
+        values = [c[field] for c in calls if c.get(field) is not None]
+        result[field] = round(sum(values), 2) if values else None
+    return result
+
+
+def ask(client, messages, sql_mode=False, planning_mode="auto"):
     """Sends what the chat page sends, also in SQL mode. Returns the answer, its files, the tools it used and the seconds it took."""
-    body = {"messages": messages, "stream": True, "task_plan": True, "planning_mode": "auto", "verify_answers": True, "quality_profile": "balanced",
+    body = {"messages": messages, "stream": True, "task_plan": planning_mode != "off", "planning_mode": planning_mode, "verify_answers": True, "quality_profile": "balanced",
             "use_previews": True, "web_search": True, "server_tools": True, "office_tools": True, "timezone": "Asia/Ho_Chi_Minh", "max_tokens": 4096}
     if sql_mode:
         body |= {"database_only": True, "web_search": False, "office_tools": False}
@@ -329,7 +399,7 @@ def ask(client, messages, sql_mode=False):
                 used.append(event.get("tool") or event.get("kind"))
     answer = re.sub(r"(?s)<think>.*?(</think>|$)", "", text).strip()
     seen = [e for e in seen if e]
-    return answer or f"[no answer, only: {text[-1500:]!r} and {json.dumps(seen, ensure_ascii=False)[-3000:]}]", files, used, round(time.monotonic() - start)
+    return answer or f"[no answer, only: {text[-1500:]!r} and {json.dumps(seen, ensure_ascii=False)[-3000:]}]", files, used, round(time.monotonic() - start, 3)
 
 
 def main():
@@ -339,12 +409,16 @@ def main():
     p.add_argument("--part", default="1/1", help="2/4: the second of four parts")
     p.add_argument("--only", default="", help="15,33: these chats, whatever the part. The same ones on several machines show how much answers vary")
     p.add_argument("--sql-mode", action="store_true", help="with the SQL button of the message box switched on")
+    p.add_argument("--planning-mode", choices=("auto", "on", "off"), default="auto")
+    p.add_argument("--repeat", type=int, default=1, help="Repeat the same selection on the running engine")
+    p.add_argument("--strict", action="store_true", help="Exit unsuccessfully if a scored answer is wrong")
     p.add_argument("--ctx", default="16384")
     p.add_argument("--output", type=Path)
     a = p.parse_args()
+    if a.repeat < 1:
+        p.error("--repeat must be positive")
     import httpx
     import localdb
-    import openpyxl
     from conftest import free_port, wait_http
     part, parts = map(int, a.part.split("/"))
     only = [int(n) for n in a.only.split(",") if n.strip()]
@@ -367,9 +441,11 @@ def main():
             print((folder / "server.log").read_text(encoding="utf-8", errors="replace")[-3000:])
             raise
         client = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=900)
-        for number, (tables, chat, needed, *rows) in enumerate(questions(a.sql_mode), 1):
-            if number not in only if only else number % parts != part % parts:
-                continue
+        selection = [(number, case) for number, case in enumerate(questions(a.sql_mode), 1)
+                     if (number in only if only else number % parts == part % parts)]
+        if not selection:
+            p.error("no chats selected")
+        for run, (number, (tables, chat, needed, *rows)) in itertools.product(range(1, a.repeat + 1), selection):
             saved = client.put("/api/database", json=dict(server=f"127.0.0.1,{database}", database="Shop", username="reader", password=localdb.READER[1],
                                                   encrypt=False, tables=ENGLISH if tables == "English" else VIETNAMESE))
             if saved.is_error:
@@ -378,20 +454,18 @@ def main():
             for question, need in zip(chat, needed):
                 log.write_text("", encoding="utf-8")
                 messages.append({"role": "user", "content": question})
-                answer, files, used, seconds = ask(client, messages, a.sql_mode)
+                answer, files, used, seconds = ask(client, messages, a.sql_mode, a.planning_mode)
                 messages.append({"role": "assistant", "content": answer})
                 calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-                missing = holds(answer, [n for n in need if n not in ("?", "!web")]) if not answer.startswith("[no answer") else ["an answer"]
-                if "!web" in need and "web" in used:
-                    missing.append("no web search")
-                if rows:
-                    sheets = [openpyxl.load_workbook(io.BytesIO(client.get(f["url"]).content)).active.max_row - 1 for f in files]
-                    if rows[0] not in sheets:
-                        missing.append(f"a file with {rows[0]} rows, not {sheets}")
+                sheets = [client.get(f["url"]).raise_for_status().content for f in files]
+                missing = score(answer, need, used, calls, sheets, *rows)
                 state = "WRONG" if missing else "READ" if "?" in need else "ok"
-                results.append(dict(n=number, question=question, state=state, missing=missing, answer=answer, tools=used, seconds=seconds, calls=calls))
+                results.append(dict(n=number, run=run, planning_mode=a.planning_mode, question=question, state=state,
+                                    missing=missing, answer=answer, tools=used, seconds=seconds, phases=phases(calls), calls=calls))
                 print(f"\n{'=' * 100}\n{number}. {question}\n{state} in {seconds} s, tools {used}" + (f", missing: {missing}" if missing else ""))
                 for call in calls:
+                    if "sql" not in call and "args" not in call:
+                        continue
                     print("  " + ("SQL    " + call["sql"] + " " + str(call["params"]) if "sql" in call else
                                   "CALL   " + json.dumps(call["args"], ensure_ascii=False) + "\n  "
                                   + ("ERROR  " + call["error"] if "error" in call else "RESULT " + call["result"][:700].replace("\n", "\n         "))))
@@ -403,8 +477,13 @@ def main():
     good = sum(r["state"] == "ok" for r in results)
     print(f"\n{good} right, {sum(r['state'] == 'WRONG' for r in results)} wrong, {sum(r['state'] == 'READ' for r in results)} to read. "
           f"{sum(r['seconds'] for r in results) / max(1, len(results)):.0f} s each")
+    for run in range(1, a.repeat+1):
+        batch = [r for r in results if r["run"] == run]
+        print(f"Run {run}, {a.planning_mode}, end-to-end seconds {timings(batch)}")
     if a.output:
         a.output.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
+    if a.strict and any(r["state"] == "WRONG" for r in results):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

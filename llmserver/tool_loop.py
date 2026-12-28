@@ -12,7 +12,7 @@ from dataclasses import replace
 import uuid
 from typing import List, Optional
 
-from . import state as shared
+from . import sql_turn, state as shared
 from .admission import estimate_tokens
 from .backends import Backend, text_only
 from .chat_tools import TOOLS, about, exact, lookup_name, reads
@@ -39,12 +39,12 @@ from .plan_tables import table_plan
 from .plan_values import label_target
 from .plan_evidence import converted_answer, missing_input, valid_output, valid_measurement
 from .quality import compact_model, plain_turn
-from .sql_tool import SQL_MODE
+from .sql_tool import SQL_MODE, SQL_MODE_TOOLS
 from .tool_contract import ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
 from .verification import AnswerCheck, arithmetic, check_answer, clarification, visible_answer, _generate
 from .tool_registry import ToolRegistry
-from .tool_routing import shortlist
+from .tool_routing import _latest, shortlist
 from .tool_schema import analysis_scope, server_spec, tool_hint
 from .table_scope import clarification_context
 from .tools import TOOL_CALLS, TOOL_ROUNDS, Tool, ToolContext
@@ -326,8 +326,14 @@ class Reply:
         self.sources = self.made_calls = self.event_count = self.plan_ms = 0
         self.recovery = Recovery()
         self.said, self.handed_back = [], False
+        self.sql = sql_turn.SqlTurn(self.ctx, messages) if getattr(self.ctx, "database_only", False) else None
 
     def run(self):
+        if self.sql:
+            if self.client_tools or self.tool_choice not in (None, "auto", "required"):
+                raise ToolProtocolError("SQL mode requires server tools only")
+            self.office, self.web, self.kb_collections, self.withheld_tools = None, False, None, []
+            self.server_tools = [t for t in self.server_tools or () if t.source == "built-in" and t.name in SQL_MODE_TOOLS]
         # Remove a forbidden offer at the source, including withheld tools from long histories.
         if (isinstance(self.task_plan, PlanOptions) and self.task_plan.auto
                 and self.tool_choice in (None, "auto") and self.messages[-1]["role"] == "user"
@@ -527,6 +533,8 @@ class Reply:
         """Which server tools this reply offers. Returns a question if it is open which table an analysis is about."""
         messages, ctx = self.messages, self.ctx
         self.routing_messages = messages
+        if sql_turn.TOOL in self.plugins:
+            self.ctx.sql_request = _latest(messages)
         self.direct = self.standalone()
         self.adjusted = ""
         if self.direct:
@@ -651,7 +659,7 @@ class Reply:
         if self.steady or (self.free_choice and all(t.source in ("built-in", "documents") for t in offered)):
             offered.sort(key=lambda t: t.name)
         own = [t.definition() for t in self.lookups.values()] + \
-            [server_spec(t, [] if self.steady else self.routing_messages, self.ctx, self.scope) for t in offered]
+            [server_spec(t, [] if self.steady and t.requires != "database" else self.routing_messages, self.ctx, self.scope) for t in offered]
         if self.approved:
             allowed = set(plan_frame(self.approved)["plan_tools"]) - set(LOCAL)
             if allowed - {t["function"]["name"] for t in own}:
@@ -790,6 +798,10 @@ class Reply:
                 return STOP
         if self.cancel.is_set():
             return STOP
+        if self.sql and not rnd and not self.resuming and not self.approved and sql_turn.TOOL in schemas:
+            if follow := self.sql.followup():
+                yield from self.bound_calls(0, sql_turn.TOOL, schemas, follow)
+                return (yield from self.after_sql())
         if not rnd and self.table:
             return (yield from self.compute_table(schemas))
         if not rnd and self.direct:
@@ -840,6 +852,8 @@ class Reply:
         if not calls:
             if forced:
                 raise ToolProtocolError("Backend did not return a required tool call")
+            if self.sql and not self.sql.verified:
+                return (yield from self.sql_response(self.sql.failure(), failed=True))
             return (yield from self.finish(rnd, prompt, draft, hold, schemas))
         self.check_calls(calls, schemas)
         mine = [c for c in calls if c["function"].get("name") in self.names]
@@ -848,8 +862,39 @@ class Reply:
             return DONE
         if rnd == TOOL_ROUNDS:  # no more server rounds
             return DONE
+        if self.sql:
+            calls = sql_turn.combined(calls, schemas.get(sql_turn.TOOL))
         yield from self.use_tools(rnd, calls, schemas)
+        return (yield from self.after_sql()) if self.sql else AGAIN
+
+    def after_sql(self):
+        if self.cancel.is_set():
+            return STOP
+        if not self.sql.verified and (self.sql.timed_out or sql_turn.TOOL in self.recovery.closed):
+            return (yield from self.sql_response(self.sql.failure(), failed=True))
+        if (self.sql.direct and not self.opts.get("response_format") and not self.opts.get("stop")
+                and not (self.graph and self.graph.missing()) and not self.deep
+                and self.sql.simple):
+            answer, args = self.sql.direct
+            if len(answer.encode()) <= (self.opts.get("max_tokens") or 4096):
+                self.sql.remember(answer, args)
+                return (yield from self.sql_response(answer))
         return AGAIN
+
+    def sql_response(self, answer, failed=False):
+        """A tool result or an explicit limitation, without asking a writer to invent missing data."""
+        if self.cancel.is_set():
+            return STOP
+        if failed and self.opts.get("response_format"):
+            raise ToolProtocolError("SQL mode could not verify the requested result")
+        self.stats = {"finish_reason": "stop"}
+        if self.check:
+            state = "insufficient" if failed else "done"
+            report = dict(state=state, confidence="limited" if failed else "matched", corrected=False,
+                          attempted=False, escalated=False, notes=[answer] if failed else [])
+            return (yield from self.assessed(answer, report, True))
+        yield answer
+        return DONE
 
     def offer(self, spent_up):
         """The tools that may still be called."""
@@ -878,6 +923,9 @@ class Reply:
                      if n not in self.withheld and (n not in self.plugins or n in self.fitting)]
         if self.approved:
             proposed, cost = list(self.approved), {}
+        elif self.sql and policy and policy.auto and not self.deep and sql_turn.TOOL in available:
+            label = "Tra cứu dữ liệu" if re.search(r"[đăâêôơưạ-ỹ]", self.sql.text) else "Query the selected tables"
+            proposed, cost = ["[query_database] " + label], {}
         elif not rnd and self.table:
             vi = re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold())
             labels = (("Đọc bảng đã chọn", "Đọc bảng thứ hai") if vi else
@@ -933,7 +981,8 @@ class Reply:
                 else:
                     self.stats = piece
                 continue
-            if forced:
+            # Draft events are visible to clients too. Do not stream a single token before a successful read.
+            if forced or self.sql and not self.sql.verified:
                 continue
             if hold and not drafting:
                 if "<think>" in piece:
@@ -1187,6 +1236,10 @@ class Reply:
                 report["state"] = "insufficient"
                 report["notes"].append(issue)
         report["escalated"] = escalate
+        return (yield from self.assessed(text, report, hold, deep or escalate))
+
+    def assessed(self, text, report, hold, assessment_first=False):
+        """Finish the plan and emit the checked result in the order the stream expects."""
         for action in self.graph.steps:
             if action.tool in ("answer", "verify"):
                 action.state = report["state"]
@@ -1197,7 +1250,7 @@ class Reply:
             return STOP
         if report["state"] != "done" and report["confidence"] == "matched":
             report["confidence"] = "limited"
-        if hold and not deep and not escalate:
+        if hold and not assessment_first:
             yield text
             text = ""
         yield {"assessment": report}
@@ -1262,6 +1315,7 @@ class Reply:
         """One finished call: what the page shows about it, and what the model reads."""
         name, kind, succeeded = call["function"]["name"], ev["kind"], False
         lookup = self.lookups.get(name)
+        database = name == sql_turn.TOOL and self.plugins[name].source == "built-in"
         try:
             if error:
                 raise error
@@ -1273,6 +1327,10 @@ class Reply:
                 content = f"[{self.sources}] {content}"
             made = self.ctx.take_made() if hasattr(self.ctx, "take_made") else []
             succeeded = self.succeeded(name, kind, args, content, results, made)
+            if database and made:
+                if not self.policy:
+                    succeeded = succeeded and all(valid_output(self.ctx, f) for f in made)
+                self.recovery.closed.add(name)
             ran = self.ctx.take_statements() if hasattr(self.ctx, "take_statements") else []
             event = {**ev, "status": "done", "results": results, **({"files": made} if made else {}), **({"sql": ran} if ran else {})}
             if self.policy:
@@ -1286,6 +1344,12 @@ class Reply:
         except Exception as e:
             content = lookup.failed(e) if lookup else self.recovery.failure(name, self.plugins[name], e, rnd, args, self.messages, self.ctx)
             event = {**ev, "status": "error", "error": str(e)[:300]}
+        if database:
+            if self.sql:
+                self.sql.record(succeeded and bool(event.get("sql")), self.ctx.sql_answer, error, event.get("files"))
+            self.ctx.sql_answer = None
+            if not succeeded:
+                self.ctx.take_statements()
         if step:
             self.settle(step, event, args, content, alone=together == 1)
         if self.web_request and kind == "web" and succeeded:

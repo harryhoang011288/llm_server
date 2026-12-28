@@ -746,6 +746,7 @@ def test_sql_mode(browser, make_server):
         send(pg, 'Total of the orders? tool:query_database {"operation": "total", "table": "Orders", "column": "Total"}')
     body = asked.value.post_data_json
     assert body["database_only"] is True and not (body["web_search"] or body["knowledge_base"] or body["office_tools"])
+    assert "1,250.5" in pg.locator(".assistant .bubble > .md").last.inner_text()
     assert pg.locator(".ranSql").count() == 1 and not pg.is_visible(".ranSql pre")
     pg.click(".ranSql summary")
     assert "FROM [dbo].[Orders]" in pg.inner_text(".ranSql pre")
@@ -754,6 +755,7 @@ def test_sql_mode(browser, make_server):
     pg.reload()                                                                # the mode stays on, and the statement with the chat
     ready(pg)
     pg.wait_for_selector(".ranSql summary")
+    assert "1,250.5" in pg.locator(".assistant .bubble > .md").last.inner_text()
     pg.wait_for_selector("#sqlMode[aria-pressed=true]")
     pg.clock.install()
     pg.route("**/api/tools", lambda route: route.fulfill(status=502), times=1)  # an update: the server is away for a moment
