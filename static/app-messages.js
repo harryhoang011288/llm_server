@@ -382,7 +382,7 @@ function recoveryControls(m, runAction) {
       $("messages").querySelector(".planRecovery button")?.focus();
     }));
   } else {
-    if (runAction === "resume" || m.finish === "paused") {
+    if (m.planId && (runAction === "resume" || m.finish === "paused")) {
       bar.append(Object.assign(document.createElement("span"), {textContent: "Resume to reuse completed work."}));
     }
     bar.append(btn(label, () => runAction ? recoverRun(m, runAction) : changePlan(m, "resume"),
@@ -564,10 +564,14 @@ function assistantBubble(m, i) {
       ans.textContent = streaming && isThinking && mode === "hide" ? "Thinking…" : "";
       if (streaming && !isThinking) ans.innerHTML = '<span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>';
     }
+    const reviewing = plan.classList.contains("needsReview");
+    const statusInPlan = reviewing && m.status === "incomplete" ||
+      !plan.hidden && (m.status === "interrupted" || m.status === "paused" && m.planId);
+    const verification = Array.isArray(m.verification) ? m.verification : [];
     stats.textContent = streaming ? (m._draft ? "Draft, still being checked" : "") : [
-      ...(Array.isArray(m.verification) ? m.verification : []),
+      ...verification.filter(note => !reviewing || !m.assessment.notes?.includes(note)),
       m.stats?.repeated && "repeated ending detected",
-      m.status && m.status !== "completed" && m.status.replaceAll("_", " "),
+      m.status && m.status !== "completed" && !statusInPlan && m.status.replaceAll("_", " "),
       m.finish === "error" && "incomplete reply",
       m.finish === "stopped" && "stopped",
       m.finish === "length" && "cut off at max tokens"

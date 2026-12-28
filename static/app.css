@@ -340,6 +340,12 @@ pre.folded code { max-height: 330px; overflow: hidden; -webkit-mask: linear-grad
 .taskPlan > summary:has(.planCurrent)::after { grid-area: 1 / 2; }
 .planCurrent { display: flex; align-items: flex-start; gap: .6em; grid-column: 1 / -1; color: var(--text); font-weight: 400; overflow-wrap: anywhere; }
 .taskPlan[open] .planCurrent { display: none; }
+.needsReview > summary { color: var(--accent); font-weight: 500; overflow-wrap: anywhere; }
+.issueHeading { display: block; color: var(--warn); font-weight: 600; }
+.issueReason { display: block; margin: 4px 0 8px; color: var(--text); font-weight: 400; }
+.needsReview[open] .showChecks, .needsReview:not([open]) .hideChecks { display: none; }
+.planReport { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.planReport > div { margin-top: 4px; font-size: var(--small); }
 .taskPlan:has(.planCurrent) ~ .md > .typing { display: none; }
 .taskPlan ol { margin: 0; padding: 0; list-style: none; }
 /* Align each badge with the first line, including labels that open a full-height touch target. */

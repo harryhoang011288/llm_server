@@ -311,7 +311,29 @@ const taskProgress = (() => {
     }
   }
 
-  function details(m, row, label) {
+  function conflictValues(conflict) {
+    return Object.entries(conflict.values).map(([n, v]) => "[" + n + "] " + v).join(" vs ");
+  }
+
+  // A completed check can still flag a problem. Pick the finding that helps
+  // the reader first, leaving the rest with the expanded checks.
+  function reviewIssue(m) {
+    const report = m.assessment;
+    if (!report || m.finish !== "stop" || !m.answer?.trim() || m.limit || report.state === "waiting" ||
+        m.stage === "waiting" || m.status === "waiting_input") return;
+    const mixed = report.confidence === "mixed";
+    const limited = report.confidence === "limited";
+    if (!mixed && !limited && report.state !== "insufficient") return;
+    const heading = mixed ? "Conflicting sources" : limited ? "Limited evidence" : "Needs review";
+    const notes = Array.isArray(report.notes) ? report.notes.filter(note => typeof note === "string" && note.trim()) : [];
+    const finding = notes.find(note => !/^(Calculator result:|Model review was inconclusive|Full model review skipped)/.test(note));
+    let reason = finding?.replace(/^Use exactly (\d+ bullet points?)\.$/, "The answer doesn’t have exactly $1.");
+    if (!reason && mixed && report.conflicts?.[0]?.values) reason = conflictValues(report.conflicts[0]);
+    if (!reason) reason = limited || mixed ? "Check the answer against the sources." : "The checks couldn’t confirm this answer.";
+    return {heading, reason, notes: notes.filter(note => note !== finding)};
+  }
+
+  function details(m, row, label, issue) {
     const event = m.searches?.[row.result];
     const box = document.createElement("details"), title = document.createElement("summary");
     const lines = [];
@@ -360,7 +382,7 @@ const taskProgress = (() => {
       if (m.assessment.kind) lines.push("Review using " + m.assessment.kind + ".");
       if (m.assessment.corrected) lines.push("Corrected and checked again.");
       const assessment = m.assessment;
-      if (assessment.confidence) {
+      if (assessment.confidence && !(issue && ["limited", "mixed"].includes(assessment.confidence))) {
         const confidence = {matched:"Cited details match the excerpts", mixed:"Sources disagree",
           limited:"Limited evidence", unassessed:"No claim-level confidence estimate"};
         lines.push(confidence[assessment.confidence]);
@@ -372,10 +394,13 @@ const taskProgress = (() => {
         lines.push(row.status + " · " + row.claim + " " + row.sources.map(n => "[" + n + "]").join(" "));
       }
       for (const conflict of assessment.conflicts || []) {
-        lines.push("Sources disagree · " + Object.entries(conflict.values).map(([n,v]) => "[" + n + "] " + v).join(" vs "));
+        const values = conflictValues(conflict);
+        if (values !== issue?.reason) lines.push("Sources disagree · " + values);
       }
-      lines.push(...m.assessment.notes);
-      if (!m.assessment.notes.length) lines.push("No issues flagged by these checks.");
+      if (!issue) {
+        lines.push(...(assessment.notes || []));
+        if (!assessment.notes?.length) lines.push("No issues flagged by these checks.");
+      }
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
     const canCancel = !local(row.tool) && available(row) && planningOn() && m.planId && row.id &&
@@ -511,14 +536,15 @@ const taskProgress = (() => {
     panel.hidden = false;
     // Collapse once on completion unless someone is reviewing a step or an earlier plan.
     const done = states.filter(state => state === "done").length;
-    const complete = rows.length > 0 && done === rows.length;
-    panel._complete = complete;
+    const issue = !streaming && reviewIssue(m);
+    panel._complete = rows.length > 0 && done === rows.length;
+    const settled = panel._complete || !!issue;
     const previous = history.get(m);
-    if (first || previous?.complete !== complete) {
-      const expanded = complete ? previous?.open && [...rows, ...m.plans].some(row => expandedSteps.has(row))
+    if (first || previous?.settled !== settled) {
+      const expanded = settled ? previous?.open && [...rows, ...m.plans].some(row => expandedSteps.has(row))
         : streaming || (m === current?.messages.at(-1) && !!m.progress);
-      panel.open = previous?.complete === complete ? previous.open : expanded;
-      history.set(m, {complete, open: panel.open});
+      panel.open = previous?.settled === settled ? previous.open : expanded;
+      history.set(m, {settled, open: panel.open});
     }
     // Native toggle events can arrive after a chat redraw has detached this panel.
     // Observe the open attribute before the next paint, keeping the current completion state.
@@ -541,8 +567,15 @@ const taskProgress = (() => {
     const notice = m.limit ? " · " + (m.limit === "time" ? "Time limit" : "Token limit") :
       m.status === "interrupted" ? " · Interrupted" :
       m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
-    title.textContent = prefix + " · " + count + notice;
-    if (active >= 0 && !m.finish) {
+    const progress = prefix + " · " + count + notice;
+    title.textContent = progress;
+    panel.classList.toggle("needsReview", !!issue);
+    panel.querySelector(".planReport")?.remove();
+    if (issue) {
+      const line = (className, textContent) => Object.assign(document.createElement("span"), {className, textContent});
+      title.replaceChildren(line("issueHeading", issue.heading), line("issueReason", issue.reason),
+        line("showChecks", "Show checks"), line("hideChecks", "Hide checks"));
+    } else if (active >= 0 && !m.finish) {
       const currentStep = document.createElement("span");
       currentStep.className = "planCurrent";
       const others = rows.filter(running).length - 1;
@@ -566,7 +599,7 @@ const taskProgress = (() => {
       label.textContent = row.label;
       const status = stepStatus[states[index]];
       if (status) label.append(Object.assign(document.createElement("span"), {className:"stepStatus", textContent:status}));
-      const box = details(m, row, label);
+      const box = details(m, row, label, issue);
       if (box) {
         box._step = row;
         box.open = expandedSteps.has(row);
@@ -583,8 +616,15 @@ const taskProgress = (() => {
       panel.firstElementChild.replaceChildren(...title.childNodes);
       panel.querySelector("ol").replaceWith(list);
     }
+    if (issue) {
+      const report = document.createElement("div");
+      report.className = "planReport";
+      report.textContent = progress;
+      for (const note of issue.notes) report.append(Object.assign(document.createElement("div"), {textContent:note}));
+      list.before(report);
+    }
     // Keep an expanded revision open while later steps stream in.
-    for (let i = panel.children.length - 2; i < version; i++) {
+    for (let i = panel.querySelectorAll(":scope > details").length; i < version; i++) {
       const earlier = document.createElement("details");
       earlier._step = m.plans[i];
       earlier.open = expandedSteps.has(earlier._step);

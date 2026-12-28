@@ -3178,9 +3178,10 @@ def test_completed_review_with_limited_evidence(browser, make_server):
         renderMessages();
     }""")
     plan = pg.locator(".taskPlan").last
-    assert "3 of 3 complete" in plan.inner_text()
-    assert "Limited evidence" in plan.inner_text()
+    assert "3 of 3 complete" not in plan.inner_text()
+    assert "Limited evidence" in plan.inner_text() and "Missing citation" in plan.inner_text()
     plan.locator(":scope > summary").click()
+    assert "3 of 3 complete" in plan.inner_text()
     assert plan.locator('[aria-label$=", Done"] .stepBadge path').count() == 3
     last = plan.locator(":scope > ol > li").last
     assert last.locator(".stepBadge path").is_visible()
@@ -3194,7 +3195,8 @@ def test_completed_review_with_limited_evidence(browser, make_server):
         ]""")
         assert fill == label and tick == background and tick != fill
     last.locator("summary").click()
-    assert "Missing citation" in last.inner_text()
+    assert "Review using model and local checks." in last.inner_text()
+    assert plan.inner_text().count("Missing citation") == 1
     assert pg.evaluate("current.messages.at(-1).progress.at(-1).state") == "insufficient"
     assert not pg.errors
 
@@ -3205,14 +3207,52 @@ def test_format_check_visible_on_collapsed_plan(browser, make_server):
     ready(pg)
     send(pg, "Summarize caching in 2 bullets.")
     panel = pg.locator(".assistant .taskPlan").last
-    assert "Needs review" in panel.locator(":scope > summary").inner_text()
+    summary = panel.locator(":scope > summary")
+    assert "Needs review" in summary.inner_text()
+    assert "The answer doesn’t have exactly 2 bullet points." in summary.inner_text()
+    assert "Show checks" in summary.inner_text() and "complete" not in summary.inner_text()
+    assert "Model review was inconclusive" not in panel.inner_text()
+    assert pg.locator(".assistant .stats").last.inner_text() == ""
     assert not panel.evaluate("p => p.open")
-    panel.locator(":scope > summary").click()
+    summary.press("Enter")
+    assert "Hide checks" in summary.inner_text()
+    assert "2 of 2 complete" in panel.inner_text()
+    assert "Model review was inconclusive." in panel.inner_text()
     check = panel.locator(":scope > ol > li").last
     assert "2 bullet points" in check.inner_text()
     check.locator("summary").click()
-    assert "Use exactly 2 bullet points." in check.inner_text()
+    assert "Review using model and local checks." in check.inner_text()
+    assert pg.locator(".assistant").last.inner_text().count("Model review was inconclusive.") == 1
     assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
+    assert not pg.errors
+
+
+def test_plan_warnings_keep_distinct_notes_and_direct_reply_checks(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=320)
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.evaluate("""() => {
+        const message = {role:"assistant", answer:"Draft", finish:"stop", status:"incomplete",
+          plans:[["Write"]], progress:[{tool:"answer", label:"Write", state:"done"}]};
+        current.messages.push(
+          {...message, assessment:{state:"done", confidence:"mixed", notes:[],
+            conflicts:[{values:{1:"12 kg",2:"15 kg"}}]}},
+          {...message, assessment:{state:"insufficient", confidence:"matched",
+            notes:["Model review was inconclusive.", "Missing field <name>."]},
+            verification:["Missing field <name>.", "Model review was inconclusive.", "Check the file."]},
+          {role:"assistant", answer:"Direct reply", finish:"stop", verification:["Check the source."]}
+        );
+        renderMessages();
+    }""")
+    mixed, missing, direct = pg.locator(".assistant").all()
+    assert "Conflicting sources" in mixed.inner_text() and "[1] 12 kg vs [2] 15 kg" in mixed.inner_text()
+    assert "No issues" not in mixed.inner_text()
+    assert "Needs review" in missing.inner_text() and "Missing field <name>." in missing.inner_text()
+    assert missing.locator(".stats").inner_text() == "Check the file."
+    missing.locator(".taskPlan > summary").click()
+    assert "Model review was inconclusive." in missing.inner_text()
+    assert missing.inner_text().count("Missing field <name>.") == 1
+    assert direct.locator(".stats").inner_text() == "Check the source."
     assert not pg.errors
 
 
@@ -3460,6 +3500,9 @@ def test_plan_survives_reload(browser, make_server, background):
         ready(pg)
         pg.wait_for_function("!controller && !!current.messages.at(-1)?.answer && !current._dirty")
         assert pg.locator(".assistant .taskPlan").last.is_visible()
+        if verdict == "insufficient":
+            assert "2 bullet points" in pg.locator(".assistant .taskPlan").last.inner_text()
+            assert pg.locator(".assistant .stats").last.inner_text() == ""
         assert pg.evaluate(state) == before
     # A background message saved before summaries were added.
     pg.evaluate("""() => {

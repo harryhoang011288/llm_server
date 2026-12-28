@@ -141,6 +141,8 @@ Turning planning on by itself leaves the work paused.
 
 Open **Reply details** below a successful answer for its completed plan, token counts
 and timing. Active steps and plans needing attention stay above the answer.
+Collapse a running plan to keep the current step and **Pause plan** in view.
+If a check flags a problem, choose **Show checks** for the step count and review notes.
 Expand a finished step to inspect its result, sources, files or warnings. An empty
 search shows **Insufficient evidence**. If the assistant needs clarification, reply in
 the chat. Unapproved automatic plans can update once after a problem. Approved plans
