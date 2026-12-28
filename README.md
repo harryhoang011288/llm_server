@@ -1061,7 +1061,11 @@ The model can call tools: the server's own (they run on the server), and an app'
 
 Attachments and made files are kept on the server for 7 days, then deleted (`files_keep_days`), at most 200 MB per person (`files_quota_mb`; the oldest go first). Each person can download only their own files. In the API, send `"keep": "true"` with `/v1/files/extract` to get an `id`, put it in `"file_ids"` in the chat request, and read made files from the `files` list (`GET /api/files/{id}`).
 
-**Manage tools** (admin, Settings > Tools and web search): switch each tool on or off for everyone, see tools that failed to load, and reload the tools folder. In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model. Small models (4B, 9B) choose better from a short list.
+In **Settings → Tools and web search**, admins can browse tools by task or search by name, ID, group or source file.
+Tap a tool's name to read its description. Its switch turns it on or off for everyone. Each group shows how many tools are on.
+This page also shows tools that failed to load and lets you reload the tools folder.
+In **Users**, choose which tools a member or a role may use. Only switched-on tools that someone may use are offered to the model.
+Small models (4B, 9B) choose better from a short list.
 
 **Your own tools**: put a Python file in the `tools` folder in the data folder (next to `config.json`: `%LOCALAPPDATA%\LLMServer\tools`, `C:\LLMData\tools` on a server, `/var/lib/llm-server/tools` or `~/.local/share/llm-server/tools` on Linux), then press **Reload** in Manage tools. `README.txt` in that folder shows the format:
 
@@ -1256,13 +1260,14 @@ Admins can also use `POST /api/settings {"brave_api_key": "..."}` or the `BRAVE_
 The server can visit websites itself and search what it read there. A question goes to that index first. If it finds too little,
 the search goes on to Brave (with a key) or DuckDuckGo, and what the index had comes after their results.
 
-1. Open **Settings → Tools and web search → Web search** and press **Build your own web index**. The server starts with a public
+1. Open **Settings → Tools and web search → Web search**. Choose **Disk space** and **Speed**, check the estimated daily downloads,
+   then press **Build your own web index**. The server starts with a public
    list of the million most visited websites and reads a few pages of each, those in your browser's languages first.
 2. Under **Websites to read in depth**, add the ones that you often need answers from, such as a newspaper, the documentation of
    your tools or your supplier. Their news is in the index within half an hour if they have a feed. An address with a path, such as
    `docs.python.org/3/`, takes only what is below it.
-3. Choose the disk space and the speed. 5 GB hold about 300,000 pages. At the normal speed that is full after about three days,
-   with up to 25 GB of downloads a day. It answers from the first minutes. When it is full, better pages take the place of others.
+3. You can adjust disk space and speed any time. 5 GB hold about 300,000 pages. At the normal speed that is full after about three days,
+   with roughly 25 GB of downloads a day. It answers from the first minutes. When it is full, better pages take the place of others.
 
 What to expect:
 

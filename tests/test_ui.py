@@ -3630,6 +3630,69 @@ def test_admin_settings_failure_and_retry(browser, make_server):
     assert "Server busy" not in pg.inner_text(".settingsPane")
 
 
+def test_tool_filter_and_switches(browser, make_server):
+    s = make_server("--model", "echo")
+    pg, expect = page(browser, s, width=360), sync_api.expect
+    ready(pg)
+    pg.wait_for_function("myTools.length > 0")
+    tools = s.get("/api/tools").json()
+    tools["tools"].append({"name": "sample_tool", "description": "A local tool", "source": "custom.py", "enabled": True})
+    pg.route("**/api/tools", lambda r: r.fulfill(json=tools), times=1)
+    setting(pg, "#toolsBtn")
+    expect(pg.locator("#toolsList .trow")).to_have_count(len(tools["tools"]))
+    general = pg.locator(".toolGroup > summary").filter(has_text="General")
+    general.click()
+    pg.click('.toolGroup > summary:has-text("Files")')
+    pg.fill("#toolFilter", "custom.py")
+    expect(pg.locator("#toolMatches")).to_have_text("1 tool")
+    expect(pg.locator(".trow p", has_text="A local tool")).to_be_hidden()
+    pg.click('.trow summary:has-text("sample_tool")')
+    expect(pg.locator(".trow p", has_text="A local tool")).to_be_visible()
+    pg.fill("#toolFilter", "no such tool")
+    expect(pg.locator("#toolMatches")).to_have_text("No matching tools.")
+    expect(pg.locator(".trow:visible")).to_have_count(0)
+    pg.fill("#toolFilter", "DATE AND TIME")
+    switch = pg.get_by_role("checkbox", name="Date and time", exact=True)
+    expect(switch).to_be_checked()
+    pg.fill("#toolFilter", "get_datetime")
+    expect(pg.locator("#toolMatches")).to_have_text("1 tool")
+    with pg.expect_response("**/api/tools/get_datetime"):
+        switch.click()
+    expect(switch).to_be_enabled()
+    expect(general).to_contain_text("3 of 4 on")
+    assert not next(t for t in s.get("/api/tools").json()["tools"] if t["name"] == "get_datetime")["enabled"]
+    pg.route("**/api/tools/get_datetime", lambda r: r.fulfill(status=503, json={"detail": "Try again later"}))
+    switch.click()
+    expect(pg.locator("dialog.alert")).to_contain_text("Try again later")
+    answer_question(pg, "OK")
+    expect(switch).not_to_be_checked()
+    expect(general).to_contain_text("3 of 4 on")
+    pg.fill("#toolFilter", "")
+    expect(pg.locator('.trow:has-text("get_datetime")')).to_be_hidden()
+    expect(pg.locator('.trow:has-text("find_files")')).to_be_visible()
+    assert not pg.evaluate("toolsPanel.scrollWidth > toolsPanel.clientWidth") and not pg.errors
+
+
+def test_web_search_failure_retries_without_hiding_tools(browser, make_server):
+    pg, expect = page(browser, make_server("--model", "echo")), sync_api.expect
+    ready(pg)
+    setting(pg, "#toolsBtn")
+    expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
+    pg.route("**/app/v1/search", lambda r: r.fulfill(status=503, json={"detail": "Search offline"}), times=1)
+    pg.evaluate("loadWebIndex()")
+    expect(pg.locator("#webLoad")).to_contain_text("Search offline")
+    expect(pg.locator("#braveStatus")).to_have_text("Unavailable")
+    expect(pg.locator("#toolsList .trow").first).to_be_visible()
+    pg.click("#webSearch summary")
+    expect(pg.locator("#webBackup")).to_be_hidden()
+    pg.click("#webLoad button")
+    expect(pg.locator("#webLoad")).to_be_hidden()
+    expect(pg.locator("#braveStatus")).to_have_text("DuckDuckGo")
+    expect(pg.locator("#webSearch summary")).to_be_focused()
+    expect(pg.locator("#webBackup")).to_be_checked()
+    assert not pg.errors
+
+
 def test_admin_web_key_requires_explicit_changes(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s, width=375)
@@ -3663,7 +3726,7 @@ def test_admin_web_key_requires_explicit_changes(browser, make_server):
 
 
 def test_an_admin_builds_the_web_index(browser, make_server):
-    from fake_sites import Site, html
+    from fakes.fake_sites import Site, html
     site = Site({"/": html("Llama news", links=[("/release", "llama.cpp b12345")]), "/release": html("llama.cpp release", "It is out.")})
     s = make_server("--model", "echo", env={"LLM_CRAWL_PAUSE": "0", "LLM_TOP_LIST": "http://127.0.0.1:9/none", "LLM_FETCH_ALLOW_PRIVATE": site.host, "LLM_WIKIPEDIA_DUMPS": "http://127.0.0.1:9"})
     pg, expect = page(browser, s, width=390), sync_api.expect
@@ -3672,9 +3735,16 @@ def test_an_admin_builds_the_web_index(browser, make_server):
         setting(pg, "#toolsBtn")
         pg.click("#webSearch summary")
         expect(pg.locator("#webIndex")).to_be_hidden()
+        expect(pg.locator("#webSpeedText")).to_contain_text("25 GB")
+        pg.select_option("#webSpace", "2")
+        pg.select_option("#webSpeed", "slow")
+        expect(pg.locator("#webSpeedText")).to_contain_text("5 GB")
+        before = s.get("/api/search").json()
+        assert before["max_gb"] == 5 and before["speed"] == "normal" and not before["wide"]
         pg.click("#webBuild")
         expect(pg.locator("#braveStatus")).to_have_text("Own index, then DuckDuckGo")
-        assert s.get("/api/search").json()["wide"] and s.get("/api/search").json()["languages"] == ["en"]
+        built = s.get("/api/search").json()
+        assert built["wide"] and built["languages"] == ["en"] and built["max_gb"] == 2 and built["speed"] == "slow"
         assert pg.input_value("#webWikipedia") == "simple"      # the small one. All of English is only read when somebody writes "en"
         expect(pg.locator("#webWikipediaText")).to_contain_text("simple: Wikipedia's file can't be reached", timeout=20000)
         pg.fill("#webWikipedia", "vi, english")

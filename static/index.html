@@ -415,41 +415,45 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
       <form id="braveForm" hidden>
         <details id="webSearch" class="more">
           <summary class="row">Web search<span class="value" id="braveStatus" role="status"></span></summary>
-          <section class="cells" id="webStart" hidden>
-            <button id="webBuild" class="row action" type="button">Build your own web index</button>
-          </section>
-          <p class="note" id="webStartHint" hidden>This server then reads Wikipedia and visits websites, starting with the most visited ones, and
-            answers from their pages first. It uses up to 5 GB of disk space, and downloads up to 25 GB a day. You can change both.</p>
-          <div id="webIndex" hidden>
-            <p class="note" id="webState" role="status"></p>
+          <div id="webOptions" hidden>
+            <p class="note" id="webStartHint" hidden>Choose limits before building your index. This server will read Wikipedia and visit popular websites, then search those pages first.</p>
+            <p class="note" id="webState" role="status" hidden></p>
             <section class="cells">
-              <label class="row"><span>Visit websites<small>Off keeps the index as it is. It still answers.</small></span><input type="checkbox" class="switch" id="webVisits"></label>
-              <label class="row"><span>Include the wider web<small id="webWideText">The most visited websites, a few pages of each</small></span><input type="checkbox" class="switch" id="webWide"></label>
-              <label class="row"><span>Languages<small>Of the wider web. Empty means all.</small></span><input id="webLanguages" placeholder="vi, en" maxlength="80" autocapitalize="off" spellcheck="false"></label>
-              <label class="row"><span>Wikipedia<small id="webWikipediaText"></small></span><input id="webWikipedia" placeholder="vi, simple" maxlength="80" autocapitalize="off" spellcheck="false" aria-describedby="webWikipediaHint"></label>
               <label class="row"><span>Disk space</span><select id="webSpace"><option value="1">1 GB</option><option value="2">2 GB</option><option value="5">5 GB</option><option value="10">10 GB</option><option value="20">20 GB</option><option value="50">50 GB</option><option value="100">100 GB</option><option value="200">200 GB</option></select></label>
               <label class="row"><span>Speed<small id="webSpeedText"></small></span><select id="webSpeed"><option value="slow">Slow</option><option value="normal">Normal</option><option value="fast">Fast</option></select></label>
-              <label class="row stack"><span>Contact for websites</span><input id="webContact" placeholder="Optional" maxlength="150" autocapitalize="off" spellcheck="false" aria-describedby="webContactHint"></label>
+              <button id="webBuild" class="row action" type="button" hidden>Build your own web index</button>
             </section>
-            <p class="note" id="webWikipediaHint">Wikipedia answers most questions about facts. Vietnamese (vi) takes up to 3 GB of the disk space, Simple English (simple) 0.7 GB and English (en) 50 GB.</p>
-            <p class="note" id="webContactHint">Some websites only let programs in that name an e-mail or web address. Every visited website can read it.</p>
-            <h3>Websites to read in depth</h3>
-            <div class="cells" id="webSites"></div>
-            <section class="cells"><button id="webAdd" class="row action" type="button">Add a website</button></section>
+            <div id="webIndex" hidden>
+              <section class="cells">
+                <label class="row"><span>Visit websites<small>Off keeps the index as it is. It still answers.</small></span><input type="checkbox" class="switch" id="webVisits"></label>
+                <label class="row"><span>Include the wider web<small id="webWideText">The most visited websites, a few pages of each</small></span><input type="checkbox" class="switch" id="webWide"></label>
+                <label class="row"><span>Languages<small>Of the wider web. Empty means all.</small></span><input id="webLanguages" placeholder="vi, en" maxlength="80" autocapitalize="off" spellcheck="false"></label>
+                <label class="row"><span>Wikipedia<small id="webWikipediaText"></small></span><input id="webWikipedia" placeholder="vi, simple" maxlength="80" autocapitalize="off" spellcheck="false" aria-describedby="webWikipediaHint"></label>
+                <label class="row stack"><span>Contact for websites</span><input id="webContact" placeholder="Optional" maxlength="150" autocapitalize="off" spellcheck="false" aria-describedby="webContactHint"></label>
+              </section>
+              <p class="note" id="webWikipediaHint">Wikipedia answers most questions about facts. Vietnamese (vi) takes up to 3 GB of the disk space, Simple English (simple) 0.7 GB and English (en) 50 GB.</p>
+              <p class="note" id="webContactHint">Some websites only let programs in that name an e-mail or web address. Every visited website can read it.</p>
+              <h3>Websites to read in depth</h3>
+              <div class="cells" id="webSites"></div>
+              <section class="cells"><button id="webAdd" class="row action" type="button">Add a website</button></section>
+            </div>
+            <h3 id="webBackupTitle">Search engine</h3>
+            <section class="cells">
+              <label class="row" id="webBackupRow"><span>Ask <span id="webBackupName">DuckDuckGo</span><small>Off means that no search leaves this server.</small></span><input type="checkbox" class="switch" id="webBackup"></label>
+              <label class="row stack"><span>Brave Search API key</span>
+                <input id="braveKey" type="password" autocomplete="off" aria-describedby="braveHint"></label>
+              <button id="braveSave" class="row action" type="submit" disabled>Save key</button>
+              <button id="braveRemove" class="row action danger" type="button" hidden>Remove saved key</button>
+            </section>
+            <p class="note" id="braveHint">With a Brave key, Brave Search takes the place of DuckDuckGo for everyone with web access.</p>
           </div>
-          <h3 id="webBackupTitle">Search engine</h3>
-          <section class="cells">
-            <label class="row" id="webBackupRow"><span>Ask <span id="webBackupName">DuckDuckGo</span><small>Off means that no search leaves this server.</small></span><input type="checkbox" class="switch" id="webBackup"></label>
-            <label class="row stack"><span>Brave Search API key</span>
-              <input id="braveKey" type="password" autocomplete="off" aria-describedby="braveHint"></label>
-            <button id="braveSave" class="row action" type="submit" disabled>Save key</button>
-            <button id="braveRemove" class="row action danger" type="button" hidden>Remove saved key</button>
-          </section>
-          <p class="note" id="braveHint">With a Brave key, Brave Search takes the place of DuckDuckGo for everyone with web access.</p>
         </details>
+        <div class="cells" id="webLoad" hidden></div>
       </form>
       <h3>Tools</h3>
-      <p class="note">Chat automatically offers the model every enabled tool the user may access. Choose what a member or a role may use in Users.</p>
+      <p class="note">Switch tools on or off for everyone. Manage individual access in Users.</p>
+      <input id="toolFilter" type="search" placeholder="Find a tool by name or ID" aria-label="Find a tool by name or ID" autocomplete="off" spellcheck="false" hidden>
+      <div id="toolMatches" role="status" class="hint" hidden></div>
       <div id="toolsList" class="cells"></div>
       <p class="note">Apps can request these tools with <code>server_tools</code>. Add your own: put a Python file in the tools folder
         (see README.txt there), then press Reload. Plugins run in separate workers with the server’s privileges. Only add files you trust.</p>

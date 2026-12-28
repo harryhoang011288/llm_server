@@ -176,7 +176,6 @@ async function loadServerSettings() {
       box.textContent = "Performance controls are unavailable for this engine.";
     }
     showBraveKey(j.brave_key_set);
-    loadWebIndex();
   } catch (e) {
     if (request === settingsRequest) settingsLoading("Could not load settings. " + e.message, true);
   }
