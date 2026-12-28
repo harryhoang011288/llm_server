@@ -9,7 +9,8 @@ ENOUGH = 1500           # characters after the title: its menus, which stand bef
 ROW = 5000              # characters of HTML: a longer table row is the layout of a page, not data
 _TAG_NAME = re.compile(r"/?[a-z][a-z0-9]*", re.I)
 _SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
-            ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
+            ("script", "style", "noscript", "svg", "head", "nav", "footer", "form", "select")}
+_HEADING = re.compile(r"<h1\b", re.I)
 _NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
 _ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
 
@@ -45,9 +46,9 @@ def html_to_text(html: str, main: bool = False) -> str:
             title = len(out)
         if name in _SKIPPED and name not in unclosed:
             close = _SKIPPED[name].search(html, pos)
-            if close:
+            if close and not (name == "form" and (close.start() - pos > len(html) / 3 or _HEADING.search(html, pos, close.start()))):
                 pos = close.end()
-            else:
+            else:       # it never ends, or all of the page is in this form, as ASP.NET makes them
                 unclosed.add(name)
         if name == "tr" or name == "/tr":
             out.append("\n")

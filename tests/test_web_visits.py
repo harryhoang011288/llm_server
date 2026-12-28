@@ -15,6 +15,7 @@ from test_web_index import crawl, found, pages, put, web  # noqa: E402, F401
 from llmserver import robots, selfcheck, web_answers, web_crawler, web_scripts, web_settings, websearch  # noqa: E402
 from llmserver.web_index import KNOWN, OUT, READ, UNKNOWN, USED, WIDE, WebIndex  # noqa: E402
 from llmserver.web_pages import Entry, Page  # noqa: E402
+from llmserver.web_text import page_text  # noqa: E402
 
 NOW = "%a, %d %b %Y %H:%M:%S GMT"
 TEXT = "Something that people read here. " * 9
@@ -265,3 +266,40 @@ def test_rules_that_were_not_read_are_no_refusal():
     assert not robots.NOTHING.allow("https://a.org/") and not robots.NOTHING.allow("https://a.org/x?y=1")
     everything = robots.parse("User-agent: *\nDisallow: /")
     assert everything != robots.NOTHING and not everything.allow("https://a.org/x")
+
+
+def test_two_parts_of_one_website_take_turns(tmp_path, monkeypatch):
+    """The first part got every visit until it was read to its end, a day for a long documentation."""
+    monkeypatch.setattr(web_crawler, "PAUSE", .05)
+    index = WebIndex(str(tmp_path))
+    index.set_sites([{"url": f"https://docs.org/{part}/", "size": "medium"} for part in ("css", "html", "js")])
+    crawler, given = web_crawler.Crawler(index, threading.Event()), []
+    crawler.sites = index.sites()
+    for site in crawler.sites:
+        index.add_known(site["id"], [Entry(f"{site['url']}{n}") for n in range(9)], 1)
+    while len(given) < 12:
+        if work := crawler.next_work():
+            given.append(work[1]["id"])
+            crawler.put_off(work[3][0], 0, time.time() + 99)
+        time.sleep(.01)
+    assert {given.count(s["id"]) for s in crawler.sites} == {4}
+
+
+@pytest.mark.parametrize("page,wanted,unwanted", [
+    # ASP.NET puts all of a page into a form, with the state of the page at its start.
+    (f'<body><form method="post" id="aspnetForm"><input type="hidden" name="__VIEWSTATE" value="{"x" * 900}"><div>Menu</div><h1>Bảng lương</h1><p>{TEXT * 6}</p></form></body>', TEXT.strip(), "Menu"),
+    (f'<body><form id="form1"><div>{TEXT * 3}</div></form><p>The foot of the page</p></body>', TEXT.strip(), "VIEWSTATE"),
+    (f'<body><form action="/search"><label>Search this website</label><select><option>All countries</select></form><h1>News</h1><p>{TEXT * 6}</p></body>', TEXT.strip(), "Search this website"),
+    (f'<body><h1>News</h1><p>{TEXT * 6}</p><form><p>Leave your address and get our letter every week</p></form></body>', TEXT.strip(), "Leave your address"),
+    (f'<body><h1>News</h1><p>{TEXT * 6}</p><select><option>Albania<option>Algeria</select></body>', TEXT.strip(), "Algeria"),
+])
+def test_text_in_a_form(page, wanted, unwanted):
+    text = page_text(page)
+    assert wanted in text and unwanted not in text
+
+
+def test_a_page_of_forms_takes_no_time():
+    began = time.monotonic()
+    page_text("<form>" * 200_000 + "<p>Text</p></form>")
+    page_text("<form><h1>" * 100_000 + "</form>" * 100_000)
+    assert time.monotonic() - began < 3

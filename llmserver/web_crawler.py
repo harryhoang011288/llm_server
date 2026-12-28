@@ -104,7 +104,8 @@ class Crawler:
         self.ready = {}         # host -> when it may be visited again
         self.busy = set()       # websites, and hosts of the wider web, with a visit under way
         self.turn = {}          # website -> number of visits so far
-        self.idle = {}          # website -> when to look for work there again
+        self.idle = {}          # website -> when to look for work there again, and
+        self.last = {}          # when it last had some
         self.waiting = deque()  # the next pages of the wider web, and
         self.queued = set()     # what is in there
         self.same = Counter()   # host -> pages there that were the same without what follows the "?" of their address
@@ -188,7 +189,8 @@ class Crawler:
     def next_work(self):
         """(what is busy with it, website, what to do, its arguments), or None. Chosen websites come before the wider web."""
         now, wide = time.time(), None
-        for site in sorted(self.sites, key=lambda s: self.idle.get(s["id"], 0)):
+        # Two parts of one website share its pauses: the one that has waited for longer goes first.
+        for site in sorted(self.sites, key=lambda s: (self.idle.get(s["id"], 0), self.last.get(s["id"], 0))):
             if site["gone"]:
                 if site["id"] not in self.busy:
                     return site["id"], site, self.clear
@@ -227,8 +229,8 @@ class Crawler:
             host = urlsplit(work[1][0] if work[0] == self.read_list else work[1][1]).netloc
             wait = max(self.ready.get(host, 0), self.index.host(host)[2])
             if wait <= now:
-                self.ready[host] = now + PAUSE
-                self.idle[sid] = now + PAUSE
+                self.ready[host] = self.idle[sid] = now + PAUSE
+                self.last[sid] = now
                 return work
             self.idle[sid] = min(wait, now + 5)
             return None
