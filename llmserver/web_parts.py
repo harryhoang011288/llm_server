@@ -10,12 +10,13 @@ from . import state as shared
 from .embeddings import prefixes
 from .web_ranking import joined, pieces, read_query, tokens, worth
 
-COMPARED = 48       # pieces that the embedding model reads
+COMPARED = 32       # pieces that the embedding model reads
 AT_ONCE = 8         # in one call
 SECONDS = 1.5       # after which it starts no other call. What it hasn't read keeps the points of its words
 LONGEST = 3         # seconds until the search goes on without it
 MEANING = 8         # how much more than words the meaning counts (a cosine is between 0 and 1)
-PLACE = .15         # points that a page loses for each better result before it
+PLACE = .1          # points that a page loses for each better result before it
+NEXT = .5           # points that a piece gets when the one before it is chosen
 LEAST = 120         # characters: a shorter rest of the room stays empty
 
 
@@ -49,14 +50,16 @@ def choose(questions: List[str], pages: Dict[int, dict], room: int, embed: Optio
             least = min(sims.values())
             for piece in mine:
                 mine[piece] += MEANING * sims.get(piece, least)
-    chosen, left, turns = {}, room, [iter(sorted(mine, key=mine.get, reverse=True)) for mine in points]
-    while left >= LEAST and turns:
-        turn = turns.pop(0)
-        piece = next((p for p in turn if p not in chosen), None)
-        if piece:
-            chosen[piece] = min(piece.end, piece.start + left - 3)
-            left -= chosen[piece] - piece.start + 3
-            turns.append(turn)
+    after = {(p.page, p.start): p for p in found}
+    chosen, left, turn = {}, room, 0
+    while left >= LEAST and len(chosen) < len(found):
+        mine = points[turn % len(points)]
+        piece = max((p for p in mine if p not in chosen), key=mine.get)
+        chosen[piece] = min(piece.end, piece.start + left - 3)
+        left, turn = left - (chosen[piece] - piece.start + 3), turn + 1
+        # A table or a list goes on in the next piece, which may have none of the question's words.
+        if (more := after.get((piece.page, piece.end))) and more not in chosen:
+            mine[more] += NEXT
     return {i: joined(page["text"], [(p.start, end) for p, end in chosen.items() if p.page == i])
             for i, page in pages.items() if any(p.page == i for p in chosen)}
 

@@ -1,0 +1,17 @@
+# Questions whose answer is a list or a table: question, then its entries. What counts is how many of them the model gets to read.
+list	Premier League table 2025-26 final standings	Arsenal|Aston Villa|Bournemouth|Brentford|Brighton|Burnley|Chelsea|Crystal Palace|Everton|Fulham|Leeds|Liverpool|Manchester City|Manchester United|Newcastle|Nottingham|Sunderland|Tottenham|West Ham|Wolv
+list	planets of the solar system in order from the sun	Mercury|Venus|Earth|Mars|Jupiter|Saturn|Uranus|Neptune
+list	list of G20 countries	Argentina|Australia|Brazil|Canada|China|France|Germany|India|Indonesia|Italy|Japan|Mexico|Russia|Saudi Arabia|South Africa|Korea|re:t[uü]rk|United Kingdom|United States
+list	ASEAN member states	Brunei|Cambodia|Indonesia|Laos|Malaysia|Myanmar|Philippines|Singapore|Thailand|Vietnam|re:timor
+list	FIFA World Cup winners by year	Uruguay|Italy|Germany|Brazil|England|Argentina|France|Spain|1930|1934|1938|1950|1954|1958|1962|1966|1970|1974|1978|1982|1986|1990|1994|1998|2002|2006|2010|2014|2018|2022
+list	federal holidays 2026 USA	re:new year|re:martin luther|re:washington|re:presid|re:memorial|re:juneteenth|re:independence|re:labor|re:columbus|re:veterans|re:thanksgiving|re:christmas
+list	first 20 elements of the periodic table	Hydrogen|Helium|Lithium|Beryllium|Boron|Carbon|Nitrogen|Oxygen|Fluorine|Neon|Sodium|Magnesium|re:alumini|Silicon|Phosphorus|re:sul(f|ph)ur|Chlorine|Argon|Potassium|Calcium
+list	T-SQL date and time data types	datetime2|datetimeoffset|smalldatetime|re:\bdatetime\b|re:\bdate\b|re:\btime\b
+list	HTTP status codes 4xx list	400|401|403|404|405|406|408|409|410|411|412|413|414|415|429
+list	Python string methods list	capitalize|casefold|center|count|encode|endswith|find|format|index|isalnum|isdigit|join|lower|replace|split|strip|title|upper|zfill
+list	lịch nghỉ lễ tết năm 2027	re:tet duong lich|re:tet nguyen dan|re:gio to|30/4|1/5|re:quoc khanh
+list	giá xăng dầu hôm nay	re:ron ?95|re:e5|re:diesel|re:dau hoa|re:ma(zut|dut)
+list	giá vàng hôm nay SJC DOJI PNJ	SJC|DOJI|PNJ|re:nhan|re:mua|re:ban ra
+list	biểu thuế thu nhập cá nhân lũy tiến từng phần	5%|10%|15%|20%|25%|30%|35%
+list	các tỉnh thành sau sáp nhập 2025	Hà Nội|Hồ Chí Minh|Đà Nẵng|Hải Phòng|Cần Thơ|Huế|Quảng Ninh|Thanh Hóa|Nghệ An|Hà Tĩnh|Lạng Sơn|Cao Bằng|Điện Biên|Lai Châu|Sơn La|Gia Lai|Đắk Lắk|Lâm Đồng|Đồng Nai|Tây Ninh|An Giang|Cà Mau|Vĩnh Long|Đồng Tháp|Khánh Hòa|Quảng Trị|Quảng Ngãi|Ninh Bình|Hưng Yên|Bắc Ninh|Phú Thọ|Thái Nguyên|Tuyên Quang|Lào Cai
+list	các vị vua triều Nguyễn	Gia Long|Minh Mạng|Thiệu Trị|Tự Đức|Dục Đức|Hiệp Hòa|Kiến Phúc|Hàm Nghi|Đồng Khánh|Thành Thái|Duy Tân|Khải Định|Bảo Đại
