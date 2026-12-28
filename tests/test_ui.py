@@ -2770,12 +2770,20 @@ def test_live_step_progress(browser, make_server):
     assert panel.locator("[data-state=done]").count() == 1
     assert panel.locator("[data-state=done] svg.stepBadge path").count() == 1
     assert panel.locator('[aria-label$=", Not done"]').count() == 1
-    spinner = panel.locator('[aria-label$=", In progress"] .stepBadge circle')
+    spinner = panel.locator('[aria-label$=", In progress"] .stepArc')
     assert spinner.evaluate("el => getComputedStyle(el).animationName") == "stepSpin"
+    assert panel.locator(".stepTrack").evaluate("el => 0 < getComputedStyle(el).opacity && getComputedStyle(el).opacity < 1")
     assert panel.locator('[aria-label$=", Done"]').count() == 1
     assert panel.locator("li:not([data-state=done]) svg.stepBadge path").count() == 0
-    assert panel.locator("[data-state=pending] svg.stepBadge circle").count() == 1
+    pending = panel.locator("[data-state=pending] svg.stepBadge circle")
+    assert pending.evaluate("el => getComputedStyle(el).strokeDasharray !== 'none' && getComputedStyle(el).fill === 'none'")
+    done, active, upcoming = panel.locator("li[data-state]").evaluate_all(
+        "rows => rows.map(row => getComputedStyle(row.querySelector('span')).color)")
+    assert done == upcoming != active
+    assert panel.locator('.stepBadge[aria-hidden="true"]').count() == 3
     assert all(not text for text in panel.locator(".stepBadge").all_text_contents())
+    pg.emulate_media(reduced_motion="reduce")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "none"
     assert pg.inner_text("#replyStatus") == "Check the release notes"
     pg.set_viewport_size({"width": 390, "height": 820})
     assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
@@ -2979,6 +2987,7 @@ def test_deep_progress_states_and_results(browser, make_server):
     }""")
     retry = pg.wait_for_selector('[data-state=retrying]')
     assert retry.get_attribute("aria-label").endswith(", In progress")
+    assert retry.query_selector(".stepArc")
     assert not retry.query_selector("small, .stepBadge path")
     pg.evaluate("nextPlanEvent()")
     retry = pg.wait_for_selector('[data-state=retrying]')
@@ -3084,12 +3093,15 @@ def test_completed_review_with_limited_evidence(browser, make_server):
     assert plan.locator('[aria-label$=", Done"] .stepBadge path').count() == 3
     last = plan.locator(":scope > ol > li").last
     assert last.locator(".stepBadge path").is_visible()
-    colors = last.evaluate("""li => ["circle", "path"].map(tag => {
-        const style = getComputedStyle(li.querySelector(tag));
-        return tag === "circle" ? style.fill : style.stroke;
-    })""")
-    assert colors in (["rgb(0, 122, 47)", "rgb(255, 255, 255)"],
-                      ["rgb(48, 209, 88)", "rgb(6, 37, 15)"])
+    for theme in ("dark", "light"):
+        pg.select_option("#theme", theme, force=True)
+        fill, tick, label, background = last.evaluate("""li => [
+            getComputedStyle(li.querySelector(".stepBadge circle")).fill,
+            getComputedStyle(li.querySelector(".stepBadge path")).stroke,
+            getComputedStyle(li.querySelector("span")).color,
+            getComputedStyle(li.closest(".taskPlan")).backgroundColor
+        ]""")
+        assert fill == label and tick == background and tick != fill
     last.locator("summary").click()
     assert "Missing citation" in last.inner_text()
     assert pg.evaluate("current.messages.at(-1).progress.at(-1).state") == "insufficient"

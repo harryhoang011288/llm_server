@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Answer plan now marks finished steps with a gray check, the current step with a rotating ring and upcoming steps with dashed circles. The ring stays still when you prefer reduced motion.
 - Removed Specialist mode and its extra analysis call. **Reply details** still shows plan steps, sources and answer checks. Older clients can still send `plan_specialists`, which the server ignores.
 - Read full sheet titles and starter prompts with larger text on small phones. Keyboard focus and selected sources are easier to see in both themes.
 - Search Settings by feature, including OCR, Voice and Brave, and return to the same results with Back.
