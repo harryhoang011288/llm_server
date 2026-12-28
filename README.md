@@ -1269,7 +1269,7 @@ the search goes on to Brave (with a key) or DuckDuckGo, and what the index had c
    then press **Build your own web index**. The server starts with a public
    list of the million most visited websites and reads a few pages of each, those in your browser's languages first.
 2. Under **Topics to read in depth**, switch on **Work in Vietnam** or **Programming** if people ask about that. Each is a ready list of
-   websites, with up to 3,000 pages of each. The few pages that an index of the wider web has of a website often don't answer such questions.
+   websites, with up to 2,000 pages of each. The few pages that an index of the wider web has of a website often don't answer such questions.
 3. Under **Websites to read in depth**, add the ones that you often need answers from, such as a newspaper, the documentation of
    your tools or your supplier. Their news is in the index within half an hour if they have a feed. An address with a path, such as
    `docs.python.org/3/`, takes only what is below it.

@@ -45,11 +45,11 @@ def register(app, deps):
                 sites[row["url"]] = row
         read, known = (sum(n[i] for n in counted[1].values()) for i in (0, 1))
         topics = []
-        for topic, (title, about, _) in web_topics.TOPICS.items():
-            urls, on = [s["url"] for s in web_topics.websites([topic])], topic in now["topics"]
+        for name, topic in web_topics.TOPICS.items():
+            urls, on = topic.websites.split(), name in now["topics"]
             reads = [sites[url]["read"] for url in urls if on and url in sites]
-            topics.append({"id": topic, "title": title, "about": about, "on": on, "websites": urls, "read": sum(reads), "websites_read": sum(n > 0 for n in reads),
-                           "gb": round(len(urls) * SIZES[web_topics.SIZE][0] * web_topics.PAGE_KB / 1e6, 1)})
+            topics.append({"id": name, "title": topic.title, "about": topic.about, "on": on, "websites": urls, "read": sum(reads), "websites_read": sum(n > 0 for n in reads),
+                           "pages": topic.pages, "gb": round(topic.pages * web_topics.PAGE_KB / 1e6, 1)})
         chosen = {s["url"] for s in now["sites"]}
         return {**now, "sites": [s for url, s in sites.items() if url in chosen], "topic_lists": topics,
                 "wider_web": wide or None, "wikipedia_files": wikipedia, "read": read, "known": known, "bytes": web.bytes(),
