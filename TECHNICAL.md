@@ -1764,6 +1764,8 @@ where something is left out. Two queries take turns.
 2. Meaning: if the embedding model of the knowledge base is ready (§10), it reads the question and the 32 best pieces, 8 at a time. A
    piece that says the answer in other words, or in another language, moves up. After 1.5 s it starts no other call, and after 3 s the search
    goes on without it. So a busy model costs at most 3 s, and one that fails nothing.
+3. Order: the piece after a chosen one gets half a point. If the question wants a list ("G20 countries", "bảng xếp hạng", "giá vàng hôm nay")
+   and both are part of a table or list (four lines under 90 characters), it gets 5, so the list goes on to its end or the room's.
 
 | The text that the model gets has the answer | English (220 questions) | Vietnamese (100) |
 |---|---|---|
@@ -1772,11 +1774,15 @@ where something is left out. Two queries take turns.
 | By words and meaning (now) | 68% | 52% |
 | The full texts of all 6 pages, for comparison: 100,000 characters and more | 81% | 60% |
 
+On the pages of 173 real searches (December 2026; the ways were compared on the same questions) the text has the answer for 95% of 140
+questions, and 91% before. For 33 questions about a list it has 74% of the entries, and 61% before. Without the rule for lists it would
+have 65%, because no row of a table says what the question says.
+
 English: Natural Questions with 108,593 Wikipedia articles. Vietnamese: ViQuAD with 350,000 articles. More room helps little: with 6000
 characters Vietnamese comes to 53%, and 8 pages instead of 6 give the same. The model (bekko-embedding-v1-a25m, Q8) reads 32 pieces in
 0.9 s on 3 processor cores.
 
-A number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text as the model. `html_to_text(main=True)` starts at the title (`<h1>`) if at least 1500 characters follow, or
+A number at the cut is left out, because half of it would be a wrong one. The answer check gets the same text as the model. `html_to_text(main=True)` puts each row of a table on a line of its own ("1 | Hanoi | 31°"), and starts at the title (`<h1>`) if at least 1500 characters follow, or
 else at `<main>`, `<article>` or `role="main"`, because a page's first characters are often menus. It drops
 `script/style/nav/head/footer/form/svg`.
 

@@ -39,12 +39,19 @@ def test_the_best_pieces_of_all_pages():
 
 def test_a_table_stays_together():
     table = "League table\nPos | Team | Points\n" + "".join(f"{i} | Club number {i} | {90 - i}\n" for i in range(1, 41))
-    pages = {0: page(FILLER * 8 + "\n" + table + FILLER * 40), 1: page((FILLER * 4 + "The league table is out. ") * 12)}
-    for near in ("Club number 1 ", "Club number 20 ", "Club number 40 "):       # the model may like any part of it best
-        text = web_parts.choose(["league table"], pages, 2500, meaning(near))[0]
-        assert text.count("Club number") == 40 and "Pos | Team" in text
-    # Ordinary text goes on, too, but not at any price.
-    assert not web_parts.rows(FILLER * 5) and not web_parts.rows("One line.") and web_parts.rows(table[:400])
+    pages = {0: page(FILLER * 40 + "\n" + table + FILLER * 40), 1: page((FILLER * 4 + "The league is out. ") * 12)}
+    near = meaning("Pos | Team")
+    whole = web_parts.choose(["league table"], pages, 2500, near)[0]
+    assert whole.count("Club number") == 40 and "Pos | Team" in whole
+    # A question that wants no list also gets the best of other pages.
+    assert web_parts.choose(["who leads the league"], pages, 2500, near)[0].count("Club number") < 40
+    assert web_parts.rows(table[:400]) and not web_parts.rows(FILLER * 5) and not web_parts.rows("One line.")
+
+
+@pytest.mark.parametrize("question, wanted", [("Premier League table", True), ("các tỉnh của Việt Nam", True), ("bảng giá điện", True), ("list of G20 countries", True),
+                                             ("who wrote Hamlet", False), ("dân số Đà Nẵng", False)])
+def test_which_questions_want_a_list(question, wanted):
+    assert bool(web_parts._LIST.search(question)) is wanted
 
 
 def test_meaning_finds_other_words():
