@@ -106,6 +106,8 @@ def test_one_of_two_searches_is_refused(at_once, monkeypatch):
     monkeypatch.setattr(websearch, "search_ddg", ddg)
     got = websearch.web_search([{"q": q, "plain": q} for q in ("the weather on Mars", "price of a valve")])
     assert [r["source"] for r in got] == ["duckduckgo"] and "turned this search away" in got.missing
+    content, event = reads(got)
+    assert "Said by others" in content and "own web index" not in content and event["note"].startswith("One of the searches is missing: DuckDuckGo")
 
 
 def test_the_self_check_tells_an_admin(at_once):
@@ -116,7 +118,9 @@ def test_the_self_check_tells_an_admin(at_once):
     assert check()["status"] == "ok" and "answered 1 of 3" in check()["detail"]        # too few to say
     at_once.index.count_search("duckduckgo", "refused")
     assert check()["status"] == "warn" and "prove that it is a human" in check()["detail"] and "Brave" in check()["fix"]
-    assert check(False) is None
+    assert "only your own web index answers" in check()["detail"] and check(False) is None
+    at_once.index.set_sites([])
+    assert "found nothing" in check()["detail"]
     for _ in range(9):
         at_once.index.count_search("duckduckgo", "failed")
     assert check()["status"] == "warn" and "couldn't be reached" in check()["detail"]
