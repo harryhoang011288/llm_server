@@ -2,6 +2,8 @@
 // Step changes follow the chat stream. A revision replaces only future work.
 "use strict";
 const taskProgress = (() => {
+  const inProgress = state => state === "active" || state === "retrying";
+
   function indicator(state) {
     const ns = "http://www.w3.org/2000/svg";
     const icon = document.createElementNS(ns, "svg");
@@ -11,18 +13,23 @@ const taskProgress = (() => {
     const ring = document.createElementNS(ns, "circle");
     ring.setAttribute("cx", "12");
     ring.setAttribute("cy", "12");
-    ring.setAttribute("r", "10");
+    ring.setAttribute("r", inProgress(state) ? "8.5" : "10");
     icon.appendChild(ring);
     if (state === "done") {
       const path = document.createElementNS(ns, "path");
-      path.setAttribute("d", "M6.5 12.5l3.5 3.6 7.7-8");
+      path.setAttribute("d", "M7.5 12.5l3.5 3.7 6-8.4");
       icon.appendChild(path);
+    } else if (inProgress(state)) {
+      const arc = ring.cloneNode();
+      ring.setAttribute("class", "stepTrack");
+      arc.setAttribute("class", "stepArc");
+      icon.appendChild(arc);
     }
     return icon;
   }
   const history = new WeakMap();
   const expandedSteps = new WeakSet();
-  const running = row => row.state === "active" || row.state === "retrying";
+  const running = row => inProgress(row.state);
   const available = row => running(row) || row.state === "pending";
   const local = tool => ["answer", "prepare", "verify"].includes(tool);
   const human = tool => lookupWords[tool]?.name || {answer:"Answer", verify:"Check", prepare:"Prepare"}[tool] || tool.replaceAll("_", " ");
