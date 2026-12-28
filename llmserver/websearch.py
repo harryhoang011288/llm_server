@@ -43,11 +43,12 @@ _TAG_NAME = re.compile(r"/?[a-z][a-z0-9]*", re.I)
 _SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
             ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
 _NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
+ROW = 5000            # characters of HTML: a longer table row is the layout of a page, not data
 _ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
 
 
 def html_to_text(html: str, main: bool = False) -> str:
-    """The readable text of a page; with main, only from where its content starts: at the title (<h1>), or
+    """The readable text of a page, with each row of a table on a line of its own; with main, only from where its content starts: at the title (<h1>), or
     else at the marked main part (menus come before them).
     One pass, never searching the same part twice: a regex such as <form.*?</form> takes minutes on a
     page of unclosed tags, and stops every other request meanwhile."""
@@ -55,14 +56,14 @@ def html_to_text(html: str, main: bool = False) -> str:
 
     def tidy(parts):
         text = re.sub(r"[ \t\r\f\v]+", " ", htmllib.unescape("".join(parts)))
-        return re.sub(r"\n\s*\n+", "\n", text).strip()
+        return re.sub(r"\n\s*\n+", "\n", re.sub(r"\n ?\| ", "\n", text)).strip()
 
-    out, pos, unclosed, begin, title = [], 0, set(), 0, 0
+    out, pos, unclosed, begin, title, row = [], 0, set(), 0, 0, 0
     while (start := html.find("<", pos)) >= 0:
         end = html.find(">", start)
         if end < 0:
             break
-        out.append(html[pos:start])
+        out.append(html[pos:start].replace("\n", " ") if start < row else html[pos:start])
         m = _TAG_NAME.match(html, start + 1, end)
         name = m.group().lower() if m else ""
         pos = end + 1
@@ -76,7 +77,13 @@ def html_to_text(html: str, main: bool = False) -> str:
                 pos = close.end()
             else:
                 unclosed.add(name)
-        out.append("\n" if _NEW_LINE.fullmatch(name) else " ")
+        if name == "tr" or name == "/tr":
+            out.append("\n")
+            row = html.find("</tr", pos, pos + ROW) if name == "tr" else 0
+        elif start < row:
+            out.append(" | " if name in ("td", "th") else " ")
+        else:
+            out.append("\n" if _NEW_LINE.fullmatch(name) else " ")
     out.append(html[pos:])
     for start, least in ((title, PAGES_TEXT // READ_PAGES), (begin, FULL_PAGE)):
         if start and len(text := tidy(out[start:])) >= least:

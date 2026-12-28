@@ -5,13 +5,30 @@ list	list of G20 countries	Argentina|Australia|Brazil|Canada|China|France|German
 list	ASEAN member states	Brunei|Cambodia|Indonesia|Laos|Malaysia|Myanmar|Philippines|Singapore|Thailand|Vietnam|re:timor
 list	FIFA World Cup winners by year	Uruguay|Italy|Germany|Brazil|England|Argentina|France|Spain|1930|1934|1938|1950|1954|1958|1962|1966|1970|1974|1978|1982|1986|1990|1994|1998|2002|2006|2010|2014|2018|2022
 list	federal holidays 2026 USA	re:new year|re:martin luther|re:washington|re:presid|re:memorial|re:juneteenth|re:independence|re:labor|re:columbus|re:veterans|re:thanksgiving|re:christmas
-list	first 20 elements of the periodic table	Hydrogen|Helium|Lithium|Beryllium|Boron|Carbon|Nitrogen|Oxygen|Fluorine|Neon|Sodium|Magnesium|re:alumini|Silicon|Phosphorus|re:sul(f|ph)ur|Chlorine|Argon|Potassium|Calcium
+list	first 20 elements of the periodic table	Hydrogen|Helium|Lithium|Beryllium|Boron|Carbon|Nitrogen|Oxygen|Fluorine|Neon|Sodium|Magnesium|re:alumini|Silicon|Phosphorus|re:sul[fp]h?ur|Chlorine|Argon|Potassium|Calcium
 list	T-SQL date and time data types	datetime2|datetimeoffset|smalldatetime|re:\bdatetime\b|re:\bdate\b|re:\btime\b
 list	HTTP status codes 4xx list	400|401|403|404|405|406|408|409|410|411|412|413|414|415|429
 list	Python string methods list	capitalize|casefold|center|count|encode|endswith|find|format|index|isalnum|isdigit|join|lower|replace|split|strip|title|upper|zfill
 list	lịch nghỉ lễ tết năm 2027	re:tet duong lich|re:tet nguyen dan|re:gio to|30/4|1/5|re:quoc khanh
-list	giá xăng dầu hôm nay	re:ron ?95|re:e5|re:diesel|re:dau hoa|re:ma(zut|dut)
+list	giá xăng dầu hôm nay	re:ron ?95|re:e5|re:diesel|re:dau hoa|re:ma[zd]ut
 list	giá vàng hôm nay SJC DOJI PNJ	SJC|DOJI|PNJ|re:nhan|re:mua|re:ban ra
 list	biểu thuế thu nhập cá nhân lũy tiến từng phần	5%|10%|15%|20%|25%|30%|35%
 list	các tỉnh thành sau sáp nhập 2025	Hà Nội|Hồ Chí Minh|Đà Nẵng|Hải Phòng|Cần Thơ|Huế|Quảng Ninh|Thanh Hóa|Nghệ An|Hà Tĩnh|Lạng Sơn|Cao Bằng|Điện Biên|Lai Châu|Sơn La|Gia Lai|Đắk Lắk|Lâm Đồng|Đồng Nai|Tây Ninh|An Giang|Cà Mau|Vĩnh Long|Đồng Tháp|Khánh Hòa|Quảng Trị|Quảng Ngãi|Ninh Bình|Hưng Yên|Bắc Ninh|Phú Thọ|Thái Nguyên|Tuyên Quang|Lào Cai
 list	các vị vua triều Nguyễn	Gia Long|Minh Mạng|Thiệu Trị|Tự Đức|Dục Đức|Hiệp Hòa|Kiến Phúc|Hàm Nghi|Đồng Khánh|Thành Thái|Duy Tân|Khải Định|Bảo Đại
+list	Best Picture Oscar winners by year 2010 to 2024	The King's Speech|The Artist|Argo|12 Years a Slave|Birdman|Spotlight|Moonlight|The Shape of Water|Green Book|Parasite|Nomadland|CODA|Everything Everywhere|Oppenheimer
+list	list of US presidents since 1950	Truman|Eisenhower|Kennedy|Johnson|Nixon|Ford|Carter|Reagan|Bush|Clinton|Obama|Trump|Biden
+list	top 10 most populous countries	India|China|United States|Indonesia|Pakistan|Nigeria|Brazil|Bangladesh|Russia
+list	tallest buildings in the world list	Burj Khalifa|Merdeka|Shanghai Tower|re:abraj al|Ping An|Lotte|One World Trade|re:guangzhou ctf|CITIC
+list	SQL Server versions and compatibility levels	2012|2014|2016|2017|2019|2022|110|120|130|140|150|160
+list	Python built-in exceptions list	ArithmeticError|AssertionError|AttributeError|EOFError|ImportError|IndexError|KeyError|KeyboardInterrupt|MemoryError|NameError|NotImplementedError|OSError|OverflowError|RuntimeError|StopIteration|SyntaxError|TypeError|ValueError|ZeroDivisionError
+list	CSS named colors list	aliceblue|antiquewhite|aquamarine|azure|beige|bisque|blanchedalmond|blueviolet|burlywood|cadetblue|chartreuse|chocolate|cornflowerblue|crimson
+list	Moon landing missions Apollo crewed list	Apollo 11|Apollo 12|Apollo 14|Apollo 15|Apollo 16|Apollo 17
+list	amino acids list with one letter codes	Alanine|Arginine|Asparagine|re:aspart|Cysteine|re:glutami|Glycine|Histidine|Isoleucine|Leucine|Lysine|Methionine|Phenylalanine|Proline|Serine|Threonine|Tryptophan|Tyrosine|Valine
+list	time zones in the United States	Eastern|Central|Mountain|Pacific|Alaska|Hawaii
+list	countries in the Schengen area	Austria|Belgium|Croatia|Czech|Denmark|Estonia|Finland|France|Germany|Greece|Hungary|Iceland|Italy|Latvia|Liechtenstein|Lithuania|Luxembourg|Malta|Netherlands|Norway|Poland|Portugal|Slovakia|Slovenia|Spain|Sweden|Switzerland
+list	các đời chủ tịch nước Việt Nam	Hồ Chí Minh|Tôn Đức Thắng|Trường Chinh|Võ Chí Công|Lê Đức Anh|Trần Đức Lương|Nguyễn Minh Triết|Trương Tấn Sang|Trần Đại Quang|Nguyễn Phú Trọng|Nguyễn Xuân Phúc|Võ Văn Thưởng|Tô Lâm|Lương Cường
+list	bảng xếp hạng V-League 2025-26	Nam Định|Hà Nội|Hải Phòng|re:cong an|re:the cong|Thanh Hóa|re:binh duong|Đà Nẵng|re:ninh binh|re:hoang anh gia lai|re:ha tinh
+list	các ngày lễ trong năm ở Việt Nam	re:tet duong lich|re:tet nguyen dan|re:gio to|30/4|1/5|re:quoc khanh|20/11|20/10|8/3
+list	mã vùng điện thoại các tỉnh	024|028|0236|0225|0292|0234
+list	các món ăn đặc sản Huế	re:bun bo|re:com hen|re:banh khoai|re:banh beo|re:banh nam|re:banh loc|re:che
+list	mức lương tối thiểu vùng 1 2 3 4	5.310.000|4.730.000|4.140.000|3.700.000

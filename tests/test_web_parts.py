@@ -37,6 +37,16 @@ def test_the_best_pieces_of_all_pages():
         assert all(part.strip(" …") in pages[i]["text"] for part in text.split(" … "))
 
 
+def test_a_table_stays_together():
+    table = "League table\nPos | Team | Points\n" + "".join(f"{i} | Club number {i} | {90 - i}\n" for i in range(1, 41))
+    pages = {0: page(FILLER * 8 + "\n" + table + FILLER * 40), 1: page((FILLER * 4 + "The league table is out. ") * 12)}
+    for near in ("Club number 1 ", "Club number 20 ", "Club number 40 "):       # the model may like any part of it best
+        text = web_parts.choose(["league table"], pages, 2500, meaning(near))[0]
+        assert text.count("Club number") == 40 and "Pos | Team" in text
+    # Ordinary text goes on, too, but not at any price.
+    assert not web_parts.rows(FILLER * 5) and not web_parts.rows("One line.") and web_parts.rows(table[:400])
+
+
 def test_meaning_finds_other_words():
     pages = {0: page("How tall is the tower? " + FILLER * 60), 1: page(FILLER * 40 + "It rises 324 metres above the ground. " + FILLER * 40)}
     question = ["how tall is the tower"]
