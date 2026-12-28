@@ -5,6 +5,7 @@ import math
 import re
 
 from .planning import request_text
+from .plan_rows import row_plan
 from .quality import plain_turn
 from .tool_schema import _metadata
 
@@ -141,6 +142,8 @@ def table_plan(messages, files, scope):
     if typed != raw and not (raw.startswith("<file ") and raw.rpartition("</file>")[2].strip() == typed):
         return
     text = " ".join(typed.split())
+    if _compatible(messages) and (plan := row_plan(text, files, scope)):
+        return plan
     if not 1 <= len(text) <= 600:
         return
     if match := _LOOKUP.fullmatch(text):

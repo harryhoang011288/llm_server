@@ -3756,3 +3756,24 @@ can flag a missing heading, length violation, missing figure or abrupt ending.
 It cannot replace prose that already streamed. Caller-selected continuation
 counts, explicit modes, custom formats, deliberate repetition, thinking and
 turns with tools or files retain their existing handling.
+
+### Spreadsheet row selection and calculation
+
+An automatic spreadsheet plan can separate a named source, simple filters,
+the requested calculation and the output format. For example, “In orders.csv,
+sum Units * Price where Region = West. Number only.” uses a real
+`analyze_table` read. The result retains typed cells internally only for
+complete reads with exact headers and no ambiguity warnings. The same tool
+dispatch, cancellation, schema and authorization rules apply as for a
+model-selected read. Filters stay on the read or follow an exact inner join.
+
+`plan_row_scope.py` binds the source and projection. `plan_rows.py` checks the
+arguments and combines complete results, including signed worksheet
+differences, one-to-one joins, ranking by group and single-row exclusions.
+The local path is bounded to 100 selected rows per read and 16 columns.
+Duplicate keys, unresolved ties, missing data, ambiguous numeric formats and
+truncated selections cannot certify a computed result. The row math, time
+and statistics modules support a limited set of explicit English and
+Vietnamese expressions, time windows and statistical operations. They never
+execute text from a question or a cell. An unfamiliar metric can still
+reach the writer with the selected rows and an unverified outcome.

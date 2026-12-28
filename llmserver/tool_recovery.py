@@ -89,6 +89,9 @@ class Recovery:
                     data["suggested_arguments"] = suggestion
                 data["hint"] = ("For a sum use operation=total, function=sum, column=<exact header>. "
                                 "Include file and sheet when specified.")
+                if args.get("where") and re.search(r"where|condition|filter", reason, re.I):
+                    data["hint"] = ("Keep the exact filters. Use where='Column = Value and Other != Exclusion' "
+                                    "with real headers and values. Do not retry without the filter.")
         else:
             data["action"] = ("Do not retry or guess. Ask the user which exact name to use." if ambiguous
                               else "Do not retry. Explain the failure and do not guess the result.")

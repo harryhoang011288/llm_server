@@ -36,6 +36,7 @@ from .plan_writing import prose
 from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
 from .plan_tables import table_plan
+from .plan_rows import RowPlan
 from .plan_roles import guide, paired_lookup, select_roles
 from .plan_evidence import converted_answer, missing_input, valid_output, valid_measurement
 from .quality import compact_model, plain_turn
@@ -623,7 +624,8 @@ class Reply:
         if self.steady or (self.free_choice and all(t.source in ("built-in", "documents") for t in offered)):
             offered.sort(key=lambda t: t.name)
         own = [t.definition() for t in self.lookups.values()] + \
-            [server_spec(t, [] if self.steady else self.routing_messages, self.ctx, self.scope) for t in offered]
+            [server_spec(t, [] if self.steady else self.routing_messages, self.ctx, self.scope,
+                         read_rows=isinstance(self.table, RowPlan)) for t in offered]
         if self.approved:
             allowed = set(plan_frame(self.approved)["plan_tools"]) - set(LOCAL)
             if allowed - {t["function"]["name"] for t in own}:
@@ -1024,7 +1026,14 @@ class Reply:
         self.recovery.closed.add("analyze_table")
         answer = self.table.answer()
         if answer is None:
-            self.check.missing.add("analyze_table")
+            if isinstance(self.table, RowPlan):
+                if self.table.measure:
+                    message = ("Không thể xác minh các dòng đã chọn, mã duy nhất hoặc dữ liệu cần tính."
+                               if re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold()) else
+                               "I could not verify all selected rows, unique keys or required values.")
+                    return (yield from self.local_answer(message, "insufficient"))
+            else:
+                self.check.missing.add("analyze_table")
         return (yield from self.local_answer(answer))
 
     def bound_calls(self, rnd, name, schemas, *inputs):
