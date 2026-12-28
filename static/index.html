@@ -24,6 +24,7 @@
 <!-- The page's icons. Use one with <svg class="icon"><use href="#i-name"/></svg>, or icon("name") in a script.
      A button or menu item that has words gets none. -->
 <svg id="icons" aria-hidden="true">
+  <symbol id="i-assistant" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-1a8 6 0 0 1 16 0v1Z"/></symbol>
   <symbol id="i-sidebar" viewBox="0 0 24 24"><path d="M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5ZM9.5 4.5v15"/></symbol>
   <symbol id="i-compose" viewBox="0 0 24 24"><path d="M11 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13M10 14l.7-3.2 8.2-8.2a1.4 1.4 0 0 1 2 0l.5.5a1.4 1.4 0 0 1 0 2l-8.2 8.2Z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><path d="M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15.3 15.3 20 20"/></symbol>
@@ -149,18 +150,22 @@
         <button id="cancelEdit" type="button" title="Cancel edit (Esc)">Cancel</button>
       </div>
       <div id="attachments"></div>
+      <div id="sourceScope" role="status"></div>
       <div id="voiceStatus" role="status"></div>
-      <textarea id="input" rows="1" aria-label="Message" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
+      <textarea id="input" rows="1" aria-label="Message" aria-describedby="sourceScope" placeholder="Ask anything…" title="Enter to send, Shift+Enter for a new line"></textarea>
       <div class="tools">
         <button id="attachBtn" class="round" type="button" title="Attach files (PDF, Word, Excel, text, code) or images. You can also paste or drop them." aria-label="Attach files"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
         <input id="fileInput" type="file" multiple hidden
                accept="image/*,.pdf,.docx,.pptx,.xlsx,.xlsm,.txt,.md,.markdown,.csv,.tsv,.json,.jsonl,.xml,.html,.htm,.yaml,.yml,.log,.ini,.cfg,.conf,.toml,.py,.js,.ts,.jsx,.tsx,.java,.kt,.swift,.c,.cc,.cpp,.h,.hpp,.m,.cs,.go,.rs,.rb,.php,.pl,.lua,.r,.sh,.ps1,.bat,.sql,.css,.scss,.tex,.rst,.srt">
         <input id="photoInput" type="file" accept="image/*" multiple hidden>
         <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
-        <button id="docs" class="pill" type="button" aria-pressed="false"
-                title="Docs: the model may search your knowledge base (uploaded documents)"></button>
+        <button id="docs" class="pill" type="button" aria-pressed="false" aria-expanded="false" aria-controls="docsPop"
+                title="Choose saved documents to search">Docs</button>
         <button id="sqlMode" class="pill" type="button" aria-pressed="false" hidden>SQL</button>
-        <label class="pill preset" title="Assistant: a saved preset with its own instructions"><select aria-label="Assistant" id="assistant"></select></label>
+        <div class="pill preset">
+          <select aria-label="Assistant" id="assistant"></select>
+          <span aria-hidden="true">Assistant</span><svg class="icon" aria-hidden="true"><use href="#i-assistant"/></svg>
+        </div>
         <button aria-label="Voice input" id="micBtn" class="round" type="button" aria-pressed="false" aria-describedby="voiceStatus" hidden
                 title="Speak instead of typing (press again to stop). Your browser turns speech into text; Chrome and Edge use their makers' online speech service for this."><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
         <button id="send" class="primary" type="submit">Send</button>
@@ -172,7 +177,7 @@
   <button type="button" class="round glass" aria-label="Close preview" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
   <img alt="Attached image">
 </dialog>
-<div id="docsPop" class="menu" hidden></div>
+<div id="docsPop" class="menu" role="group" aria-label="Document search" hidden></div>
 <div id="printView"></div>
 
 <!-- Sheets. openSheet(id) and closeSheet(id) in app-sheets.js; [data-view] parts inside one are its pages. -->

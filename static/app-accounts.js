@@ -18,10 +18,10 @@ function applyPermissions() {
   hide($("accountAdvanced"), !admin && !browserKey);
   hide($("attachmentSettings"), !isAdmin() && !l.uploads);
   if ($("settings").open && $("settings").querySelector("[aria-current][hidden]")) openPane("general", false);
-  if (!isAdmin() && me) {
-    if (!l.docs) { docsOn = false; showDocs(); }
-    hide($("docs"), !l.docs);
-    hide($("attachBtn"), !l.uploads);
+  if (me) {
+    if (!isAdmin() && !l.docs) { docsOn = false; closeDocsPop(); showDocs(); }
+    hide($("docs"), !isAdmin() && !l.docs);
+    hide($("attachBtn"), !isAdmin() && !l.uploads);
   }
   const name = me?.user.username || "";
   hide($("accountBtn"), !me);

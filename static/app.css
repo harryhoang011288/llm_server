@@ -386,24 +386,35 @@ footer::before { content: ""; position: absolute; inset: -18px 14px 0 0; z-index
 #cancelEdit { font-size: inherit; color: var(--accent); }
 #input { display: block; width: 100%; min-height: 44px; max-height: 220px; padding: 10px 12px 6px; border-radius: 20px; background: none; outline: none; font-size: 1rem; line-height: 1.5; resize: none; }
 #form .tools { display: flex; align-items: center; gap: 4px; }
-#send { order: 9; margin-left: 4px; gap: 0; } /* The zero-size label still counts as a flex item. */
+#send { gap: 0; } /* The zero-size label still counts as a flex item. */
 #micBtn { margin-left: auto; }
 #micBtn[hidden] + #send { margin-left: auto; }
 .tools .round { width: max(var(--hit), 36px); height: max(var(--hit), 36px); color: var(--muted); }
-.tools .pill { display: inline-flex; align-items: center; min-width: 0; height: 34px; min-height: 34px; padding: 0 12px; border-radius: 999px; background: none; color: var(--muted); font-size: .875rem; font-weight: 500; }
-@media (pointer: coarse) { .tools .pill { height: 40px; min-height: 40px; } }
-@media (hover: hover) { .tools .pill:hover, .tools .round:hover:not(:disabled) { background: var(--fill); color: var(--text); } }
-#docs .st { overflow: hidden; max-width: 12em; margin-left: -6px; text-overflow: ellipsis; white-space: nowrap; }
-#docs[aria-pressed=false] .st { display: none; }
+.tools .pill { display: inline-flex; align-items: center; justify-content: center; min-width: var(--hit); min-height: max(var(--hit), 36px); padding: 0 10px; border-radius: 999px; background: none; color: var(--text); font-size: .875rem; font-weight: 500; }
+@media (hover: hover) { .tools button.pill:hover, .tools .round:hover:not(:disabled), #assistant:hover { background-color: var(--fill); } }
+#sourceScope { padding: 6px 12px 0; font-size: var(--small); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sourceScope:empty { display: none; }
+#docs, #sqlMode { flex: none; }
+#docs::after { content: ""; width: 6px; height: 6px; margin-bottom: 3px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
+#docs[aria-expanded=true]::after { rotate: 225deg; margin: 3px 0 0; }
 #docs[aria-pressed=true], #sqlMode[aria-pressed=true] { background: var(--user); color: var(--accent); }
 #form.sql #docs { display: none; }
-.preset { position: relative; }
-.preset:focus-within { outline: 2px solid var(--accent); }
-#assistant { height: 100%; min-height: 0; max-width: 150px; margin: 0 -12px; padding: 0 28px 0 12px; background-color: transparent; border-radius: 999px; font-weight: 500; outline: none; }
+.tools .preset { position: relative; container-type: inline-size; flex: 0 1 200px; padding: 0; justify-content: flex-start; }
+.preset :is(span, svg) { display: none; position: absolute; pointer-events: none; }
+#assistant { min-width: var(--hit); min-height: max(var(--hit), 36px); max-width: 100%; padding: 0 22px 0 6px; background-color: transparent; background-position: right 6px center; border-radius: 999px; font-weight: 500; }
+/* Retain the native picker when the microphone and SQL leave little room for its label. */
+@container (5.6rem <= width < 9.5rem) {
+  #assistant:has([value="default"]:checked) { width: 5.6rem; color: transparent; }
+  #assistant:has([value="default"]:checked) + span { display: block; left: 6px; }
+}
+@container (width < 5.6rem) {
+  #assistant { width: 100%; max-width: 50px; color: transparent; }
+  .preset .icon { display: block; left: 5px; }
+}
 #voiceStatus { padding-inline: 12px; color: var(--text); font-size: .875rem; }
 #voiceStatus:not(:empty)::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--err); margin-right: 6px; }
 #micBtn.on { background: var(--err); color: var(--bg); }
-#send { width: max(calc(var(--hit) - 4px), 36px); height: max(calc(var(--hit) - 4px), 36px); min-height: 0; padding: 0; flex: none; background: var(--text); color: var(--bg); font-size: 0; }
+#send { width: max(var(--hit), 36px); height: max(var(--hit), 36px); padding: 0; flex: none; background: var(--text); color: var(--bg); font-size: 0; }
 #send.primary { background: var(--tint); color: #fff; }
 #send::before { content: ""; width: 13px; height: 13px; border-radius: 3px; background: currentColor; }
 #send.primary::before { width: 20px; height: 20px; border-radius: 0; --arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19.5v-15M5.5 11 12 4.5 18.5 11'/%3E%3C/svg%3E"); -webkit-mask: var(--arrow) center / contain no-repeat; mask: var(--arrow) center / contain no-repeat; }
@@ -761,8 +772,9 @@ dialog.alert { width: min(320px, calc(100vw - 48px)); padding: 0; border: 0; bor
 }
 @media (max-width: 480px) {
   #appearance { display: none; }
-  #docs .st { max-width: 6em; }
-  #assistant { max-width: 126px; }
+  #form .tools { gap: 1px; }
+  #docs, #sqlMode { padding: 0 6px; }
+  #form:has(#sqlMode:not([hidden])) #docs::after { display: none; }
   .mrow { --inset: 14px; padding-inline: 14px; gap: 10px; }
   .card .v { font-size: 1.25rem; }
   .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }

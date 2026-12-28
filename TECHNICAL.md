@@ -2786,7 +2786,10 @@ give-up.
 ### 14.1 Structure
 
 `index.html` (markup), `app.css` and the `app-*.js` scripts (§3.2). Beside or over the chat: the
-sidebar (chats, search). Under it: the message box with its controls (attach, Docs, assistant, voice).
+sidebar (chats, search). The message box keeps attachments, Docs, SQL when available, the native assistant
+picker, voice and Send on one line. A container query shortens the assistant label when space is tight.
+The source line names the selected document collections. SQL mode temporarily replaces it and leaves
+the selection intact. The Docs menu loads collections on demand and closes on Done, Escape or leaving it.
 Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools and web search, Users, Apps and devices,
 Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
 

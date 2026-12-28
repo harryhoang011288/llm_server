@@ -89,6 +89,9 @@ from a partial answer.
 - Press **/** outside a text field to focus the composer, **Ctrl+K** to search
   chats, **Ctrl+Shift+O** to start a chat or **Ctrl+,** for Settings. On Mac, use **Cmd** for
   **Ctrl**. **Settings → General** lists them all, and you can change some.
+- Use the paperclip to attach files to one message. **Docs** searches saved collections across chats.
+  The message box shows the selected collections or **SQL Server tables only** when SQL mode is on.
+  Choose an assistant next to **Docs**. On small screens the person icon opens the same picker.
 - In **Settings**, choose your name for account security. **Chat** groups your preferences,
   **Tools and data** covers connected sources, and **Server** groups models, performance,
   users and connections. Find usage, diagnostics and version information under **Activity and support**.

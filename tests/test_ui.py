@@ -369,6 +369,10 @@ def test_member_sees_limited_page(browser, make_server):
     ready(pg)
     vis = {i: pg.is_visible("#" + i) for i in ("web", "thinking", "attachBtn", "docs")}
     assert vis == {"web": False, "thinking": False, "attachBtn": False, "docs": True}
+    pg.click("#docs")
+    sync_api.expect(pg.locator("#docsPop")).to_contain_text("Ask an admin for access")
+    assert not pg.is_visible("#docsPop .switch") and pg.locator("#docsPop button").all_inner_texts() == ["Done"]
+    pg.keyboard.press("Escape")
     setting(pg, "account")
     pg.wait_for_selector("#account:has-text('Signed in as maria')")  # filled in after Settings opens
     assert pg.is_hidden("#accountAdvanced")
@@ -1083,6 +1087,51 @@ def test_knowledge_page(browser, make_server, docs, tmp_path):
     pg.click("dialog.alert button:text-is('Stop following')")
     pg.wait_for_function("document.querySelector('#kbFolderText').textContent.startsWith('New and changed')")
     assert pg.locator("#kbDocs .n").count() == 1
+
+
+def test_composer_source_scope_and_recovery(browser, make_server):
+    s = make_server("--model", "echo")
+    ctx = browser.new_context(viewport={"width": 320, "height": 640}, has_touch=True, is_mobile=True)
+    pg, expect = page(browser, s, ctx=ctx), sync_api.expect
+    ready(pg)
+    pg.wait_for_function("myTools.length > 0")
+    pg.fill("#input", "Keep my draft")
+    pg.route("**/app/v1/kb", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+    pg.focus("#docs")
+    pg.keyboard.press("Enter")
+    expect(pg.locator("#docsPop button")).to_be_focused()
+    pg.keyboard.press("Enter")
+    expect(pg.locator("#docsPop")).to_contain_text("Open knowledge base")
+    assert not pg.is_visible("#docsPop .switch")
+    pg.click('#docsPop button:text-is("Done")')
+    expect(pg.locator("#docs")).to_be_focused()
+    assert pg.get_attribute("#docs", "aria-expanded") == "false"
+    for name in ["Annual reports", "Meetings"]:
+        s.post("/api/kb/collections", json={"name": name}).raise_for_status()
+    pg.click("#docs")
+    pg.check("#docsPop .switch")
+    expect(pg.locator("#sourceScope")).to_contain_text("All collections")
+    pg.uncheck('#docsPop .cols label:has-text("Meetings") input')
+    assert pg.get_attribute("#docs", "aria-expanded") == "true"
+    pg.keyboard.press("Escape")
+    expect(pg.locator("#sourceScope")).to_contain_text("Annual reports")
+    pg.evaluate("""() => {
+        myTools.push({name:"query_database"});
+        showSqlMode();
+        $("micBtn").hidden = false;
+        document.documentElement.style.fontSize = "21px";
+    }""")
+    assert pg.locator("#form .tools").evaluate("el => el.scrollWidth <= el.clientWidth")
+    for control in ["attachBtn", "docs", "sqlMode", "assistant", "micBtn", "send"]:
+        box = pg.locator("#" + control).bounding_box()
+        assert min(box["width"], box["height"]) >= 44, (control, box)
+    pg.select_option("#assistant", "coder")
+    assert pg.get_attribute("#assistant", "title") == "Coder"
+    pg.click("#sqlMode")
+    expect(pg.locator("#sourceScope")).to_have_text("SQL Server tables only")
+    pg.click("#sqlMode")
+    expect(pg.locator("#sourceScope")).to_contain_text("Annual reports")
+    assert pg.input_value("#input") == "Keep my draft" and not pg.errors
 
 
 def test_document_answer_has_citations(browser, make_server, docs):
