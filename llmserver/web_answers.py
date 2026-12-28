@@ -10,7 +10,7 @@ from .grounding import unaccented
 from .web_crawler import agent, rules_for, turned_away
 from .web_index import NoSites, WebIndex
 from .web_pages import read_page
-from .web_ranking import focus, read_query, tokens, windows
+from .web_ranking import read_query, tokens, windows
 from .websearch import FULL_PAGE, safe_get
 
 # The best page is enough with this score, if its title has so much of the question or it is that much before the next one.
@@ -98,11 +98,6 @@ class OwnSearch:
             return stored or page.about
         result["title"], result["published"] = page.title or result["title"], page.published or result.get("published")
         return page.text
-
-    @staticmethod
-    def parts(result: dict, text: str, room: int) -> str:
-        """What of a long page says something about the question."""
-        return focus(text, result["words"], room, result.get("weight"))
 
     def remember(self, results: List[dict]):
         """Has the crawler read what a question needed and the index only knew by name, or not at all."""
