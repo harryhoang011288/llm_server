@@ -10,12 +10,12 @@ from . import state as shared
 from .embeddings import prefixes
 from .web_ranking import joined, pieces, read_query, tokens, worth
 
-COMPARED = 48       # pieces that the embedding model reads
+COMPARED = 32       # pieces that the embedding model reads
 AT_ONCE = 8         # in one call
 SECONDS = 1.5       # after which it starts no other call. What it hasn't read keeps the points of its words
 LONGEST = 3         # seconds until the search goes on without it
 MEANING = 8         # how much more than words the meaning counts (a cosine is between 0 and 1)
-PLACE = .15         # points that a page loses for each better result before it
+PLACE = .1          # points that a page loses for each better result before it
 LEAST = 120         # characters: a shorter rest of the room stays empty
 
 

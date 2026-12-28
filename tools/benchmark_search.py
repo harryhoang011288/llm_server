@@ -3,6 +3,7 @@
   python tools/benchmark_search.py visit --folder data --minutes 60 --most 20000 --languages vi,en --sites docs.python.org/3/
   python tools/benchmark_search.py ask --folder data --output found.json
   python tools/benchmark_search.py ask --folder data --llama-server llama-server --model model.gguf --kinds docs,now
+  python tools/benchmark_search.py parts --folder data --llama-server llama-server --embed-model bekko.gguf
 
 `visit` runs the crawler as the server does and reports its speed, its traffic and who turned it away. `ask` looks at the
 text that a model gets: from the index alone, from the backup alone, and from both as the server uses them. With a model,
@@ -34,6 +35,7 @@ from llmserver.web_pages import read_list  # noqa: E402
 FEEDS = ["https://feeds.bbci.co.uk/news/world/rss.xml", "https://www.theguardian.com/world/rss",
          "https://dantri.com.vn/rss/home.rss", "https://vietnamnet.vn/rss/thoi-su.rss"]
 WAYS = ("own", "backup", "both")
+NO_NEWS = set("facts facts-vi docs now latest work tech typing list".split())
 
 
 # ---------------------------------------------------------------- filling the index
@@ -205,6 +207,60 @@ def compare(a, asked):
     return rows
 
 
+def share(entries, text):
+    """How many of these a text has, from 0 to 1."""
+    return sum(right("", [entry], text) for entry in entries) / len(entries)
+
+
+def parts(a, asked):
+    """What of the same pages the model reads, picked in different ways. search_lists.tsv has questions whose answer is a list."""
+    from llmserver import web_parts
+    from llmserver.embeddings import EmbedHolder
+    state.OWN_SEARCH = OwnSearch(WebIndex(str(Path(a.folder) / "search"))) if a.folder else None
+    if state.OWN_SEARCH:
+        state.OWN_SEARCH.index.set_options(paused=True)
+        state.OWN_SEARCH.remember = lambda results: None
+    holder = EmbedHolder(argparse.Namespace(embed_model=a.embed_model, llama_server=a.llama_server, gpu_layers=0, threads=0, log_dir=None))
+    while holder.status == "loading":
+        time.sleep(.5)
+    assert holder.status == "ok", holder.error
+    kept, read, room = {}, websearch.read_pages, websearch.PAGES_TEXT
+
+    def noted(results, *more):
+        kept.update(results=results, texts=read(results, *more))
+        return kept["texts"]
+    websearch.read_pages = noted
+
+    def first(questions, pages, n):     # until December 2026
+        texts = {i: p["text"] for i, p in list(pages.items())[:3]}
+        return {i: text[:n // len(texts)] for i, text in texts.items()}
+    ways = {"starts": first, "words": web_parts.choose, "meaning": lambda *x: web_parts.choose(*x, lambda q, t: holder.embed(q + t)),
+            "all": lambda q, pages, n: {i: p["text"] for i, p in pages.items()}}
+    sums, count = {}, Counter()
+    for kind, question, needed in asked:
+        time.sleep(a.pause)
+        kept.clear()
+        try:
+            websearch.web_search(plan := websearch.plan_queries({"query": question}, user_text=question))
+        except Exception as e:
+            print(f"{kind:9}{question[:64]:66}{type(e).__name__}: {e}"[:150], flush=True)
+            continue
+        if not kept.get("texts") or needed is None or needed == ["none"] or needed[0].startswith("site:"):
+            continue
+        pages = {i: {"title": kept["results"][i]["title"], "text": text, "weight": kept["results"][i].get("weight")} for i, text in kept["texts"].items()}
+        said, count[kind] = [], count[kind] + 1
+        for way, pick in ways.items():
+            start, text = time.monotonic(), "\0".join(pick([p["plain"] for p in plan], pages, room).values())
+            points = share(needed, text) if kind == "list" else float(right(question, needed, text))
+            sums.setdefault((kind, way), []).append(points)
+            said.append(f"{way} {points:.0%} {time.monotonic() - start:.1f}s")
+        print(f"{kind:9}{question[:64]:66}{', '.join(said)}  {len(pages)} pages, {sum(len(p['text']) for p in pages.values())} characters", flush=True)
+    print(f"\n{'':9}{'questions':>10}" + "".join(f"{way:>10}" for way in ways))
+    for kind in count:
+        print(f"{kind:9}{count[kind]:10}" + "".join(f"{statistics.mean(sums[kind, way]):10.0%}" for way in ways))
+    holder.close()
+
+
 def talk(client, question):
     """An answer, the tools that were used, the seconds it took, and what the model searched for."""
     queries, stream = [], client.stream
@@ -294,12 +350,24 @@ def main():
     q.add_argument("--model")
     q.add_argument("--ways", default=",".join(WAYS), help="for a model")
     q.add_argument("--output", type=Path)
+    t = sub.add_parser("parts")
+    t.add_argument("--folder", help="with an index; without one only the backup is asked")
+    t.add_argument("--questions", default="search_questions.tsv,search_questions_2.tsv,search_lists.tsv")
+    t.add_argument("--kinds", default="")
+    t.add_argument("--most", type=int, default=0)
+    t.add_argument("--part", default="1/1")
+    t.add_argument("--pause", type=float, default=9)
+    t.add_argument("--llama-server", required=True)
+    t.add_argument("--embed-model", required=True)
     a = p.parse_args()
     if a.what == "visit":
         return visit(a)
-    asked = questions({k for k in a.kinds.split(",") if k}, a.most, a.questions)
-    part, parts = map(int, a.part.split("/"))
-    asked = asked[part - 1::parts]
+    kinds = {k for k in a.kinds.split(",") if k} or (NO_NEWS if a.what == "parts" else set())
+    asked = questions(kinds, a.most, a.questions)
+    part, of = map(int, a.part.split("/"))
+    asked = asked[part - 1::of]
+    if a.what == "parts":
+        return parts(a, asked)
     rows = answers(a, asked) if a.model else compare(a, asked)
     summary(rows, a.ways.split(",") if a.model else WAYS)
     if a.output:
