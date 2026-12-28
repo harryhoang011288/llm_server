@@ -43,7 +43,24 @@ def test_near_the_words_and_from_today():
     question, now = "giá vàng hôm nay", time.time()
     assert says(question, [Said(near, weight, None)]) and not says(question, [Said(far, weight, None)])
     assert not says(question, [Said(near, weight, now - 3 * DAY)], now - DAY) and says(question, [Said(near, weight, now - 3600)], now - DAY)
+    weight = {"gia": 1, "nha": 2, "hue": 3}
     assert says("giá nhà ở Huế", [Said("Giá nhà ở Huế là 30 triệu đồng.", weight, now - 30 * DAY)], now - DAY)      # not another one every day
+
+
+def test_a_number_about_something_else():
+    weight = {"population": 3, "singapore": 4}
+    other = "Singapore has 43 billionaires with 160 billion dollars. " + "They live in large houses and have many cars. " * 10 + "The population is ageing."
+    assert not says("population of Singapore", [Said(other, weight, None)])
+    assert says("population of Singapore", [Said(other + " In June the population of Singapore was 6.11 million.", weight, None)])
+
+
+def test_a_known_website_that_the_index_does_not_have(own, index):
+    """ "facebook" asks for facebook.com, not for the best page about it."""
+    put(index, "https://a.org/x", "Facebook video downloader", "Download any video from Facebook here. Facebook videos in HD. " * 9)
+    assert own.find("facebook", 6).enough
+    with index.lock, index.db:
+        index.db.execute("INSERT INTO fame(host, visits) VALUES('facebook.com', 1000)")
+    assert not own.find("facebook", 6).enough and own.find("facebook video downloader", 6).enough
 
 
 def test_what_the_model_would_read_decides(own, index, monkeypatch):

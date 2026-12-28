@@ -70,6 +70,8 @@ class OwnSearch:
             print(f"The web index can't be searched: {type(e).__name__}: {e}", flush=True)
             return Found([], False, "this server's own web index can't be searched right now")
         found = [dict(r, source="index", words=asked.words) for r in found]
+        if self.index.website_named(asked) and not (found and found[0]["named"]):
+            return Found(found, False)      # what is on its start page isn't known, only what others say about it
         return Found(found, enough(query, found, recent))
 
     def text(self, result: dict, recent: bool = False) -> str:

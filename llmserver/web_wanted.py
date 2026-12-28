@@ -26,8 +26,8 @@ _KINDS = [(re.compile(asked), re.compile(needed), daily) for asked, needed, dail
     (r"\b(?:price|prices|cost|costs|how much (?:is|are|does)|giá(?! trị))\b", _MONEY, None),
     (r"\b(?:lương|học phí|lệ phí|phí|mức phạt|tiền phạt|bị phạt|trợ cấp|giảm trừ|mức đóng|wage|wages|salary|fee|fees|fine for)\b", rf"{_MONEY}|{_PERCENT}", False),
     (r"\b(?:thời hạn|hạn nộp|hạn chót|deadline|ngày nào|ngày mấy|ngày bao nhiêu|khi nào|bao giờ|what date|when (?:is|are|does|do))\b", f"{_DATE}|{_PERIOD}", False),
-    (r"\bhow long\b|\bbao lâu\b", f"{_PERIOD}|{_LENGTH}", False),
-    (r"\b(?:how (?:tall|high|far|deep|wide)|height|distance|cao bao nhiêu|dài bao nhiêu|sâu bao nhiêu|cách .* bao (?:nhiêu|xa)|bao xa)\b", _LENGTH, False),
+    (r"\bhow long (?:does|do|did|will|can|should|to)\b|\bbao lâu\b", _PERIOD, False),
+    (r"\b(?:how (?:tall|high|far|deep|wide|long)|height|distance|cao bao nhiêu|dài bao nhiêu|sâu bao nhiêu|cách .* bao (?:nhiêu|xa)|bao xa)\b", _LENGTH, False),
     (r"\b(?:how (?:much|big|large|old|fast|heavy|hot|cold)|diện tích|area of|speed of|bao nhiêu tuổi|size limit)\b", r"\d", False))]
 _HOW_MANY = re.compile(r"\b(?:how many|bao nhiêu|mấy)\s+([^\W\d_]+)")
 _HOW_TO = re.compile(r"^(?:cách|how (?:to|do|can)|điều kiện|thủ tục)\b")
@@ -35,6 +35,10 @@ _HOW_TO = re.compile(r"^(?:cách|how (?:to|do|can)|điều kiện|thủ tục)\b
 _TODAY = re.compile(r"\b(?:hôm nay|hiện nay|bây giờ|today|now|current|vàng|bạc|xăng|dầu|gold|silver|oil|petrol|gas|bitcoin|coin|cổ phiếu|stock)\b")
 # Typed without accents, "gia" is a price, but also a part of many other words.
 _NO_PRICE = re.compile(r"\bgia (?:dinh|canh|nhap|lam|lai|tri|su|vi|toc|han)\b|\b(?:quoc|tham|chuyen|gia) gia\b")
+
+# A price in a table can be far from the words above it. Any other number must stand this close to so much of the question, by the weight of its
+# words: "population" and "Singapore" within these characters. Else it is a number about something else.
+NEAR, SHARE = 300, .75
 
 
 class Wanted(NamedTuple):
@@ -75,12 +79,13 @@ def says(question: str, texts: Iterable[Said], since: float = 0) -> bool:
     if not want:
         return True
     parts: List[Tuple[float, str]] = []
+    size, least = (700, 0.0) if want.daily else (NEAR, SHARE)
     for said in texts:
         if want.daily and since and said.published and said.published < since:
             continue
         text = unaccented(said.text.casefold())[:40_000]
-        for i in range(0, len(text), 350):
-            part = text[i:i + 700]
+        for i in range(0, len(text), size // 2):
+            part = text[i:i + size]
             parts.append((windows(tokens(part), said.weight)[0], part))
     best = max((share for share, _ in parts), default=0)
-    return any(want.needed.search(part) for share, part in parts if share >= .8 * best)
+    return any(want.needed.search(part) for share, part in parts if share >= max(.8 * best, least))
