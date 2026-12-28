@@ -185,34 +185,42 @@
   <div class="panel split">
     <nav class="settingsNav" aria-label="Settings">
       <div class="head"><button id="settingsClose" class="round close" type="button" aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button><h2>Settings</h2></div>
+      <div class="searchBox">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" id="settingsSearch" placeholder="Search settings" aria-label="Search settings" aria-controls="settingsResults" autocomplete="off" spellcheck="false" enterkeyhint="go">
+      </div>
       <div class="body">
         <div id="settingsError" class="error" role="alert" hidden></div>
-        <section class="cells"><button type="button" class="row nav me" data-pane="account"><span class="avatar" aria-hidden="true"></span><span><b class="who">Account</b><small class="role"></small></span></button></section>
-        <h3 id="chatSettings">Chat</h3>
-        <section class="cells" aria-labelledby="chatSettings">
-          <button type="button" class="row nav" data-pane="general">General</button>
-          <button type="button" class="row nav" data-pane="answers">Answers</button>
-          <button type="button" class="row nav" data-pane="style">Instructions and style</button>
-        </section>
-        <h3 id="toolSettings">Tools and data</h3>
-        <section class="cells" aria-labelledby="toolSettings">
-          <button type="button" class="row nav" id="kbBtn" hidden>Knowledge base</button>
-          <button type="button" class="row nav" id="toolsBtn" data-admin hidden>Tools and web search</button>
-          <button type="button" class="row nav" data-pane="database" data-admin hidden>SQL Server</button>
-        </section>
-        <h3 id="serverSettings">Server</h3>
-        <section class="cells" aria-labelledby="serverSettings">
-          <button type="button" class="row nav" id="modelsBtn2" data-admin hidden>Models</button>
-          <button type="button" class="row nav" data-pane="performance" data-admin hidden>Performance</button>
-          <button type="button" class="row nav" id="usersBtn" hidden>Users</button>
-          <button type="button" class="row nav" id="connectBtn" data-admin hidden>Apps and devices</button>
-        </section>
-        <h3 id="supportSettings">Activity and support</h3>
-        <section class="cells" aria-labelledby="supportSettings">
-          <button type="button" class="row nav" id="usageBtn">Usage</button>
-          <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS">Self-check</button>
-          <button type="button" class="row nav" data-pane="about">About</button>
-        </section>
+        <div id="settingsMatches" role="status" class="hint"></div>
+        <div id="settingsResults" class="cells" hidden></div>
+        <div id="settingsIndex">
+          <section class="cells"><button type="button" class="row nav me" data-pane="account"><span class="avatar" aria-hidden="true"></span><span><b class="who">Account</b><small class="role"></small></span></button></section>
+          <h3 id="chatSettings">Chat</h3>
+          <section class="cells" aria-labelledby="chatSettings">
+            <button type="button" class="row nav" data-pane="general">General</button>
+            <button type="button" class="row nav" data-pane="answers">Answers</button>
+            <button type="button" class="row nav" data-pane="style">Instructions and style</button>
+          </section>
+          <h3 id="toolSettings">Tools and data</h3>
+          <section class="cells" aria-labelledby="toolSettings">
+            <button type="button" class="row nav" id="kbBtn" hidden>Knowledge base</button>
+            <button type="button" class="row nav" id="toolsBtn" data-admin hidden>Tools and web search</button>
+            <button type="button" class="row nav" data-pane="database" data-admin hidden>SQL Server</button>
+          </section>
+          <h3 id="serverSettings">Server</h3>
+          <section class="cells" aria-labelledby="serverSettings">
+            <button type="button" class="row nav" id="modelsBtn2" data-admin hidden>Models</button>
+            <button type="button" class="row nav" data-pane="performance" data-admin hidden>Performance</button>
+            <button type="button" class="row nav" id="usersBtn" hidden>Users</button>
+            <button type="button" class="row nav" id="connectBtn" data-admin hidden>Apps and devices</button>
+          </section>
+          <h3 id="supportSettings">Activity and support</h3>
+          <section class="cells" aria-labelledby="supportSettings">
+            <button type="button" class="row nav" id="usageBtn">Usage</button>
+            <button type="button" class="row nav" id="selfCheckBtn" data-admin hidden title="Check the engine, models, disk space, backups and HTTPS">Self-check</button>
+            <button type="button" class="row nav" data-pane="about">About</button>
+          </section>
+        </div>
       </div>
     </nav>
     <div class="settingsPane">

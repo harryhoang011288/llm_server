@@ -2811,6 +2811,9 @@ SF Symbols. The rules that keep new parts in line:
   a phone, where a pull down on the title closes them. One shows at a time: a row in Settings closes
   Settings and opens the other sheet with a Back button (`fromSettings`). Pages inside a sheet are its
   `[data-view]` parts (`showView`). Esc, or Back on Android, goes one step back.
+- **Settings search** matches menu names and the labels and aliases in `app-settings.js`. It uses
+  the existing menu buttons after permission checks, expands matching sections and keeps the search
+  until Settings closes. Search terms and field values stay out of the search index and server requests.
 - **Lists** in sheets are `.cells` with `.row`s, or `listRow()` for a name with details and buttons. What isn't
   needed often is in the row's `⋯` menu (`moreBtn`).
 - **Questions** use `ask()` and `say()`, never the browser's `alert`, `confirm` or `prompt`. The button names

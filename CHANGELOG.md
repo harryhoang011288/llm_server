@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Search Settings by feature, including OCR, Voice and Brave, and return to the same results with Back.
 - See the selected document collections or SQL-only mode before sending. The assistant picker and Send stay within reach on small phones.
 - **Reply details** collects completed plans, token counts, context and timing below each answer. The header shows the ready model and warns when context is over 80% full.
 - Find tools by name or ID in **Settings → Tools and web search**, browse by task and tap a name for details. Check disk space and estimated downloads before building a web index. If search settings fail to load, you can retry and still manage tools.

@@ -31,6 +31,7 @@ function applyPermissions() {
   }
   $("settings").querySelector(".me .role").textContent = browserKey ? "Browser API key" :
     !me ? "" : !admin ? me.user.role_name || "Member" : me.local ? "Admin on this PC" : "Admin";
+  if ($("settingsSearch").value) searchSettings();
 }
 $("accountBtn").onclick = () => openSettings("account");
 

@@ -3621,6 +3621,78 @@ def test_find_reveals_folded_code(browser, make_server):
     }""")
 
 
+@pytest.mark.parametrize("width", [375, 1100])
+def test_settings_search_navigation(browser, make_server, width):
+    pg, expect = page(browser, make_server("--model", "echo"), width=width), sync_api.expect
+    ready(pg)
+    pg.keyboard.press("Control+,")
+    search, results = pg.locator("#settingsSearch"), pg.locator("#settingsResults")
+    expect(pg.locator("#toolsBtn")).to_be_visible()
+    if width > 800:
+        expect(search).to_be_focused()
+    pg.evaluate('document.querySelector("#system").value = "unlisted words"')
+    search.fill("unlisted words")
+    expect(pg.locator("#settingsMatches")).to_have_text("No matching settings.")
+    search.press("Escape")
+    expect(search).to_have_value("")
+    expect(pg.locator("#settingsIndex")).to_be_visible()
+    search.fill("API key")
+    expect(results.locator("button")).to_have_count(3)
+    search.press("ArrowDown")
+    pg.keyboard.press("ArrowDown")
+    expect(results.locator("button").nth(1)).to_be_focused()
+    pg.keyboard.press("ArrowUp")
+    pg.keyboard.press("ArrowUp")
+    expect(search).to_be_focused()
+    search.fill("TOP K")
+    search.press("Enter")
+    expect(pg.locator("#top_k")).to_be_visible()
+    assert pg.inner_text("#settingsTitle") == "Instructions and style"
+    if width <= 800:
+        pg.keyboard.press("Escape")
+        expect(results.locator("button")).to_be_focused()
+        expect(search).to_have_value("TOP K")
+    search.fill("brave")
+    search.press("ArrowDown")
+    expect(results.locator("button")).to_be_focused()
+    pg.keyboard.press("Enter")
+    expect(pg.locator("#braveKey")).to_be_visible()
+    pg.click("#toolsPanel .back")
+    expect(search).to_have_value("brave")
+    expect(results.locator("button")).to_be_focused()
+    search.fill("ocr")
+    search.press("Enter")
+    expect(pg.locator("#ocrInput")).to_be_visible()
+    close_settings(pg)
+    pg.click("#toggleSettings")
+    expect(search).to_have_value("")
+    expect(pg.locator("#settingsIndex")).to_be_visible()
+    assert not pg.errors
+
+
+def test_settings_search_tracks_permissions(browser, make_server):
+    s = make_server("--model", "echo")
+    pg, expect = page(browser, s), sync_api.expect
+    ready(pg)
+    account = s.get("/api/me").json()
+    account["user"].update(role="member", manages={"documents": ["Team"]}, limits={"uploads": False})
+    held = []
+    pg.route("**/api/me", lambda r: held.append(r), times=1)
+    with pg.expect_request("**/api/me"):
+        pg.click("#toggleSettings")
+    search, results = pg.locator("#settingsSearch"), pg.locator("#settingsResults")
+    search.fill("Brave")
+    expect(results).to_contain_text("Web search")
+    held[0].fulfill(json=account)
+    expect(results.locator("button")).to_have_count(0)
+    for q in ["OCR", "api key", "roles", "SQL", "Performance", "Self-check", "updates"]:
+        search.fill(q)
+        expect(pg.locator("#settingsMatches")).to_have_text("No matching settings.")
+    search.fill("collections")
+    expect(results).to_contain_text("Knowledge base")
+    assert not pg.errors
+
+
 def test_settings_phone_focus_and_return(browser, make_server):
     pg = page(browser, make_server("--model", "echo"), width=375)
     ready(pg)

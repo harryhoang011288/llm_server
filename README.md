@@ -95,7 +95,9 @@ from a partial answer.
 - In **Settings**, choose your name for account security. **Chat** groups your preferences,
   **Tools and data** covers connected sources, and **Server** groups models, performance,
   users and connections. Find usage, diagnostics and version information under **Activity and support**.
-  Each account sees only the groups and controls available to it.
+  Each account sees only the groups and controls available to it. **Search settings** finds pages
+  and individual controls such as Voice, OCR, Max tokens and Brave. Enter opens the first match.
+  Back returns to the results. Press Escape in the search field to clear it.
 - **Settings → General** includes automatic, light and dark themes and reasoning visibility.
   Under **Attachments**, turn on local OCR to read text in PNG and JPEG files.
   Expand **Voice** for dictation and read-aloud preferences available in this browser.
