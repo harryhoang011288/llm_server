@@ -32,6 +32,7 @@ from .plan_checks import completion_issue, limitation
 from .plan_contracts import output_issue, plain_conversation
 from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer
+from .plan_writing import prose
 from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
 from .plan_runtime import Budget, LimitReached
 from .plan_tables import table_plan
@@ -647,9 +648,17 @@ class Reply:
             check.normalize_bullets = plain_turn(self.messages) and not self.thinking
             if check.normalize_bullets and not self.direct and not self.policy.specialists and self.local_input():
                 check.choices = label_options(self.question_text)
+        self.writing = None
+        if (check and policy.auto and not (self.direct or self.approved or self.resuming or policy.specialists)
+                and policy.continuations is None and not check.choices and self.free_choice and not self.own
+                and not self.thinking and not getattr(self.ctx, "database_only", False)
+                and not self.opts.get("response_format") and not self.opts.get("stop") and not self.office
+                and not self.ctx.files and not self.kb_collections and plain_turn(self.messages)
+                and self.messages[-1]["content"].strip() == self.question_text):
+            self.writing = prose(self.question_text)
         self.short = None
         self.retried = False
-        if (check and policy.continuations is None and not self.direct and not policy.specialists
+        if (check and not self.writing and policy.continuations is None and not self.direct and not policy.specialists
                 and self.local_input() and plain_turn(self.messages) and not self.own and not self.client_tools
                 and self.messages[-1]["content"].strip() == self.question_text):
             self.short = short_limit(self.question_text, check.choices)
@@ -801,6 +810,9 @@ class Reply:
         check = self.check
         hold = bool(check and (self.short or self.deep or self.graph.missing() or check.looked or check.expected is not None
                                or check.format_requested()))
+        if self.writing:
+            # No tools or replacement passes. A visible prefix survives a deadline and is never replayed.
+            hold = False
         if self.resuming:
             self.steps = [f"[{s.tool}] {s.label}" for s in self.graph.steps if s.state == "pending"]
         prompt = with_plan(view, self.steps if self.guided else [], bool(self.approved or self.resuming), self.bullets)
@@ -808,6 +820,9 @@ class Reply:
             prompt = yield from self.assign_role(rnd, prompt, kw.get("tools", []))
             if self.cancel.is_set():
                 return STOP
+        if self.writing:
+            prompt = self.writing.guide(prompt)
+            self.writing.start()
         forced = rnd == 0 and self.tool_choice == "required"
         calls, draft = yield from self.generate(prompt, kw, hold, answering, forced)
         self.charge(self.stats)
@@ -854,6 +869,8 @@ class Reply:
                      if n not in self.withheld and (n not in self.plugins or n in self.fitting)]
         if self.approved:
             proposed, cost = list(self.approved), {}
+        elif not rnd and self.writing:
+            proposed, cost = self.writing.plan(), {}
         elif not rnd and self.table:
             vi = re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold())
             labels = (("Đọc bảng đã chọn", "Đọc bảng thứ hai") if vi else
@@ -966,7 +983,7 @@ class Reply:
         elif (policy and self.stats.get("finish_reason") == "length" and not self.client_tools
                 and not self.opts.get("response_format") and policy.continuations != 0):
             self.stats = yield from extend_answer(self.backend, self.cancel, prompt, self.opts, draft, self.stats, hold,
-                                                  self.charge, self.continuations, self.question_text)
+                                                  self.charge, self.continuations, self.question_text, self.writing)
             if self.cancel.is_set():
                 return STOP
         fallback = (self.stats.get("finish_reason", "stop") == "stop" and self.silent()
@@ -1135,6 +1152,11 @@ class Reply:
     def review(self, text, prompt, hold, missing, local=False, unresolved=""):
         """Checks the draft against the results, and yields the answer and what the check found."""
         check, deep = self.check, self.deep and not local
+        writing_issue = self.writing and self.writing.issue(visible_answer(text))
+        if writing_issue:
+            # The answer already missed the local contract. No model review can repair streamed text.
+            deep = False
+            unresolved = "insufficient"
         escalate = bool(not self.retried and not unresolved and self.policy.auto and hold and not deep and
                         (missing or check.conflicts() or check.needs_review(text)))
         if escalate:
@@ -1154,6 +1176,8 @@ class Reply:
                 report["notes"].append("The response did not match the requested label or numeric format.")
         if unresolved:
             report["state"] = unresolved
+            if writing_issue:
+                report["notes"].append(writing_issue)
             if unresolved == "waiting":
                 report["notes"] = ["The search did not establish the requested information."]
         if not visible_answer(text) or text == NO_ANSWER_TEXT:

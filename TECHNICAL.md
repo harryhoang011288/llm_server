@@ -3740,3 +3740,19 @@ with passages, followed by a successful calculator action if that order was requ
 A ranking cannot be verified from an empty selection alone. These checks can lower a
 completion to insufficient without changing the answer or issuing additional calls.
 They do not establish that a well-formed decision is correct.
+
+### Bounded long-form writing
+
+On a single tool-free writing turn with one explicit overall word range,
+automatic planning can divide the target among the requested headings.
+The writer receives the brief and length guidance together at user priority.
+The first segment streams immediately, including on automatically selected
+Deep turns. Later segments are checked for stalled progress before publication.
+Each continuation respects the caller limit, estimates remaining time from
+observed throughput, and accounts for the word ceiling and outstanding headings.
+
+A stalled, truncated or interrupted draft remains incomplete. Verification
+can flag a missing heading, length violation, missing figure or abrupt ending.
+It cannot replace prose that already streamed. Caller-selected continuation
+counts, explicit modes, custom formats, deliberate repetition, thinking and
+turns with tools or files retain their existing handling.
