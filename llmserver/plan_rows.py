@@ -6,7 +6,6 @@ from decimal import Decimal
 import json
 import re
 
-from . import plan_row_math, plan_row_stats, plan_row_time
 from .plan_row_scope import Selection, selection
 from .tool_schema import _metadata
 
@@ -164,6 +163,9 @@ def row_plan(text, files, scope):
         return
     if spec.filters and not spec.join:
         calls[0]["where"] = " and ".join(" ".join(f) for f in spec.filters)
+    # Minimal server installations can start without the optional Office package.
+    # _metadata has already confirmed the bundled analyzer is available here.
+    from . import plan_row_math, plan_row_stats, plan_row_time
     measures = [m for module in (plan_row_math, plan_row_stats, plan_row_time)
                 if (m := module.bind(spec.metric, columns)) is not None]
     # Even for an unfamiliar formula, the writer can reason over the actual rows.
