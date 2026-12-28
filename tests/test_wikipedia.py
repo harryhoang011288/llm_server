@@ -68,6 +68,7 @@ def test_an_article_becomes_text():
     ("{{cvt|5|to|7|km}} {{frac|1|2}}", "5 to 7 km 1/2"), ("[[Tập tin:A.png|nhỏ|Ảnh]]Sông [[Hồng (sông)|Hồng]]", "Sông Hồng"), ("[[:Category:X]]y", "y"),
     ("a<br/>b<ref>c</ref><ref name=d /> e", "a\nb e"), ("{{lang-en|Red River}}", "Red River"), ("[[en:Hanoi]][[Star Wars: Episode I]]", "Star Wars: Episode I"),
     ("Là ''Thủ đô''.\n== Tham khảo ==\nx", "Là Thủ đô."), ("5 &lt; 6 &amp; 7", "5 < 6 & 7"), ("{{{1|given}}}", "given"), ("", ""),
+    ("{{Infobox x|a=1}}\n{|\n|}\nToo short.", "Too short."),
 ])
 def test_notation(source, text):
     assert plain(source)[0] == text

@@ -70,7 +70,11 @@ def pages(xml: str, code: str):
         raw = html.unescape(source[1]) if source else ""
         if len(raw) < LEAST or _MEANINGS.search(raw[:3000]) or _MEANINGS.search(raw[-600:]):
             continue
-        (text, said), url = plain(raw), address(code, title)
+        try:
+            (text, said), url = plain(raw), address(code, title)
+        except Exception as e:      # people write these by hand, in every way there is
+            print(f"Web index: an article of Wikipedia can't be read, {title}: {type(e).__name__}: {e}", flush=True)
+            continue
         if url and said >= LEAST:
             yield Article(url, title, text, revision[1] if revision else "")
 
