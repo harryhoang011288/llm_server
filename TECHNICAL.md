@@ -1259,6 +1259,8 @@ The same selection applies to foreground and background turns and retries.
 - Off sends `task_plan: false` and `planning_mode: "off"`. No plan events,
   approval or checkpoints run. Local checks, web exclusions
   and permitted tools still work. Earlier plans remain visible in history.
+  The recovery control can switch planning back on. Only a separate resume
+  action sends the recovery request.
 
 API clients can opt in with `planning_mode: "on"`. An explicit `task_plan: false`
 or `planning_mode: "off"` takes precedence. The legacy strategies `auto`, `fast`,
@@ -2890,7 +2892,9 @@ notes and the recent unsummarized turns are unchanged.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
 - **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
-  the final redraw. Unfinished plans and review warnings remain visible. The page saves the model's
+  the final redraw. A collapsed live plan shows the current step. The pause button sits outside
+  the disclosure. Completed checks with warnings show a finding above the answer and keep
+  the step count and remaining notes under **Show checks**. The page saves the model's
   context limit with each new reply's measurements. The header shows the ready model and warns
   when the last reply used more than 80% of the current context limit.
 - Read aloud strips Markdown and splits text into ≤220-character chunks for `speechSynthesis`.

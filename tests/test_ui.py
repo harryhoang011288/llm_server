@@ -1953,6 +1953,11 @@ def test_large_text_and_accessibility_on_a_narrow_phone(browser, make_server):
     pg.select_option("#planningMode", "off")
     pg.click("#settingsBack")
     sync_api.expect(pg.locator("#settingsSearch")).to_be_focused()
+    assert "Turn on Answer plan" in result.inner_text()
+    pg.keyboard.press("Enter")
+    assert pg.is_visible("#planningMode") and pg.is_hidden("#reviewPlan")
+    assert "approve steps" in pg.inner_text("#planningHint")
+    pg.click("#settingsBack")
     pg.keyboard.press("Escape")
     setting(pg, "#toolsBtn")
     pg.wait_for_selector("#toolFilter")
@@ -2772,7 +2777,7 @@ def test_live_step_progress(browser, make_server):
     assert panel.locator('[aria-label$=", Not done"]').count() == 1
     spinner = panel.locator('[aria-label$=", In progress"] .stepArc')
     assert spinner.evaluate("el => getComputedStyle(el).animationName") == "stepSpin"
-    assert panel.locator(".stepTrack").evaluate("el => 0 < getComputedStyle(el).opacity && getComputedStyle(el).opacity < 1")
+    assert panel.locator("li .stepTrack").evaluate("el => 0 < getComputedStyle(el).opacity && getComputedStyle(el).opacity < 1")
     assert panel.locator('[aria-label$=", Done"]').count() == 1
     assert panel.locator("li:not([data-state=done]) svg.stepBadge path").count() == 0
     pending = panel.locator("[data-state=pending] svg.stepBadge circle")
@@ -2780,7 +2785,7 @@ def test_live_step_progress(browser, make_server):
     done, active, upcoming = panel.locator("li[data-state]").evaluate_all(
         "rows => rows.map(row => getComputedStyle(row.querySelector('span')).color)")
     assert done == upcoming != active
-    assert panel.locator('.stepBadge[aria-hidden="true"]').count() == 3
+    assert panel.locator('li .stepBadge[aria-hidden="true"]').count() == 3
     assert all(not text for text in panel.locator(".stepBadge").all_text_contents())
     pg.emulate_media(reduced_motion="reduce")
     assert spinner.evaluate("el => getComputedStyle(el).animationName") == "none"
@@ -2815,6 +2820,48 @@ def test_live_step_progress(browser, make_server):
     pg.wait_for_selector("[data-state=stopped]")
     assert panel.evaluate("p => p.open")
     assert panel.locator("[data-state=done]").count() == 0
+    assert not pg.errors
+
+
+def test_collapsed_plan_follows_the_active_step_and_can_pause(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=320)
+    emit = start_step_stream(pg, "Check installer requirements")
+    label = "Compare installer requirements for Windows and Linux before deciding what to test"
+    emit({"planning_mode": "standard", "estimate_ms": 30000})
+    emit({"plan": ["Read the request", label, "Summarize"], "plan_id": "installer",
+          "plan_tools": ["prepare", "web_search", "answer"]})
+    panel = pg.locator(".taskPlan").last
+    heading = panel.locator(":scope > summary")
+    pause = pg.get_by_role("button", name="Pause plan", exact=True)
+    pause.wait_for()
+    assert panel.locator(".stepArc:visible").count() == 1 and pg.is_hidden(".planCurrent")
+    heading.press("Enter")
+    assert "Read the request" in heading.inner_text()
+    assert pg.is_visible(".planBar small") and pause.is_visible()
+    pause.focus()
+    emit({"search": {"kind": "web", "query": "installer", "status": "searching"}})
+    sync_api.expect(panel.locator(".planCurrent")).to_have_text(label)
+    assert "1 of 3 complete" in heading.inner_text()
+    status = pg.locator("#replyStatus")
+    assert status.get_attribute("role") == "status" and status.inner_text() == label
+    assert status.bounding_box()["height"] == 1 and pg.is_hidden(".typing")
+    sync_api.expect(pause).to_be_focused()
+    assert panel.locator(".stepArc:visible").count() == 1
+    assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
+    spinner = heading.locator(".stepArc")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "stepSpin"
+    pg.emulate_media(reduced_motion="reduce")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "none"
+    pg.evaluate("renderMessages()")
+    sync_api.expect(pause).to_be_focused()
+    pause.press("Enter")
+    pg.get_by_role("button", name="Resume plan", exact=True).wait_for()
+    assert not panel.evaluate("p => p.open")
+    assert "Paused" in heading.inner_text()
+    assert pg.locator(".planBar, .planCurrent, .stepArc").count() == 0
+    heading.click()
+    assert panel.locator('li[data-state="paused"] .stepBadge path').count() == 1
+    assert "Interrupted" not in panel.text_content()
     assert not pg.errors
 
 
@@ -2914,7 +2961,7 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     assert pg.locator("#planEditor").evaluate("d => d.scrollWidth <= d.clientWidth")
     assert len(server.engine_requests()) == 2
     assert not server.get("/health").json()["active"]
-    pg.locator("#planRows input").first.press("Enter")
+    pg.locator("#planRows textarea").first.press("Enter")
     assert pg.locator("#planEditor[open]").count() and len(server.engine_requests()) == 2
     pg.click("#cancelPlan")
     pg.wait_for_selector("#send.primary")
@@ -2925,9 +2972,9 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     assert pg.locator(".user").count() == 2 and "Plan cancelled" not in pg.inner_text("#messages")
     pg.click("#addAction")
     pg.locator("#planRows button").last.click()
-    assert pg.locator('#planRows [data-tool="answer"] input:focus').count()
+    assert pg.locator('#planRows [data-tool="answer"] textarea:focus').count()
     pg.locator("#planRows button").first.click()
-    pg.locator('#planRows [data-tool="answer"] input').fill("Write a short response")
+    pg.locator('#planRows [data-tool="answer"] textarea').fill("Write a short response")
     with pg.expect_request("**/app/v1/chat/completions") as request:
         pg.click("#approvePlan")
     pg.wait_for_selector("#send.primary")
@@ -2945,12 +2992,51 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     pg.fill("#input", "Summarize caching in 2 bullets.")
     pg.press("#input", "Enter")
     pg.wait_for_selector("#planEditor[open]")
-    pg.locator('#planRows [data-tool="answer"] input').fill("Write 3 bullet points")
+    pg.locator('#planRows [data-tool="answer"] textarea').fill("Write 3 bullet points")
     assert "asked for 2" in pg.inner_text("#planCount")
     assert "Approve 3 bullets" in pg.inner_text("#approvePlan")
-    pg.locator('#planRows [data-tool="verify"] input').fill("Check 4 bullets")
+    pg.locator('#planRows [data-tool="verify"] textarea').fill("Check 4 bullets")
     assert pg.is_disabled("#approvePlan")
     pg.click("#cancelPlan")
+    pg.get_by_role("button", name="Discard edits").click()
+    pg.wait_for_selector("#send.primary")
+    assert not pg.errors
+
+
+def test_plan_editor_on_a_narrow_phone(browser, make_server):
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    ctx = browser.new_context(viewport={"width": 320, "height": 640}, is_mobile=True, has_touch=True)
+    pg = page(browser, server, ctx=ctx)
+    ready(pg)
+    setting(pg, "answers")
+    pg.check("#reviewPlan")
+    close_settings(pg)
+    pg.fill("#input", "Any news?")
+    pg.press("#input", "Enter")
+    pg.wait_for_selector("#planEditor[open]")
+    answer = pg.locator('#planRows [data-tool="answer"] textarea')
+    label = "Compare both releases and flag breaking changes before recommending the safer one to install."
+    answer.fill(label.replace(" and ", "\nand "))
+    assert answer.input_value() == label
+    assert answer.evaluate("el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth && el.clientHeight > 60")
+    for _ in range(3):
+        pg.click("#addAction")
+        pg.fill("#planRows textarea:focus", "Check the changelog")
+    body = pg.locator("#planEditor .body")
+    assert body.evaluate("b => b.scrollHeight > b.clientHeight && b.scrollWidth <= b.clientWidth")
+    for pos in [0, 10000]:
+        body.evaluate("(b, pos) => b.scrollTop = pos", pos)
+        sync_api.expect(pg.locator("#approvePlan")).to_be_in_viewport(ratio=1)
+    pg.keyboard.press("Escape")
+    keep = pg.get_by_role("button", name="Keep editing")
+    sync_api.expect(keep).to_be_focused()
+    keep.click()
+    assert answer.input_value() == label
+    pg.click("#cancelPlan")
+    pg.get_by_role("button", name="Discard edits").click()
+    pg.wait_for_selector("#send.primary")
+    assert len(server.engine_requests()) == 1
+    assert "Plan cancelled" in pg.locator(".user").last.inner_text()
     assert not pg.errors
 
 
@@ -3038,7 +3124,12 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
     }""")
     plan = pg.locator(".taskPlan").last
     assert plan.locator("[data-state=active]").count() == 2
+    plan.locator(":scope > summary").click()
+    assert "Find prices and 1 more" in plan.inner_text()
+    assert plan.locator(".stepArc:visible").count() == 1
     pg.evaluate("readResult(1, 'done')")
+    assert plan.locator(".planCurrent").inner_text() == "Find prices"
+    plan.locator(":scope > summary").click()
     assert "Find fees" in plan.locator("[data-state=done]").inner_text()
     assert "45 ms" not in plan.inner_text()
     plan.locator("[data-state=done] summary").click()
@@ -3087,9 +3178,10 @@ def test_completed_review_with_limited_evidence(browser, make_server):
         renderMessages();
     }""")
     plan = pg.locator(".taskPlan").last
-    assert "3 of 3 complete" in plan.inner_text()
-    assert "Limited evidence" in plan.inner_text()
+    assert "3 of 3 complete" not in plan.inner_text()
+    assert "Limited evidence" in plan.inner_text() and "Missing citation" in plan.inner_text()
     plan.locator(":scope > summary").click()
+    assert "3 of 3 complete" in plan.inner_text()
     assert plan.locator('[aria-label$=", Done"] .stepBadge path').count() == 3
     last = plan.locator(":scope > ol > li").last
     assert last.locator(".stepBadge path").is_visible()
@@ -3103,7 +3195,8 @@ def test_completed_review_with_limited_evidence(browser, make_server):
         ]""")
         assert fill == label and tick == background and tick != fill
     last.locator("summary").click()
-    assert "Missing citation" in last.inner_text()
+    assert "Review using model and local checks." in last.inner_text()
+    assert plan.inner_text().count("Missing citation") == 1
     assert pg.evaluate("current.messages.at(-1).progress.at(-1).state") == "insufficient"
     assert not pg.errors
 
@@ -3114,14 +3207,52 @@ def test_format_check_visible_on_collapsed_plan(browser, make_server):
     ready(pg)
     send(pg, "Summarize caching in 2 bullets.")
     panel = pg.locator(".assistant .taskPlan").last
-    assert "Needs review" in panel.locator(":scope > summary").inner_text()
+    summary = panel.locator(":scope > summary")
+    assert "Needs review" in summary.inner_text()
+    assert "The answer doesn’t have exactly 2 bullet points." in summary.inner_text()
+    assert "Show checks" in summary.inner_text() and "complete" not in summary.inner_text()
+    assert "Model review was inconclusive" not in panel.inner_text()
+    assert pg.locator(".assistant .stats").last.inner_text() == ""
     assert not panel.evaluate("p => p.open")
-    panel.locator(":scope > summary").click()
+    summary.press("Enter")
+    assert "Hide checks" in summary.inner_text()
+    assert "2 of 2 complete" in panel.inner_text()
+    assert "Model review was inconclusive." in panel.inner_text()
     check = panel.locator(":scope > ol > li").last
     assert "2 bullet points" in check.inner_text()
     check.locator("summary").click()
-    assert "Use exactly 2 bullet points." in check.inner_text()
+    assert "Review using model and local checks." in check.inner_text()
+    assert pg.locator(".assistant").last.inner_text().count("Model review was inconclusive.") == 1
     assert panel.evaluate("p => p.scrollWidth <= p.clientWidth")
+    assert not pg.errors
+
+
+def test_plan_warnings_keep_distinct_notes_and_direct_reply_checks(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=320)
+    ready(pg)
+    pg.wait_for_function("!!current")
+    pg.evaluate("""() => {
+        const message = {role:"assistant", answer:"Draft", finish:"stop", status:"incomplete",
+          plans:[["Write"]], progress:[{tool:"answer", label:"Write", state:"done"}]};
+        current.messages.push(
+          {...message, assessment:{state:"done", confidence:"mixed", notes:[],
+            conflicts:[{values:{1:"12 kg",2:"15 kg"}}]}},
+          {...message, assessment:{state:"insufficient", confidence:"matched",
+            notes:["Model review was inconclusive.", "Missing field <name>."]},
+            verification:["Missing field <name>.", "Model review was inconclusive.", "Check the file."]},
+          {role:"assistant", answer:"Direct reply", finish:"stop", verification:["Check the source."]}
+        );
+        renderMessages();
+    }""")
+    mixed, missing, direct = pg.locator(".assistant").all()
+    assert "Conflicting sources" in mixed.inner_text() and "[1] 12 kg vs [2] 15 kg" in mixed.inner_text()
+    assert "No issues" not in mixed.inner_text()
+    assert "Needs review" in missing.inner_text() and "Missing field <name>." in missing.inner_text()
+    assert missing.locator(".stats").inner_text() == "Check the file."
+    missing.locator(".taskPlan > summary").click()
+    assert "Model review was inconclusive." in missing.inner_text()
+    assert missing.inner_text().count("Missing field <name>.") == 1
+    assert direct.locator(".stats").inner_text() == "Check the source."
     assert not pg.errors
 
 
@@ -3157,7 +3288,8 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     panel = pg.locator(".taskPlan").last
     search = panel.locator('li:has-text("Find release news")')
     search.locator("summary").click()
-    assert search.locator(".planTools button").all_inner_texts() == ["Pause here", "Cancel step"]
+    assert search.locator(".planTools button").all_inner_texts() == ["Cancel step"]
+    assert pg.get_by_role("button", name="Pause plan", exact=True).count() == 1
     with pg.expect_request("**/app/v1/chat/completions") as req:
         search.get_by_role("button", name="Cancel step").click()
     command = req.value.post_data_json["resume_plan"]
@@ -3166,6 +3298,8 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     pg.get_by_role("button", name="Pause plan", exact=True).click()
     resume = pg.get_by_role("button", name="Resume plan", exact=True)
     resume.wait_for()
+    assert "Paused" in panel.inner_text() and "Interrupted" not in panel.inner_text()
+    assert "reuse completed work" in pg.inner_text(".planRecovery")
     pg.wait_for_function("!current._dirty")
     setting(pg, "answers")
     pg.select_option("#planningMode", "off")
@@ -3174,9 +3308,10 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     pg.reload()
     ready(pg)
     assert resume.count() == 0
-    setting(pg, "answers")
-    pg.select_option("#planningMode", "on")
-    close_settings(pg)
+    assert "Answer plan is off" in pg.inner_text(".planRecovery")
+    pg.get_by_role("button", name="Turn on Answer plan").click()
+    sync_api.expect(resume).to_be_focused()
+    assert pg.input_value("#planningMode") == "on" and pg.evaluate("!controller")
     with pg.expect_request("**/app/v1/chat/completions") as req:
         pg.get_by_role("button", name="Resume plan", exact=True).click()
     assert req.value.post_data_json["resume_plan"]["action"] == "resume"
@@ -3365,6 +3500,9 @@ def test_plan_survives_reload(browser, make_server, background):
         ready(pg)
         pg.wait_for_function("!controller && !!current.messages.at(-1)?.answer && !current._dirty")
         assert pg.locator(".assistant .taskPlan").last.is_visible()
+        if verdict == "insufficient":
+            assert "2 bullet points" in pg.locator(".assistant .taskPlan").last.inner_text()
+            assert pg.locator(".assistant .stats").last.inner_text() == ""
         assert pg.evaluate(state) == before
     # A background message saved before summaries were added.
     pg.evaluate("""() => {
@@ -3403,7 +3541,16 @@ def test_plan_survives_reload(browser, make_server, background):
         pg.reload()
         ready(pg)
         assert pg.evaluate("current.messages.at(-1).progress[0].id") == "5"
-        assert pg.get_by_role("button", name="Resume run" if background else "Resume plan", exact=True).is_visible()
+        assert status.title() in pg.locator(".taskPlan").last.inner_text()
+        resume = pg.get_by_role("button", name="Resume run" if background else "Resume plan", exact=True)
+        assert resume.is_visible()
+        setting(pg, "answers")
+        pg.select_option("#planningMode", "off")
+        close_settings(pg)
+        assert resume.count() == 0
+        pg.get_by_role("button", name="Turn on Answer plan").click()
+        sync_api.expect(resume).to_be_focused()
+        assert pg.evaluate("!controller && current.messages.at(-1).status") == status
     assert not pg.errors
 
 

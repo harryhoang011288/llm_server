@@ -68,10 +68,11 @@ function searchSettings() {
     const name = key === "account" ? "Account" : row.textContent;
     const before = results.childElementCount;
     for (const [title, id, aliases = ""] of settingsTopics[key] || []) {
-      const target = $(id);
+      const needsPlan = id === "reviewPlan" && !planningOn();
+      const target = needsPlan ? $("planningMode") : $(id);
       if (id !== "webSearch" && target.closest("[hidden]:not([data-view])")) continue;
       if (!matches(title + " " + aliases)) continue;
-      results.append(settingResult(row, name, title, target));
+      results.append(settingResult(row, needsPlan ? "Answers · Turn on Answer plan" : name, title, target));
     }
     let aliases = settingsAliases[key] || "";
     if (key === "account" && me && me.via !== "key") aliases += " password security" + (me.user.has_password ? " second step authenticator 2fa" : "");
@@ -358,7 +359,9 @@ function loadPlanning() {
     $("planRetention").hidden = !enabled || !planCheckpoints;
     $("planningHint").textContent = enabled
       ? "Plan every answer, including short replies."
-      : "Answer directly without a plan. Tools remain available.";
+      : "Answer directly. Tools remain available. " + (review.checked
+          ? "Turning Answer plan back on will also restore approval before running."
+          : "Turn on Answer plan to review and approve steps before running.");
     store.set("llm_planning_mode", mode.value);
     store.set("llm_review_plan", review.checked ? "on" : "off");
   };

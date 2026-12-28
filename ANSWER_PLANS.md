@@ -11,9 +11,11 @@ Your browser remembers this setting. On upgrade, a saved Fast preference becomes
 
 The last step shows what the server will check. For example, a request for three bullet points gets a count check. The server chooses the depth of review automatically. Three or more listed questions normally receive a more detailed review. Automatic preparation and verification labels stay out of the writing prompt. Approved instructions and tool guidance still reach the writer.
 
+The approval button stays in view while you scroll through the steps. If you close a changed plan, choose **Keep editing** to return to your changes or **Discard edits** to cancel the request.
+
 If you change an exact bullet count in the Answer or Check step, the approval button shows the new total. Approving applies it to writing, checking and recovery. API clients confirm the change by submitting the edited `approved_plan`. Use the same new total in both steps if you edit both. Descriptions never grant permission to use a tool.
 
-Completed plans appear in **Reply details** under the answer. Plans that need attention stay above it. Expand the last step for details. **Needs review** on a completed plan means the reviewer still has concerns. The report identifies missing sections, fields and parts by their position in the request. A correction that fixes one omission but drops a different part is rejected.
+Successful plans appear in **Reply details** under the answer. If a check flags a problem, a short explanation appears above the answer under **Needs review**, **Limited evidence** or **Conflicting sources**. Choose **Show checks** for the step count and remaining notes. Expand the last step to inspect the evidence. The report identifies missing sections, fields and parts by their position in the request. A correction that fixes one omission but drops a different part is rejected.
 
 - For English or Vietnamese requests, specify bullet counts with digits. Ranges and minimum or maximum counts are not treated as exact totals. For named sections, list the headings after `Sections:` or `Các mục:`. The reviewer looks for headings or labels at the start of a line.
 - For structured data, try `Return JSON only with keys id (string), qty (integer).` or `Chỉ trả về JSON với khóa id (chuỗi), qty (số nguyên).` Keys are case-sensitive. Use `with only the keys` to exclude other fields. The check covers up to 12 simple top-level fields. More complex descriptions get a syntax check. The server flags duplicate keys and non-JSON numbers.
@@ -189,7 +191,7 @@ For short prose, a repeated passage can also stop generation when recent phrases
 
 ## Recovery and limits
 
-With Answer plan On, you can pause a planned reply in the chat. Expand a step to see its completion criterion and actions. Pause stops generation and releases the inference slot. Use **Resume plan** on the latest reply after stopping or reopening a chat. A restart never triggers an unattended tool call.
+Collapse the plan to see the current step and the number of finished steps. **Pause plan** stays available in both views when recovery is enabled. It stops generation and releases the inference slot. Expand a step to see its completion criterion and actions. Use **Resume plan** on the latest reply after stopping or reopening a chat. If planning is off, choose **Turn on Answer plan** first. A restart never triggers an unattended tool call.
 
 - **Cancel step** skips a tool step that is running or waiting. It stays cancelled when the plan resumes, and steps that depend on it stay blocked. Resuming runs failed lookups and calculations again and regenerates the answer and its verification. To start over, use **Retry** on the reply.
 - A tool already running may finish after a stop. File writes and unknown plugins are marked before dispatch. If interrupted they cannot be replayed by recovery. Check downloads before starting another request.
