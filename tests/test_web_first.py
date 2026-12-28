@@ -133,6 +133,22 @@ def test_a_new_index_begins_with_pages_that_answer_common_questions(tmp_path, mo
     assert order(web_crawler.Crawler(index, threading.Event())) == ["https://d.org/needed", *pages["vi"][:2], *pages["en"]]
 
 
+def test_the_head_start_does_not_wait_for_other_websites(tmp_path):
+    """Of a website with 70 of these pages only two were read, and then 200 others came first."""
+    index = WebIndex(str(tmp_path))
+    index.set_sites([], wide=True)
+    wide = index.sites()[0]
+    index.read_first([f"https://big.org/{n}" for n in range(30)])
+    index.add_known(wide["id"], [Entry(f"https://other.org/{n}") for n in range(9)], 1, wide=True)
+    crawler = web_crawler.Crawler(index, threading.Event())
+    crawler.sites = index.sites()
+    crawler.add_lists(wide, [(web_crawler.TOP_LIST, "top", None)])
+    with index.db:
+        index.db.execute("UPDATE lists SET next_at=4e9")
+    crawler.refill(wide["id"], time.time())
+    assert [host for _, _, host in crawler.waiting].count("big.org") == 20 and [host for _, _, host in crawler.waiting].count("other.org") == 2
+
+
 def test_the_head_start_has_only_addresses():
     vietnamese, english, both = (web_head_start.pages(x) for x in (["vi"], ["en"], []))
     assert both[:2] == [vietnamese[0], english[0]] and set(both) == set(vietnamese) | set(english) and len(both) == len(set(both)) > 1000

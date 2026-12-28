@@ -272,12 +272,13 @@ class Crawler:
         return self.index.read_there(host) >= self.index.fame(host)[1]
 
     def refill(self, sid, now):
-        """More pages of the wider web to choose from. Two of a host at most: the others can go meanwhile."""
+        """More pages of the wider web to choose from. Two of a host at most: the others can go meanwhile. Of those that questions need
+        or that a new index begins with, more, because this is only called again when all have had their turn."""
         db, there = self.index.reader(), Counter(host for _, _, host in self.waiting)
 
-        def add(work, row, url):
+        def add(work, row, url, most=2):
             host = urlsplit(url).netloc
-            if row[0] in self.queued or host in self.busy or there[host] >= 2:
+            if row[0] in self.queued or host in self.busy or there[host] >= most:
                 return 0
             there[host] += 1
             self.queued.add(row[0])
@@ -303,7 +304,7 @@ class Crawler:
         while not self.full and added < 200 and seen < 10_000:      # a news website can have hundreds that come first
             rows = db.execute(PAGE + "WHERE site=? AND state=? AND (next_at IS NULL OR next_at<=?) AND rank<? ORDER BY rank LIMIT 2000 OFFSET ?",
                               (sid, KNOWN, now, 1e9 if better is None else better, seen)).fetchall()
-            added += sum(add(self.visit, row, row[1]) for row in rows)
+            added += sum(add(self.visit, row, row[1], 20 if row[-1] < USED else 2) for row in rows)
             seen += 2000
             if len(rows) < 2000:
                 break
