@@ -174,7 +174,7 @@ It also holds the names that the tests take from it. A script imports from the m
 | `web_index.py`, `web_crawler.py`, `web_first.py`, `web_topics.py`, `web_head_start.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
 | `web_wanted.py` | `wanted()`, `says()` | What kind of thing a question wants to know (a price, a year), and whether a text says it. |
 | `web_text.py` | `html_to_text()`, `page_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
-| `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
+| `web_parts.py` | `choose()`, `compare()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
 | `plan_facts.py` | `fact_question()` | Knows a question about a fact, which is looked up before the model writes. |
 | `citations.py` | `RealSources`, `real_sources()` | Takes out source numbers that no source has. |
 | `grounding.py` | `rerank()`, `local_query()`, `select_evidence()` | Bounded evidence handling for document tools. |
@@ -1942,6 +1942,25 @@ deleted either, because the file doesn't shrink. A page that has answered a ques
 (`USED`), so it stays. Four times a day the crawler's process looks for 20 of the pages by their titles (`test_itself()`), and the self-check
 (§26.2) warns when fewer than 60% are found.
 
+**By what a page is about.** `OwnSearch.in_order()` shows the knowledge base's embedding model (§10), if there is one, the question and the 24 best
+candidates: the title and the 600 characters of each that say most. A page that says it in other words comes up, and one that only shares the words
+goes down. The points are the ones of `score()` plus four times the similarity (`MEANING`). The time limits are those of the pieces (`web_parts.compare()`):
+after 1.5 s it starts no other call, and after 3 s the search goes on by words. It decides nothing else:
+
+- Whether the index is enough comes from the order by words, as before. The page for which it is trusted then stays the first.
+- If the backup answers, the model isn't asked, because its results come first anyway.
+- A question about something new, or with a number or a version, keeps the order by words. There the date or the number decides.
+
+| | English (200 questions) | Vietnamese (200) |
+|---|---|---|
+| The right article is among the six: by words, by words and meaning | 164, 170 | 111, 110 |
+| The text that the model gets has the answer | 130, 142 | 97, 98 |
+
+These are hard questions from Natural Questions and ViQuAD, with the indexes and the model of "Web search details". It took 1.1 s (median) on 3 processor cores.
+On 261 everyday questions and an index of 30,000 pages of real websites it changed nothing in sum: 168 right with either order when only the index answers, 5 gained and
+5 lost. So it pays off with a big index, such as one with Wikipedia. Eight times the similarity lost 3 of these 261 and gained nothing more on the hard ones.
+Asking the model about every page of the index instead was tried and left out: the more pages there were, the more often it preferred a wrong one.
+
 **When the backup refuses.** DuckDuckGo asks some servers for a human check: whole networks, or for a while, and longer searches more than short ones.
 The server asks once more after 1.5 seconds and then leaves it. `search_backup()` counts what became of each search in `search/index.db` (`backup`:
 day, engine, "answered", "refused" or "failed", never the words; kept for a month). Settings shows the last seven days, and the self-check warns when half of the
@@ -3310,6 +3329,7 @@ each with its own temporary folder, and replace external systems with fakes:
 | `test_access.py` | Which addresses are for everybody; every other one must refuse members and apps' keys |
 | `test_second_step.py` | Authenticator codes against RFC 6238, codes and recovery codes that work once, sign-in with them, lockout, ways back in; the admin log: every admin endpoint has a name in it, what it says and what it must never hold |
 | `test_chat_search.py` | Words kept with every change, chats from older versions, pictures not searched, a slow search that holds nobody up |
+| `test_web_order.py` | The pages of the own index in the order of what they are about: which questions, the time limit, and that it decides nothing else |
 | `test_backup_search.py` | The backup turns this server away: it is counted, admins see it, and the answer says so |
 | `test_web_long_use.py` | Many questions at once, a full disk, the index's own test and what the self-check says about it |
 | `test_web_first.py` | Which websites are visited first, late and never, by their names |

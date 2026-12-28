@@ -1285,6 +1285,7 @@ What to expect:
 
 - It is good at the websites that you add, at finding a website by its name, and at questions that are close to what a page says.
   Anything rare still needs the backup, because DuckDuckGo knows billions of pages and yours a few million at most.
+- With an embedding model in the knowledge base, it also finds pages that say something in other words. Such a search takes about a second longer on a processor.
 - A page that the backup had to find is read by your index next, so the same question stays at home the next time.
 - DuckDuckGo turns some servers away because it takes them for a program. Settings shows how often that happened in the last seven days, the
   self-check warns when it is half of the searches, and an answer that only had your own index to go by says so. Wikipedia in the index helps most then.
