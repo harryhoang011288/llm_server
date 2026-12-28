@@ -668,6 +668,9 @@ def test_a_chat_uses_the_own_index(make_server, fake_search):
         assert os.path.exists(s.dir / "search" / "index.db")
         assert s.post("/api/search", json={"add": {"url": "nonsense"}}).status_code == 400
         assert s.post("/api/search", json={"speed": "warp"}).status_code == 400
+        assert s.post("/api/search", json={"topics": ["cooking"]}).status_code == 400
+        lists = {t["id"]: t for t in s.get("/api/search").json()["topic_lists"]}
+        assert {"work-vietnam", "programming"} == set(lists) and not any(t["on"] or t["read"] for t in lists.values()) and lists["programming"]["gb"] > 0
         # Without the index, and with the backup off, the model is told that it can't search.
         s.post("/api/search", json={"remove": site.url + "/", "backup": False}).raise_for_status()
         while s.get("/api/search").json()["known"] and time.time() < end + 30:
