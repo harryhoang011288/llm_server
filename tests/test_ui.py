@@ -859,6 +859,10 @@ def test_authenticator_setup_on_phone(browser, make_server):
         pending.pop().fulfill(json={"secret": "OLD", "link": "old"})
     with pg.expect_request("**/api/me/second-step"):
         pg.click("#stepBody [type=submit]")
+    for _ in range(100):        # the request is seen a moment before the route above has it
+        if pending:
+            break
+        pg.wait_for_timeout(50)
     assert pending[0].request.post_data_json["code"] == "123456"     # the late response didn't replace the form
     pg.click("#stepClose")
     pg.wait_for_selector("dialog.alert:has-text('Leave setup?')")
@@ -3688,6 +3692,8 @@ def test_settings_search_navigation(browser, make_server, width):
     expect(results.locator("button")).to_have_count(3)
     search.press("ArrowDown")
     pg.keyboard.press("ArrowDown")
+    expect(results.locator("button").nth(1)).to_be_focused()
+    pg.evaluate("applyPermissions()")       # as when the account has loaded late
     expect(results.locator("button").nth(1)).to_be_focused()
     pg.keyboard.press("ArrowUp")
     pg.keyboard.press("ArrowUp")
