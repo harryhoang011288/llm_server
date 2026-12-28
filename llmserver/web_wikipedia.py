@@ -20,7 +20,7 @@ DUMPS = os.environ.get("LLM_WIKIPEDIA_DUMPS", "https://dumps.wikimedia.org")
 SITE = WIKIPEDIA + ":"      # "wikipedia:vi" stands for one language among the websites of the index
 PIECE = 4_000_000           # bytes asked for at a time
 LEAST = 200                 # characters: many articles are one sentence that a program made, about a beetle or a village
-BYTES = 1.3                 # in the index, for each character of an article
+BYTES = 1.4                 # in the index, for each character of an article
 _PAGE = re.compile(r"<page>(.*?)</page>", re.S)
 _TITLE, _SPACE, _REVISION = re.compile(r"<title>(.*?)</title>", re.S), re.compile(r"<ns>(-?\d+)</ns>"), re.compile(r"<revision>\s*<id>(\d+)</id>")
 _REDIRECT, _TEXT = re.compile(r'<redirect title="([^"]*)"'), re.compile(r"<text\b[^>]*(?<!/)>(.*?)</text>", re.S)
