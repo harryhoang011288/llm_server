@@ -134,8 +134,10 @@ With **On**, select **Edit and approve before running** to change labels or add 
 Press **Enter** in a step label to move to the next label or the approval button.
 Choose **Approve and run** to start.
 Only the listed tools can run after approval. A listed tool can run more than once.
-Cancel to leave the request unanswered. Switching **Off** keeps earlier plans in chat
-history. Switch **On** again to resume a paused plan.
+If you close a changed plan, choose **Keep editing** or **Discard edits**. Cancelling leaves
+the request unanswered. Switching **Off** keeps earlier plans in chat history. On a paused
+reply, choose **Turn on Answer plan**, then **Resume plan** or **Resume run** to continue.
+Turning planning on by itself leaves the work paused.
 
 Open **Reply details** below a successful answer for its completed plan, token counts
 and timing. Active steps and plans needing attention stay above the answer.

@@ -11,6 +11,8 @@ Your browser remembers this setting. On upgrade, a saved Fast preference becomes
 
 The last step shows what the server will check. For example, a request for three bullet points gets a count check. The server chooses the depth of review automatically. Three or more listed questions normally receive a more detailed review. Automatic preparation and verification labels stay out of the writing prompt. Approved instructions and tool guidance still reach the writer.
 
+The approval button stays in view while you scroll through the steps. If you close a changed plan, choose **Keep editing** to return to your changes or **Discard edits** to cancel the request.
+
 If you change an exact bullet count in the Answer or Check step, the approval button shows the new total. Approving applies it to writing, checking and recovery. API clients confirm the change by submitting the edited `approved_plan`. Use the same new total in both steps if you edit both. Descriptions never grant permission to use a tool.
 
 Completed plans appear in **Reply details** under the answer. Plans that need attention stay above it. Expand the last step for details. **Needs review** on a completed plan means the reviewer still has concerns. The report identifies missing sections, fields and parts by their position in the request. A correction that fixes one omission but drops a different part is rejected.

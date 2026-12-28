@@ -366,6 +366,31 @@ function canRecoverRun(m) {
   return planningOn() || !(m.planId || m.plan?.length || m.plans?.length || ["standard", "deep"].includes(m.runMode));
 }
 
+function recoveryControls(m, runAction) {
+  if (!runAction && !(m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish)
+      || m.assessment?.steps?.some(step => step.state === "partial" && step.coverage?.next_part)))) return null;
+  const bar = document.createElement("div");
+  bar.className = "planRecovery";
+  const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[runAction] || "Resume plan";
+  if (!canRecoverRun(m)) {
+    const hint = document.createElement("span");
+    hint.textContent = "Answer plan is off. Turn it on to " + (runAction ? runAction + " this run." : "resume this plan.");
+    bar.append(hint, btn("Turn on Answer plan", () => {
+      // Restore the setting only. Starting work always takes a separate click.
+      $("planningMode").value = "on";
+      $("planningMode").dispatchEvent(new Event("change"));
+      $("messages").querySelector(".planRecovery button")?.focus();
+    }));
+  } else {
+    if (runAction === "resume" || m.finish === "paused") {
+      bar.append(Object.assign(document.createElement("span"), {textContent: "Resume to reuse completed work."}));
+    }
+    bar.append(btn(label, () => runAction ? recoverRun(m, runAction) : changePlan(m, "resume"),
+      runAction ? label : "Reuse completed work"));
+  }
+  return bar;
+}
+
 async function recoverRun(m, action) {
   if (controller || current.messages.at(-1) !== m || !m.runId || !canRecoverRun(m)) return;
   const chat = current;
@@ -455,8 +480,11 @@ function assistantBubble(m, i) {
     acts.append(read);
   }
   const last = !controller && !messageEdit && i === current.messages.length - 1;
-  if (last && (!m.runId || !["paused","interrupted","failed","waiting_approval"].includes(m.status)))
-    acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
+  const runAction = last && m.runId && (["paused","interrupted"].includes(m.status) ? "resume" :
+    m.status === "failed" ? "retry" : m.status === "waiting_approval" ? "approve" : null);
+  const recovery = last && recoveryControls(m, runAction);
+  if (last && !runAction)
+    acts.appendChild(iconBtn("retry", "Retry", retry, recovery ? "Start over with a new answer" : "Generate a new answer"));
   if (!controller && m.answer) {
     const more = [
       { label: "Open in Canvas", run: () => openCanvas(i), title: "Edit a copy and preview files" },
@@ -467,19 +495,12 @@ function assistantBubble(m, i) {
     button.setAttribute("aria-haspopup", "menu");
     acts.append(button);
   }
-  if (last) {
-    if (m.runId && ["paused","interrupted","failed","waiting_approval"].includes(m.status)) {
-      const action = m.status === "waiting_approval" ? "approve" : m.status === "failed" ? "retry" : "resume";
-      const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[action];
-      if (canRecoverRun(m)) acts.appendChild(btn(label, () => recoverRun(m, action)));
-    } else if (planningOn() && m.planId && (!m.finish || ["length","stopped","paused","error"].includes(m.finish)
-               || m.assessment?.steps?.some(step => step.state === "partial" && step.coverage?.next_part))) {
-      acts.appendChild(btn("Resume plan", () => changePlan(m, "resume"), "Reuse completed work"));
-    } else if (m.finish === "length" || m.finish === "stopped")
-      acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
-  }
+  if (last && !runAction && (!recovery || !planningOn()) && (m.finish === "length" || m.finish === "stopped"))
+    acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
   addTime(acts, m);
-  wrap.append(b, stats, acts);
+  wrap.append(b, stats);
+  if (recovery) wrap.append(recovery);
+  wrap.append(acts);
   wrap._update = (streaming, isThinking) => {
     wrap.classList.toggle("live", streaming);
     taskProgress.update(plan, m, streaming);

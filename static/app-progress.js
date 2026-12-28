@@ -15,9 +15,9 @@ const taskProgress = (() => {
     ring.setAttribute("cy", "12");
     ring.setAttribute("r", inProgress(state) ? "8.5" : "10");
     icon.appendChild(ring);
-    if (state === "done") {
+    if (state === "done" || state === "paused") {
       const path = document.createElementNS(ns, "path");
-      path.setAttribute("d", "M7.5 12.5l3.5 3.7 6-8.4");
+      path.setAttribute("d", state === "paused" ? "M9.5 8.5v7m5-7v7" : "M7.5 12.5l3.5 3.7 6-8.4");
       icon.appendChild(path);
     } else if (inProgress(state)) {
       const arc = ring.cloneNode();
@@ -42,7 +42,7 @@ const taskProgress = (() => {
       const notice = $("planCount"), approve = $("approvePlan");
       const counts = new Set();
       if (preview.bullets) {
-        for (const input of rows.querySelectorAll('[data-tool="answer"] input,[data-tool="verify"] input')) {
+        for (const input of rows.querySelectorAll('[data-tool="answer"] textarea,[data-tool="verify"] textarea')) {
           const text = input.value.replace(/```[\s\S]*?```/g, "");
           const hits = [...text.matchAll(/\b([1-9]\d?)\s+(?:bullet(?:s| points?)?|gạch đầu dòng)\b/gi)];
           if (hits.length !== 1) continue;
@@ -60,18 +60,25 @@ const taskProgress = (() => {
       approve.textContent = counts.size === 1 ? "Approve " + count + (count === 1 ? " bullet" : " bullets") + " and run" : "Approve and run";
     }
     rows.oninput = showCount;
+    // Older browsers lack field-sizing. Refit on edits and width changes.
+    function fit(field) {
+      if (CSS.supports("field-sizing", "content") || !field.clientWidth) return;
+      field.style.height = "auto";
+      field.style.height = field.scrollHeight + "px";
+    }
+    const resize = new ResizeObserver(() => rows.querySelectorAll("textarea").forEach(fit));
     const refresh = () => {
       add.disabled = !tools.length || rows.children.length >= 8;
       for (const [i, row] of Array.from(rows.children).entries()) {
-        row.querySelector("input").setAttribute("aria-label", "Step " + (i + 1));
+        row.querySelector("textarea").setAttribute("aria-label", "Step " + (i + 1));
         row.querySelector("select")?.setAttribute("aria-label", "Allowed tool for step " + (i + 1));
         row.querySelector("button")?.setAttribute("aria-label", "Remove tool from step " + (i + 1));
       }
     };
     function insert(label, tool, before = null) {
-      const row = document.createElement("div"), title = document.createElement("input");
+      const row = document.createElement("div"), title = document.createElement("textarea");
       row.dataset.tool = tool;
-      title.type = "text";
+      title.rows = 1;
       title.value = label;
       title.placeholder = "Describe this step";
       title.maxLength = 120;
@@ -80,10 +87,14 @@ const taskProgress = (() => {
       title.onkeydown = e => {
         if (e.key !== "Enter" || e.isComposing) return;
         e.preventDefault();
-        if (title.reportValidity()) (row.nextElementSibling?.querySelector("input") || $("approvePlan")).focus();
+        if (title.reportValidity()) (row.nextElementSibling?.querySelector("textarea") || $("approvePlan")).focus();
       };
-      title.oninput = () => title.setCustomValidity(!title.value.trim() || title.value.includes("<")
-        ? "Enter a plain text label." : "");
+      title.oninput = () => {
+        // Labels may wrap visually, but the server accepts a single line.
+        if (title.value.includes("\n")) title.value = title.value.replaceAll("\n", " ");
+        title.setCustomValidity(!title.value.trim() || title.value.includes("<") ? "Enter a plain text label." : "");
+        fit(title);
+      };
       if (local(tool)) {
         const type = document.createElement("span");
         type.textContent = human(tool);
@@ -100,7 +111,7 @@ const taskProgress = (() => {
           const next = row.nextElementSibling || row.previousElementSibling;
           row.remove();
           refresh();
-          (next?.querySelector("input") || add).focus();
+          (next?.querySelector("textarea") || add).focus();
         };
         row.append(select, title, remove);
       }
@@ -109,22 +120,32 @@ const taskProgress = (() => {
       return title;
     }
     preview.plan.forEach((text, i) => insert(text, preview.plan_tools[i]));
+    const steps = () => Array.from(rows.children, row => ({
+      tool: row.dataset.tool, label: row.querySelector("textarea").value.trim()
+    }));
+    const original = JSON.stringify(steps());
     showCount();
     add.onclick = () => insert("", tools[0], rows.querySelector('[data-tool="answer"]')).focus();
     return new Promise(resolve => {
       dialog.returnValue = "";
       const cancel = () => dialog.close("cancel");
-      $("cancelPlan").onclick = cancel;
+      $("cancelPlan").onclick = async () => {
+        if (JSON.stringify(steps()) !== original && !await ask({
+          title: "Discard plan edits?", message: "Your changes will be lost and the plan won’t run.",
+          action: "Discard edits", cancel: "Keep editing", danger: true
+        })) return;
+        if (!signal.aborted) cancel();
+      };
       signal.addEventListener("abort", cancel, {once:true});
       dialog.onclose = () => {
         signal.removeEventListener("abort", cancel);
-        const edited = Array.from(rows.children, row => ({
-          tool: row.dataset.tool, label: row.querySelector("input").value.trim()
-        }));
+        resize.disconnect();
+        const edited = steps();
         rows.replaceChildren();
         resolve(dialog.returnValue === "approve" ? edited : null);
       };
       dialog.showModal();
+      if (!CSS.supports("field-sizing", "content")) resize.observe(rows);
     });
   }
 
@@ -189,6 +210,7 @@ const taskProgress = (() => {
     step.state = "active";
     if (event.step_id) step.id = event.step_id;
     step.result = index;
+    if (event.status === "paused") { step.state = "paused"; return; }
     if (event.retry) step.state = "retrying";
     if (event.status !== "searching") {
       const empty = ["docs", "web"].includes(event.kind) && !event.results?.length;
@@ -269,6 +291,7 @@ const taskProgress = (() => {
   function finish(m) {
     for (const event of m.searches || []) {
       if (event.status === "searching") {
+        if (m.finish === "paused") { event.status = "paused"; continue; }
         event.status = "error";
         event.error = m.finish === "stopped" ? "Stopped" : "Interrupted";
       }
@@ -295,7 +318,7 @@ const taskProgress = (() => {
     if (row.criterion) lines.push(row.criterion);
     if (event?.cached) lines.push("Used a recent result for the same inputs.");
     if (event?.reused) lines.push("Restored from the saved plan.");
-    if (event && event.status !== "searching") {
+    if (event && event.status !== "searching" && event.status !== "paused") {
       if (Number.isFinite(event.elapsed_ms)) {
         const count = event.result_count || 0;
         const duration = event.elapsed_ms < 1000 ? Math.round(event.elapsed_ms) + " ms" :
@@ -307,7 +330,7 @@ const taskProgress = (() => {
         if (names.length) lines.push("Depends on " + names.join(", "));
       }
       if (event.query) lines.push(event.query);
-      if (event.error) lines.push(event.error);
+      if (event.error && !(row.state === "paused" && event.error === "Interrupted")) lines.push(event.error);
       if (event.summary) lines.push(event.summary);
       if (event.coverage?.next_part) lines.push("Next unread part " + event.coverage.next_part + " of " + event.coverage.total + ".");
       if (row.state === "insufficient") lines.push("No usable result returned.");
@@ -487,6 +510,7 @@ const taskProgress = (() => {
       rows.length + (rows.length === 1 ? " step" : " steps");
     const prefix = version ? "Updated plan" : m.approved ? "Approved plan" : "Plan";
     const notice = m.limit ? " · " + (m.limit === "time" ? "Time limit" : "Token limit") :
+      m.status === "interrupted" ? " · Interrupted" :
       m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
     title.textContent = prefix + " · " + count + notice;
     if (!streaming && (m.assessment?.state === "waiting" || m.stage === "waiting")) {
