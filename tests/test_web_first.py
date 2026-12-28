@@ -1,10 +1,11 @@
-"""Which websites of the wider web come first, and which never."""
+"""Which websites of the wider web come first, and which never. And the ready lists of websites for a topic."""
 import threading
+import time
 
 import pytest
 
-from llmserver import web_crawler, web_first
-from llmserver.web_index import WebIndex
+from llmserver import selfcheck, web_answers, web_crawler, web_first, web_settings, web_topics
+from llmserver.web_index import SIZES, WebIndex, address
 from llmserver.web_pages import Entry
 
 
@@ -45,3 +46,49 @@ def test_the_start_list_comes_first(tmp_path, monkeypatch):
     urls = [url for url, in index.db.execute("SELECT url FROM pages ORDER BY rank")]
     assert set(urls[:2]) == {"https://vnexpress.net/", "https://britannica.com/"} and urls[2:] == ["https://shop.example/", "https://login.example.org/"]
     assert index.fame("vnexpress.net") == (0, 400)
+
+
+def test_topics_are_ready_lists_of_websites(tmp_path):
+    for name, topic in web_topics.TOPICS.items():
+        urls = [s["url"] for s in web_topics.websites([name])]
+        assert topic.title and topic.about and 1000 < topic.pages <= len(urls) * SIZES[web_topics.SIZE][0] and len(urls) == len(set(urls)) > 4 and all(url == address(url) and not web_first.unwanted(url.split("/")[2]) for url in urls)
+    index, one = WebIndex(str(tmp_path)), web_topics.websites(["programming"])[0]["url"]
+    web_settings.apply(index, web_settings.clean({"topics": ["programming", "programming"], "sites": [{"url": one, "size": "large"}, "a.org"]}))
+    sites = {s["url"]: s["size"] for s in index.sites()}
+    assert sites[one] == "large" and set(sites) == {s["url"] for s in web_topics.websites(["programming"])} | {"https://a.org/"}
+    web_settings.apply(index, web_settings.clean({"sites": ["a.org"]}))
+    assert [s["url"] for s in index.sites() if not s["gone"]] == ["https://a.org/"]
+    with pytest.raises(ValueError, match="small, medium or large"):
+        web_settings.clean({"sites": [{"url": "a.org", "size": web_topics.SIZE}]})
+    for bad in ("programming", ["cooking"], [["programming"]]):
+        with pytest.raises(ValueError, match="work-vietnam and programming"):
+            web_settings.clean({"topics": bad})
+
+
+def test_a_topic_that_a_website_closes_is_no_fault_of_the_server(tmp_path):
+    index = WebIndex(str(tmp_path))
+    web_settings.apply(index, web_settings.clean({"topics": ["programming"], "sites": ["a.org"]}))
+    index.set_options(alive=time.time())
+    for site in index.sites()[:-1]:
+        index.note(site["id"], "It turns visits away (error 403)")
+    own = web_answers.OwnSearch(index)
+    assert selfcheck.check_web_index(own)["status"] == "ok"
+    index.note(index.sites()[-1]["id"], "It turns visits away (error 403)")
+    assert "a.org: It turns visits away (error 403)." in selfcheck.check_web_index(own)["detail"]
+
+
+def test_many_chosen_websites_leave_visits_for_the_wider_web(tmp_path, monkeypatch):
+    """Dozens of chosen websites took every visit until all their pages were read, half a day at the normal speed."""
+    monkeypatch.setattr(web_crawler, "PAUSE", 0)
+    index = WebIndex(str(tmp_path))
+    index.set_sites([{"url": f"https://a{n}.org/", "size": "medium"} for n in range(30)], wide=True)
+    crawler = web_crawler.Crawler(index, threading.Event())
+    crawler.sites, wide = index.sites(), index.sites()[-1]
+    crawler.add_lists(wide, [(web_crawler.TOP_LIST, "top", None)])
+    with index.db:
+        index.db.execute("UPDATE lists SET next_at=4e9")
+    index.add_known(wide["id"], [Entry(f"https://b{n}.org/") for n in range(30)], 0, wide=True)
+    given = [crawler.next_work()[1]["url"] for _ in range(30)]
+    assert given.count("*") == 10
+    crawler.options = {"paused": True}
+    assert not crawler.next_work()

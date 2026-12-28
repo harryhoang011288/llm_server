@@ -171,7 +171,7 @@ It also holds the names that the tests take from it. A script imports from the m
 |---|---|---|
 | `backends.py` | `Backend`, `EchoBackend`, `LlamaServerBackend`, `_ENGINES`, `ModelHolder` | Turn a chat into a stream of text pieces + metadata dicts (`Echo` fakes everything for development); track every llama-server process; background loading, status, switch, engine watchdog. |
 | `websearch.py` | `web_search()`, `plan_queries()`, `search_brave()`, `search_ddg()`, `read_pages()`, `safe_get()` | Search providers, query planning (1–2 queries, dates for news), page reading behind the private-address guard. |
-| `web_index.py`, `web_crawler.py`, `web_first.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
+| `web_index.py`, `web_crawler.py`, `web_first.py`, `web_topics.py`, `robots.py`, `web_pages.py`, `web_scripts.py`, `web_ranking.py`, `web_answers.py`, `web_wikipedia.py`, `wikitext.py`, `web_settings.py`, `api_search.py` | `WebIndex`, `Crawler`, `CrawlerProcess`, `OwnSearch`, `score()` | The server's own web index: visits, storage, order, and whether its answer is enough (§9.3). |
 | `web_wanted.py` | `wanted()`, `says()` | What kind of thing a question wants to know (a price, a year), and whether a text says it. |
 | `web_text.py` | `html_to_text()`, `page_text()` | The readable text of a web page: no menus or scripts, one line for each row of a table. |
 | `web_parts.py` | `choose()`, `model()` | Picks the pieces of the pages found that the model reads, by words and by meaning. |
@@ -1819,6 +1819,7 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 | `web_crawler.py` | Visits websites in a process of its own with low priority. A lock on `search/crawler.lock` keeps two servers of one data folder, as during an update, from crawling at once |
 | `robots.py` | robots.txt by RFC 9309 (`*`, `$`, the longest rule wins), `Crawl-delay`, `noindex`, `nosnippet`, and `Content-Signal`: a website that says `search=no` or `ai-input=no` isn't read |
 | `web_first.py` | A start list of 150 websites that answer questions, in English and Vietnamese, and what the name of a website says: pornography and gambling (never), sign-in pages and programs (late), other languages (last) |
+| `web_topics.py` | Topics that an admin switches on, each a ready list of websites that are then read as if they had been chosen one by one |
 | `web_pages.py` | A page's title, text, date, links and canonical address; PDFs; feeds and sitemaps |
 | `web_scripts.py` | The text that a page of JavaScript carries as data. Nothing is run |
 | `web_index.py` | `search/index.db`: websites, addresses and texts (compressed), with an FTS5 index of the words of read pages and one of known addresses |
@@ -1827,7 +1828,8 @@ names from the SQL Server tables out of a web search (§9.5) runs before both.
 | `web_wikipedia.py`, `wikitext.py` | Wikipedia from its monthly files, and its notation as text |
 | `web_settings.py`, `api_search.py` | `web_index` in `config.json`, and the admin's page |
 
-**What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. The
+**What it visits.** Chosen websites are read deeply (300, 3,000 or 30,000 pages) from their start page, sitemaps and feeds. They get two of three
+visits as long as something is due there, so dozens of them don't keep the wider web, and the pages that questions need, waiting. The
 wider web starts from the [million most visited websites](https://github.com/zakird/crux-top-lists) (Google's Chrome UX Report,
 CC BY-SA 4.0, fetched monthly): 3 to 200 pages of each by its fame, first pages of many websites before many pages of one, the
 countries of the wanted languages first, and then along the links. That list alone begins with shops, sign-in pages, films and games. So the start
@@ -2030,6 +2032,18 @@ has 86 new ones with numbers, prices, dates and names), and answered again by th
 
 So 14 more searches in 269 go to the backup. How close a number must stand to the question's words (`NEAR`) was chosen on these questions, so on others it helps a little less. What
 still goes wrong is a number of the same kind about something else: "minutes" and "week" in a report about football.
+
+**Topics in depth.** The 261 of these questions that have an answer, with nobody but the index to give it. The index of 13,000 pages from above, and the same one after
+both topics (`web_topics.py`) had been on for 24 minutes at the speed "fast". By then it had read 12,000 of their 65,000 pages. (The list for programming had 30 websites then, and has 34 now.)
+
+| | Before | With the topics |
+|---|---|---|
+| Work in Vietnam | 11 of 28 | 23 |
+| Computers and Excel | 12 of 29 | 20 |
+| Documentation of programming languages and databases | 16 of 19 | 17 |
+| Everything else | 108 of 185 | 110 |
+
+The websites come from 122 candidates that the crawler visited for 12 to 25 minutes. A page of a topic takes 17 KB in the index, with its words and the addresses that it brings.
 
 **Facts are looked up first.** A small model answers "Who painted the Mona Lisa?" from memory and is often right, and "population of Da Nang"
 just as surely and wrong. So `tool_loop.Reply.choose_first_search()` searches such a question itself before the model writes: `plan_facts.fact_question()`

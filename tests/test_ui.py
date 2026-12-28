@@ -4105,6 +4105,15 @@ def test_an_admin_builds_the_web_index(browser, make_server):
         expect(pg.locator("#braveStatus")).to_have_text("Own index")
         pg.click("#webVisits")
         expect(pg.locator("#webState")).to_contain_text("Visits are off")
+        # A topic is a ready list of websites. Visits are off, so none of them is visited here.
+        topic = pg.locator("#webTopics label", has_text="Work in Vietnam")
+        expect(topic).to_contain_text("websites, about 24,000 pages and 0.4 GB")
+        topic.locator("input").check()
+        expect(topic).to_contain_text("0 of about 24,000 pages read, from 0 of")
+        assert s.get("/api/search").json()["topics"] == ["work-vietnam"] and pg.locator("#webSites .mrow").count() == 1
+        topic.locator("input").uncheck()        # it has no pages yet, so nobody is asked
+        expect(topic).to_contain_text("24,000 pages and 0.4 GB")
+        assert not pg.evaluate("document.documentElement.scrollWidth > innerWidth")
         row.locator("button").last.click()
         pg.click("text='Remove'")
         answer_question(pg, "Remove")

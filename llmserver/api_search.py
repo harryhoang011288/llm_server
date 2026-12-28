@@ -5,7 +5,7 @@ import time
 from fastapi import HTTPException, Request
 
 from . import state as shared
-from . import web_settings
+from . import web_settings, web_topics
 from .accounts import read_json, update_json
 from .web_index import SIZES, WIDE, WIKIPEDIA
 
@@ -29,7 +29,7 @@ def register(app, deps):
         web = index()
         if time.monotonic() - counted[0] > 5 or not counted[0]:
             counted[:] = [time.monotonic(), web.counts()]
-        now, sites, wide, wikipedia, files = settings(), [], {}, [], web.options()
+        now, sites, wide, wikipedia, files = settings(), {}, {}, [], web.options()
         for site in web.sites():
             read, known = counted[1].get(site["id"], (0, 0))
             if site["size"] == WIKIPEDIA:
@@ -42,9 +42,17 @@ def register(app, deps):
             if site["url"] == WIDE:
                 wide = row if not site["gone"] else {}
             elif not site["gone"]:
-                sites.append(row)
+                sites[row["url"]] = row
         read, known = (sum(n[i] for n in counted[1].values()) for i in (0, 1))
-        return {**now, "sites": sites, "wider_web": wide or None, "wikipedia_files": wikipedia, "read": read, "known": known, "bytes": web.bytes(),
+        topics = []
+        for name, topic in web_topics.TOPICS.items():
+            urls, on = topic.websites.split(), name in now["topics"]
+            reads = [sites[url]["read"] for url in urls if on and url in sites]
+            topics.append({"id": name, "title": topic.title, "about": topic.about, "on": on, "websites": urls, "read": sum(reads), "websites_read": sum(n > 0 for n in reads),
+                           "pages": topic.pages, "gb": round(topic.pages * web_topics.PAGE_KB / 1e6, 1)})
+        chosen = {s["url"] for s in now["sites"]}
+        return {**now, "sites": [s for url, s in sites.items() if url in chosen], "topic_lists": topics,
+                "wider_web": wide or None, "wikipedia_files": wikipedia, "read": read, "known": known, "bytes": web.bytes(),
                 "backup_engine": "brave" if shared.SETTINGS.get("brave_api_key") else "duckduckgo"}
 
     @app.post("/api/search")

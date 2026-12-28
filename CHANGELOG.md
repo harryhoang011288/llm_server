@@ -20,6 +20,7 @@
 - Read websites that put their whole page into a form, as those made with ASP.NET do. A web search got no text from them, also when DuckDuckGo found them. Among them are tradingeconomics.com, qdnd.vn and vanban.chinhphu.vn.
 - Get the weather of the place that you ask for. When your web index had only read the pages of other provinces, the answer could have their temperatures. DuckDuckGo is asked then, as for anything else that the index doesn't have.
 - Read two parts of one website side by side, such as the CSS and the HTML pages of a documentation. The second waited until the first was done.
+- Have your web index know a topic in depth: **Settings → Tools and web search → Web search → Topics to read in depth**. **Work in Vietnam** reads 16 websites about wages, leave, insurance, tax and labor law, and **Programming** 34 about languages, databases, Git, Docker and Excel formulas. Both together take about 1 GB. After 24 minutes the index alone had the answer to 43 of 57 such questions, and to 23 before.
 - See in **Settings → Self-check** whether the web index works. Four times a day it looks for 20 of its own pages, and it says when its visits have stopped or a website that you added can't be read.
 - Lose no request when an update takes over at the very moment in which an app sends its next one on an open connection. It could end with “connection reset”.
 - Read PDFs in a web search, and pages whose text only JavaScript shows, as far as they carry it as data. The web index reads the PDFs of the websites that you add, too.

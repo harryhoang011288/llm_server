@@ -1,7 +1,8 @@
 """Visits websites for the server's own web index, in a process of its own with low priority.
 
-The websites that an admin chose come first. What is left of the time goes to the wider web: it starts from a public list of the
-million most visited websites, reads a few pages of each, those in the wanted languages first, and goes on along their links.
+Two of three visits go to the websites that an admin chose, one by one or as a topic (web_topics.py). The others, and all when nothing
+is due there, go to the wider web: it starts from a public list of the million most visited websites, reads a few pages of each,
+those in the wanted languages first, and goes on along their links.
 
 It goes slowly on purpose: one page at a time from each website, PAUSE seconds apart or as far apart as its robots.txt asks,
 and only what robots.txt allows. It says what it is. A website that turns it away, asks for a human or answers "too many
@@ -104,6 +105,7 @@ class Crawler:
         self.ready = {}         # host -> when it may be visited again
         self.busy = set()       # websites, and hosts of the wider web, with a visit under way
         self.turn = {}          # website -> number of visits so far
+        self.looks = 0          # for the next thing to do
         self.idle = {}          # website -> when to look for work there again, and
         self.last = {}          # when it last had some
         self.waiting = deque()  # the next pages of the wider web, and
@@ -187,22 +189,25 @@ class Crawler:
                 self.busy.discard(key)
 
     def next_work(self):
-        """(what is busy with it, website, what to do, its arguments), or None. Chosen websites come before the wider web."""
-        now, wide = time.time(), None
+        """(what is busy with it, website, what to do, its arguments), or None. Of three visits, two go to chosen websites and one to the
+        wider web. Dozens of chosen ones, as with a topic, would keep it and the pages that questions need waiting for half a day."""
+        now, paused = time.time(), self.options.get("paused")
+        wide = next((s for s in self.sites if s["url"] == WIDE and not s["gone"] and not paused), None)
+        self.looks += 1
+        if wide and self.looks % 3 == 0 and (work := self.next_wide(wide)):
+            return work
         # Two parts of one website share its pauses: the one that has waited for longer goes first.
         for site in sorted(self.sites, key=lambda s: (self.idle.get(s["id"], 0), self.last.get(s["id"], 0))):
             if site["gone"]:
                 if site["id"] not in self.busy:
                     return site["id"], site, self.clear
-            elif self.options.get("paused"):
+            elif paused or site is wide:
                 continue
             elif site["size"] == WIKIPEDIA:     # one language at a time
                 if self.idle.get(site["id"], 0) <= now and not any(s["id"] in self.busy for s in self.sites if s["size"] == WIKIPEDIA):
                     self.idle[site["id"]] = now + 5
                     if now - ((self.options.get(site["url"]) or {}).get("finished") or 0) > WIKIPEDIA_AGAIN:
                         return site["id"], site, self.read_wikipedia
-            elif site["url"] == WIDE:
-                wide = site
             elif site["id"] not in self.busy and self.idle.get(site["id"], 0) <= now and (work := self.next(site)):
                 return site["id"], site, *work
         return wide and self.next_wide(wide)
