@@ -5,7 +5,7 @@ import json
 import re
 
 from .plan_output import extract
-from .plan_roles import named_values
+from .plan_values import named_values
 
 
 _KEY = r"[^\W\d][\w-]{0,39}"

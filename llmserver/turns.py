@@ -76,8 +76,6 @@ def plan_summary(result, event):
     if mode := event.get("planning_mode"):
         result.setdefault("runMode", mode)
         result["planningMode"] = mode
-    if "plan_specialists" in event:
-        result["useSpecialists"] = event["plan_specialists"]
     if event.get("approved"):
         result["approved"] = True
     if labels := event.get("plan"):
@@ -87,12 +85,6 @@ def plan_summary(result, event):
         result["plan_tools"] = event.get("plan_tools", [])[:8]
     if stage := event.get("stage"):
         result["stage"] = stage
-    role = event.get("specialist")
-    if role in ("planner", "researcher", "analyst", "writer", "reviewer"):
-        label = role.capitalize() + (" (local)" if event.get("local") else "")
-        roles = result.setdefault("specialists", [])
-        if label not in roles:
-            roles.append(label)
     if report := event.get("assessment"):
         summary = {key: report[key] for key in ("state", "confidence", "corrected", "attempted", "escalated",
                                                 "unsupported", "kind") if key in report}

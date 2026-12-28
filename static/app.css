@@ -336,8 +336,6 @@ pre.folded code { max-height: 330px; overflow: hidden; -webkit-mask: linear-grad
 /* ---- plans */
 .taskPlan { margin: 0 0 16px; padding: 12px 16px; border-radius: 16px; background: var(--code); color: var(--muted); font-size: .9375rem; line-height: 1.45; }
 .taskPlan > summary { font-weight: 600; }
-.taskPlan .planRoles { display: none; margin-top: 2px; font-size: var(--small); font-weight: 400; overflow-wrap: anywhere; }
-.taskPlan[open] .planRoles { display: block; }
 .taskPlan ol { margin: 0; padding: 0; list-style: none; }
 .taskPlan > ol { display: grid; margin-top: 8px; }
 .taskPlan > ol > li { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; overflow-wrap: anywhere; }

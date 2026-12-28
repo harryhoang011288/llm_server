@@ -3,7 +3,7 @@
 In **Settings → Answers → Answer plan**, choose **On** or **Off**. The choice applies to new answers and retries, including background replies.
 
 - **On** is the default. Every answer gets a plan. For simple requests, the server builds the steps locally so it can start writing without an extra model call. More involved requests may need a draft review or one correction. Turn on **Edit and approve before running** to review the steps first.
-- **Off** skips planning, approval, specialist roles and checkpoints. You can still use permitted tools, local checks and background replies. Earlier plans stay in chat history. Turn planning back on to resume one.
+- **Off** skips planning, approval and checkpoints. You can still use permitted tools, local checks and background replies. Earlier plans stay in chat history. Turn planning back on to resume one.
 
 Your browser remembers this setting. On upgrade, a saved Fast preference becomes Off. Auto, Standard and Deep become On. Continuing an existing answer or reconnecting to an active run does not start a new plan.
 
@@ -31,6 +31,7 @@ Completed plans appear in **Reply details** under the answer. Plans that need at
 - A narrow request for a numeric setting in your documents can return the values and source numbers directly. If you specify a fallback such as `UNKNOWN`, a search with no matching evidence can return it. A web lookup for regular hours can cite hours stated in the results. Check the location and dates, especially for holidays and venues with multiple branches.
 - For a self-contained request such as `Return JSON only with key ready set to false.`, the writer can answer without seeing unrelated tool definitions. Adding a lookup or using a custom assistant keeps the usual tool selection.
 - Explicit web exclusions in English and Vietnamese apply to planning, tools and review. You can still request citations from documents.
+- One web search can cover two steps in an automatic plan if the two queries distinguish their subjects and two different result URLs match them. Both steps share the evidence. When it expires, both lookups run again. Cancelling one runs the other again. Check the sources, since term matching can miss differences in meaning.
 - Search retries keep the step ID when the query terms match after removing common search instructions. A changed subject leaves the original lookup unresolved. Whole-document reads report covered part ranges and the next unread part. Partial reads and table previews keep dependent exports blocked. Choose **Resume plan** to continue a partial read using fresh coverage. A search whose results have expired keeps its subject when it runs again.
 - A missing lookup or export can receive one focused follow-up within the existing three-round tool budget. A failed or ambiguous file write cannot be automatically replayed. Missing results stay visible even if a revised plan omits the failed step.
 - Local checks cover simple arithmetic, JSON, requested headings, files, citation IDs, numeric evidence and conflicts in matching key/value lines. These are heuristics. A text correction gets one attempt without tool access. A revised draft must clear at least one finding without introducing new findings. Some drafts are held for these checks. Web chat shows them as drafts meanwhile; apps get the checked answer.
@@ -46,7 +47,7 @@ For a matched accuracy comparison, run this against an idle local server.
 python tools/benchmark_plans.py --output plans.json
 ```
 
-For comparison with earlier releases, the benchmark uses the four legacy API strategies. It sends 112 English and Vietnamese prompts per strategy (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, initial and final modes, escalation, review status, generated tokens, median and p95 timings. Use `--web-chat` to measure draft latency, `--json-cases` for the 18 JSON cases, or `--role-cases` for the 14 paired role cases. Duplicate JSON keys fail scoring. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
+For comparison with earlier releases, the benchmark uses the four legacy API strategies. It sends 112 English and Vietnamese prompts per strategy (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, initial and final modes, escalation, review status, generated tokens, median and p95 timings. Use `--web-chat` to measure draft latency, `--json-cases` for the 18 JSON cases, or `--comparison-cases` for 14 short comparison and control prompts. Duplicate JSON keys fail scoring. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
 
 ### Answer plan On scenarios
 
@@ -62,7 +63,7 @@ do
 done
 ```
 
-The 200 cases cover the 126 paired reference and role prompts, 42 everyday requests, 13 CSV and workbook tasks, 10 document lookups and 9 web scenarios. Only the web suite enables live internet search. It includes ambiguous venues and explicit requests to avoid search. All files and document collections are synthetic. To rerun a subset, add `--only filtered group` to the tables command. To bound extra answer segments, add `--continuations 1` and record that change when comparing results. Use `--seconds 1200` for a 20-minute plan budget per request. A budget stop counts as a failure.
+The 200 cases cover 126 reference and comparison prompts, 42 everyday requests, 13 CSV and workbook tasks, 10 document lookups and 9 web scenarios. Only the web suite enables live internet search. It includes ambiguous venues and explicit requests to avoid search. All files and document collections are synthetic. To rerun a subset, add `--only filtered group` to the tables command. To bound extra answer segments, add `--continuations 1` and record that change when comparing results. Use `--seconds 1200` for a 20-minute plan budget per request. A budget stop counts as a failure.
 
 The runner warms the local CPU engine, then calls the server's tool loop with the On policy, verification enabled and no prior feedback. It measures the whole turn including retries and continuations, excluding model startup, indexing, HTTP and UI overhead. Each row records an answer, plan events, the model call count, dispatched tool calls and tool attempts including rejected requests. One web call may contain several searches.
 
@@ -202,23 +203,3 @@ With Answer plan On, you can pause a planned reply in the chat. Expand a step to
 With planning enabled, the server uses the last 32 outcomes for the same account, model and task category. After at least five standard reviews, fewer than 70% clean completions can trigger a trial of deeper review. After three such trials, the deeper review must perform better for that escalation to continue. Comparable lookup histories prioritize the more reliable tool, breaking ties by time. An estimate appears after three successful runs in a category and mode. These local, bounded statistics reset when the process restarts.
 
 Expand the check step to review individual citation matches, possible contradictions, conflicting values, missing requested parts and confidence in the available evidence. Matching words, numbers and units cannot establish truth. These checks can miss paraphrases, indirect claims and complex calculations. File checks confirm ownership, presence and size and look for expected Office package entries.
-
-## Specialist roles
-
-With Answer plan On, web chat uses specialist roles automatically for complex requests unless you previously turned them off in this browser. Expand a plan to see which roles ran. A label marked “local” indicates a server check. For streaming API calls, opt in with `task_plan: true`, `planning_mode: "on"`, `plan_specialists: true` and `verify_answers: true`. Existing API clients default to roles off.
-
-The roles share one model, the existing tool permissions and a single time and token allowance. Each model round acquires an inference slot. While a tool runs, another chat can use that slot. See [request scheduling](README.md#replies-at-once). The Planner separates evidence gathering from calculations. The Researcher guides existing lookup rounds when a complex research request has search tools available. The Writer follows the requested format and retains references. The Reviewer uses the existing local checks and a deeper audit when needed. Previewing a plan never runs these additional actions.
-
-One search may cover two planned lookups. Automatic plans credit both only when the two queries distinguish the subjects and two distinct result URLs match their terms. The steps share one evidence record. When it expires, both lookups run again. Cancelling one runs the other again. This matching is heuristic. The reviewer may flag uncited derived quantities even when the inputs are cited.
-
-For multi-part comparisons the Analyst can add one tool-free model pass of up to 144 generated tokens. It can suggest source IDs and arithmetic operations. The server filters IDs, checks that numeric operands occur in the supplied data and recomputes results with decimal arithmetic. The Writer still has to check relevance, direction and units. The server discards free-form suggestions and never streams the intermediate model text. The extra pass is skipped for approved or resumed work, missing evidence, or when fewer than 512 tokens or 12 seconds remain. These thresholds reserve room for writing and review.
-
-For a short list of named numeric values followed by an explicit sort or minimum/maximum request, the server can use a local comparison. The check can correct a labels-only answer without another model call. Tied values, repeated labels, units, additional instructions and edited plans are excluded.
-
-Run a paired comparison on an idle local server with the following command. It alternates the order of roles on and off, uses 14 English and Vietnamese requests and records separate scores, role events and timings.
-
-```sh
-python tools/benchmark_plans.py --role-cases --modes auto --output roles.json
-```
-
-Use `--specialists --modes auto` for the existing 112 prompts with selective roles enabled. Both suites use normal inference capacity and usage counters. No external search is involved.

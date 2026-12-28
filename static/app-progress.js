@@ -206,15 +206,6 @@ const taskProgress = (() => {
     if (answer && available(answer) && !running(answer)) select(rows, answer);
   }
 
-  function specialize(m, role, localCheck) {
-    if (!["planner", "researcher", "analyst", "writer", "reviewer"].includes(role)) return;
-    const label = role[0].toUpperCase() + role.slice(1) + (localCheck ? " (local)" : "");
-    m.specialists ||= [];
-    if (!m.specialists.includes(label)) m.specialists.push(label);
-    m.specialist = label;
-    m.stage = "specialist";
-  }
-
   function applyStepReport(rows, report) {
     for (const action of report.steps || []) {
       // A retry can share an ID with an earlier failed attempt.
@@ -247,6 +238,8 @@ const taskProgress = (() => {
       return;
     }
     if (name === "drafting" || name === "continuing") { answering(m); return; }
+    // Unknown stages from older saved turns must not advance the review.
+    if (!report && !["checking", "correcting", "rechecking", "escalating"].includes(name)) return;
     prepared(m.progress);
     const verify = m.progress.find(row => row.tool === "verify");
     const draft = m.progress.find(row => row.tool === "answer");
@@ -261,9 +254,7 @@ const taskProgress = (() => {
     }
     if (!verify) return;
     // The draft is ready when review starts, even if its text is held until after review.
-    if (draft && available(draft) && ["checking", "correcting", "rechecking", "escalating"].includes(name)) {
-      draft.state = "done";
-    }
+    if (draft && available(draft)) draft.state = "done";
     select(m.progress, verify);
     if (name === "correcting") verify.state = "retrying";
   }
@@ -431,7 +422,7 @@ const taskProgress = (() => {
       // A legacy warning is evidence that the review ran. Never infer success
       // from a step still pending in the original plan.
       stage(m, "", {state:m.status === "completed" ? "done" : "insufficient", notes:m.verification});
-    } else if (m.stage && m.stage !== "specialist") stage(m, m.stage);
+    } else if (m.stage) stage(m, m.stage);
     if (m.finish) finish(m);
   }
 
@@ -446,10 +437,10 @@ const taskProgress = (() => {
     const version = m.plans.length - 1;
     const rows = m.progress || m.plans[version].map(label => ({label}));
     const states = rows.map(row => displayState(m, row));
-    const key = [version, m.stage, m.specialist, m.finish, !!m._pause, m.planId, m.searches?.length, ...states].join(",");
+    const key = [version, m.stage, m.finish, !!m._pause, m.planId, m.searches?.length, ...states].join(",");
     const active = rows.findIndex(running);
     if (streaming && active >= 0) {
-      const status = {specialist:m.specialist, continuing:"Continuing the answer…",
+      const status = {continuing:"Continuing the answer…",
         recovering:"Checking missing results", escalating:"Reviewing the draft",
         correcting:"Correcting the draft", rechecking:"Checking the correction", checking:"Checking the draft"};
       const text = (status[m.stage] || rows[active].label);
@@ -498,12 +489,6 @@ const taskProgress = (() => {
         mixed:"Conflicting sources"}[m.assessment.confidence] || "");
     } else if (!streaming && m.assessment?.state === "insufficient") {
       title.textContent += " · Needs review";
-    }
-    if (m.specialists?.length) {
-      const roles = document.createElement("span");
-      roles.className = "planRoles";
-      roles.textContent = m.specialists.join(" › ");
-      title.append(roles);
     }
     const list = document.createElement("ol");
     list.setAttribute("aria-label", "Task steps");
@@ -564,6 +549,6 @@ const taskProgress = (() => {
     }
     refocus?.();
   }
-  return {revise, toolEvent, answering, finish, update, review, stage, specialize, rememberFocus};
+  return {revise, toolEvent, answering, finish, update, review, stage, rememberFocus};
 })();
 

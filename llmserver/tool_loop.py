@@ -15,7 +15,7 @@ from typing import List, Optional
 from . import state as shared
 from .admission import estimate_tokens
 from .backends import Backend, text_only
-from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
+from .chat_tools import TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
 from .citations import RealSources, real_sources
@@ -33,10 +33,10 @@ from .plan_sources import note_time, web_request
 from .plan_checks import completion_issue, limitation
 from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer
-from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
+from .plan_execution import LOCAL, ExecutionPlan, independent, level, paired_lookup, timed_call
 from .plan_runtime import Budget, LimitReached
 from .plan_tables import table_plan
-from .plan_roles import guide, paired_lookup, select_roles
+from .plan_values import label_target
 from .plan_evidence import converted_answer, missing_input, valid_output, valid_measurement
 from .quality import compact_model, plain_turn
 from .sql_tool import SQL_MODE
@@ -324,7 +324,6 @@ class Reply:
         self.gap, self.revised, self.guided = False, False, True
         self.targeted, self.focus = False, None  # the one skipped step the model is asked for again
         self.sources = self.made_calls = self.event_count = self.plan_ms = 0
-        self.facts = {}
         self.recovery = Recovery()
         self.said, self.handed_back = [], False
 
@@ -505,17 +504,16 @@ class Reply:
         if (not plain_turn(self.messages[:start] + self.messages[-1:])
                 or self.messages[-1]["content"].strip() != self.question_text):
             return None
-        if not self.policy.specialists:
-            allow_json = self.policy.local_json and self.policy.infer_json_object
-            if value := updated_value(self.question_text, prior, allow_json):
-                return LocalPlan(answer=value)
+        allow_json = self.policy.local_json and self.policy.infer_json_object
+        if value := updated_value(self.question_text, prior, allow_json):
+            return LocalPlan(answer=value)
         if prior:
             return None
         if value := copy_target(self.question_text):
             return LocalPlan(answer=value, copy_code=True)
         if masked := redact(self.question_text):
             return LocalPlan(answer=masked, masked=True)
-        if (not self.plugins and not self.web and not self.withheld_tools and not self.policy.specialists
+        if (not self.plugins and not self.web and not self.withheld_tools
                 and (response := clarify(self.question_text))
                 and len(response.encode()) <= (self.opts.get("max_tokens") or 4096)):
             return LocalPlan(answer=response, waiting=response.endswith("?"))
@@ -575,7 +573,7 @@ class Reply:
                 return self.scope.question
             if (self.policy and self.policy.auto and self.policy.verify and not self.preview and not self.resuming
                     and self.policy.mode in ("standard", "deep") and getattr(ctx, "files", ())
-                    and not self.approved and not self.policy.specialists and not self.thinking
+                    and not self.approved and not self.thinking
                     and not self.office and not self.kb_collections
                     and not self.opts.get("response_format") and not self.opts.get("stop")
                     and not getattr(ctx, "database_only", False) and self.plugins["analyze_table"] is analyzer
@@ -595,7 +593,7 @@ class Reply:
         self.document = self.web_request = None
         self.web_results = []
         if (not self.lookups or self.direct or not self.policy or not self.policy.automatic()
-                or self.policy.specialists or not self.free_choice or self.thinking or self.office
+                or not self.free_choice or self.thinking or self.office
                 or self.opts.get("response_format") or self.opts.get("stop") or self.ctx.files
                 or getattr(self.ctx, "database_only", False)
                 or any(t.source != "built-in" or t.name not in TOOLS or t.requires == "database"
@@ -627,7 +625,7 @@ class Reply:
         fact = fact_question(text, company=any(t.requires == "database" for t in self.server_tools or ()))
         if not self.policy:
             self.fact = fact
-        elif fact and self.policy.automatic() and not self.policy.specialists:
+        elif fact and self.policy.automatic():
             self.direct = LocalPlan("web_search", {"queries": [fact]})
 
     def open_library(self):
@@ -665,7 +663,7 @@ class Reply:
         self.calculator = "calculator" in self.plugins and self.plugins["calculator"].source == "built-in"
 
     def choose_checks(self):
-        """How the draft of a planned reply is checked, and by which roles."""
+        """How the draft of a planned reply is checked."""
         policy = self.policy
         if (policy and policy.infer_json_object and policy.automatic_output(self.own or self.client_tools)
                 and not self.thinking and not self.office and not self.opts.get("response_format")
@@ -676,25 +674,19 @@ class Reply:
                               if policy and policy.verify and not self.preview else None)
         if check and policy.automatic_output(self.own or self.client_tools) and not self.opts.get("response_format"):
             check.normalize_bullets = plain_turn(self.messages) and not self.thinking
-            if check.normalize_bullets and not self.direct and not self.policy.specialists and self.local_input():
+            if check.normalize_bullets and not self.direct and self.local_input():
                 check.choices = label_options(self.question_text)
         self.short = None
         self.retried = False
-        if (check and policy.continuations is None and not self.direct and not policy.specialists
+        if (check and policy.continuations is None and not self.direct
                 and self.local_input() and plain_turn(self.messages) and not self.own and not self.client_tools
                 and self.messages[-1]["content"].strip() == self.question_text):
             self.short = short_limit(self.question_text, check.choices)
             if self.short and (self.opts.get("max_tokens") or 4096) < self.short:
                 self.short = None
-        self.roles = None
-        if (policy and policy.specialists and not self.preview and not self.client_tools
-                and self.tool_choice in (None, "auto", "none")):
-            if not (check and (check.expected is not None or check.percentage)):
-                self.roles = select_roles(self.question_text, policy.mode,
-                                          bool(self.approved or self.resuming or self.ctx.files))
-        if self.roles and check:
-            check.specialists = True
-            check.ranking = self.roles.target
+        if (check and not self.direct and self.free_choice and not self.approved and not self.resuming
+                and not self.ctx.files and not check.response_format and plain_turn(self.messages)):
+            check.ranking = label_target(self.question_text)
         if check and self.deep:
             recent = text_only([m for m in self.messages if m.get("role") in ("user", "assistant")][-3:])
             check.context = [str(m.get("content") or "")[-500:] for m in recent[:-1]]
@@ -840,10 +832,6 @@ class Reply:
         if self.resuming:
             self.steps = [f"[{s.tool}] {s.label}" for s in self.graph.steps if s.state == "pending"]
         prompt = with_plan(view, self.steps if self.guided else [], bool(self.approved or self.resuming), self.bullets)
-        if self.roles:
-            prompt = yield from self.assign_role(rnd, prompt, kw.get("tools", []))
-            if self.cancel.is_set():
-                return STOP
         forced = rnd == 0 and self.tool_choice == "required"
         calls, draft = yield from self.generate(prompt, kw, hold, answering, forced)
         self.charge(self.stats)
@@ -897,18 +885,12 @@ class Reply:
             proposed, cost = ["[analyze_table] " + label for label in labels[:len(self.table.calls)]], {}
         elif policy and not rnd and (self.direct or policy.local_simple or policy.local_json_plan(self.question_text, offer)):
             # Local steps do not need model-generated labels or instructions for the writer.
-            if self.direct and self.roles:
-                yield {"stage": "specialist", "specialist": "planner", "local": True}
             proposed, cost = [], {}
         elif policy and self.calculator and arithmetic(self.question_text) is not None:
             proposed, cost = [], {}
         else:
-            if self.roles:
-                yield {"stage": "specialist", "specialist": "planner"}
-                if self.cancel.is_set():
-                    return STOP
             proposed, cost = draft_task_plan(self.backend, self.messages, self.cancel, available, self.steps, self.outcomes,
-                                             self.deep, specialists=bool(self.roles))
+                                             self.deep)
         self.guided = bool(proposed)
         if policy and not self.approved:
             proposed = policy.normalize(proposed, available, self.question_text, self.calculator, self.gap, self.direct)
@@ -932,28 +914,6 @@ class Reply:
         elif not self.steps:
             yield {"plan": []}
         return AGAIN
-
-    def assign_role(self, rnd, prompt, tools):
-        """Who writes this round: a researcher, or the writer after an analyst's look at the evidence."""
-        roles, check = self.roles, self.check
-        pending = {s.tool for s in self.graph.missing() if s.state == "pending"}
-        if (roles.research and not (check and check.sources) and (not rnd and not self.resuming or pending & LOOKUPS)
-                and any(t["function"]["name"] in LOOKUPS for t in tools)):
-            yield {"stage": "specialist", "specialist": "researcher"}
-            return guide(prompt, "researcher")
-        if roles.target and check and not roles.attempted:
-            roles.attempted = True
-            yield {"stage": "specialist", "specialist": "analyst", "local": True}
-        elif (roles.can_analyze(check, self.backend) and not (self.resuming or self.approved)
-              and (not pending or (pending <= LOOKUPS and check.sources))):
-            yield {"stage": "specialist", "specialist": "analyst"}
-            if self.cancel.is_set():
-                return prompt
-            self.facts = roles.analyze_once(check, lambda data: _generate(self.backend, self.cancel, data, 144, self.charge))
-            if self.cancel.is_set():
-                return prompt
-        yield {"stage": "specialist", "specialist": "writer"}
-        return guide(prompt, "writer", self.facts, compare=roles.analyze)
 
     def invents(self):
         """Whether source numbers that nobody gave are simply taken out. With sources in hand, the check asks for a better text."""
@@ -1184,10 +1144,6 @@ class Reply:
                         (missing or check.conflicts() or check.needs_review(text)))
         if escalate:
             yield {"stage": "escalating", "planning_mode": "deep"}
-        if self.roles:
-            yield {"stage": "specialist", "specialist": "reviewer", "local": not (deep or escalate)}
-            if self.cancel.is_set():
-                return STOP
         text, report = yield from check_answer(
             check, self.backend, self.cancel, text, deep or escalate, prompt, self.opts.get("max_tokens") or 4096,
             self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved and not self.retried)
@@ -1354,8 +1310,8 @@ class Reply:
             step.coverage = event["coverage"]
             if step.state == "partial":
                 content = content.rsplit("\n\nPart ", 1)[0]
-        if (self.roles and self.roles.research and not (self.approved or self.resuming) and event["kind"] == "web"
-                and step.state == "done" and alone):
+        if (self.policy.auto and self.free_choice and not (self.approved or self.resuming)
+                and event["kind"] == "web" and step.state == "done" and alone):
             # One web_search may run two independent queries. Keep a single source list.
             other = paired_lookup(self.graph, step, plan_queries(args, self.ctx.now(), self.ctx.user_text), event["results"])
             if other:

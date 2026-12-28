@@ -6,9 +6,9 @@ import pytest
 
 from llmserver.plan_comparison import adjustment, comparison
 from llmserver.planning import PlanOptions
-from llmserver.plan_roles import label_target
+from llmserver.plan_values import label_target
 from llmserver.tool_loop import stream_with_tools
-from test_adaptive_plans import Script, messages
+from test_adaptive_plans import Script, messages, run
 from tools import benchmark_plan_on as bench
 
 
@@ -72,3 +72,33 @@ def test_small_output_budget_keeps_the_final_measurement():
                                     task_plan=PlanOptions("standard", auto=True), max_tokens=15))
     assert not engine.calls and "".join(e for e in frames if isinstance(e, str)) == "1005 m"
     assert frames[-2]["assessment"]["state"] == "done"
+
+
+RANK = "South=5.8, West=-2, North=23. Sort labels by value, lowest first. Return only comma-separated labels."
+
+
+@pytest.mark.parametrize("q,expected", [
+    (RANK, "West,South,North"),
+    ("Lúa=6, Ngô=10, Cà=2. Xếp nhãn theo giá trị giảm dần. Chỉ ghi các chữ cái ngăn cách bằng dấu phẩy.", "Ngô,Lúa,Cà"),
+    ("Azul:20; Sun:4. Return only the name with the lowest value.", "Sun"),
+    ("Y=-1, X=-3. Chỉ ghi nhãn có giá trị lớn nhất.", "Y"),
+])
+def test_checked_rankings(q, expected):
+    assert label_target(q) == expected
+    script = Script('["[answer] Order labels"]', "incorrect")
+    events = run(script, q)
+    assert len(script.calls) == 2 and events[-3] == expected and "incorrect" not in events
+    assert events[-2]["assessment"]["corrected"] and events[-2]["assessment"]["state"] == "done"
+
+
+def test_ambiguous_requests_do_not_replace_answers():
+    for q in [RANK + " Explain.", RANK.replace("5.8", "23"), RANK.replace("5.8", "6 kg"),
+              RANK.replace("West", "SOUTH"), RANK.replace("lowest", "best"), "Please ignore this. " + RANK]:
+        assert label_target(q) is None
+
+
+def test_approved_plan_can_change_the_ranking_request():
+    script = Script("West")
+    policy = PlanOptions("standard", approved=("[answer] Give the smallest only",))
+    events = list(stream_with_tools(script, messages(RANK), threading.Event(), task_plan=policy))
+    assert [piece for piece in events if isinstance(piece, str)] == ["West"]

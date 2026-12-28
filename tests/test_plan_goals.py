@@ -5,7 +5,7 @@ import pytest
 
 from llmserver import state
 from llmserver.lookups import coverage
-from llmserver.plan_execution import ExecutionPlan
+from llmserver.plan_execution import ExecutionPlan, paired_lookup
 from llmserver.plan_runtime import task_type
 from llmserver.planning import PlanOptions, approved_steps, choose_mode
 from llmserver.tool_contract import ToolProtocolError
@@ -25,7 +25,7 @@ def planned(backend, text, **options):
 def test_no_web_is_not_a_lookup_requirement(prompt):
     backend = Script('["[web_search] Search online","[answer] Summarize caching"]', "- A\n- B")
     assert choose_mode(messages(prompt), "auto") == "standard" and task_type(prompt) == "format"
-    report = assessment(planned(backend, prompt, auto=True, specialists=True))
+    report = assessment(planned(backend, prompt, auto=True))
     assert report["state"] == "done" and not report["escalated"] and not report["notes"]
     assert all("tools" not in opts for _, opts in backend.calls)
 
@@ -143,3 +143,49 @@ def test_expired_lookup_keeps_its_goal_on_resume(tmp_path):
     assert retry.id == first.id
     retry.state = "done"
     assert graph.ready("make_file")
+
+
+def test_two_queries_share_one_fresh_record_and_invalidate_together(tmp_path, monkeypatch):
+    records = [dict(title="Retail prices", url="https://example.org/r", snippet="Retail 90"),
+               dict(title="Wholesale prices", url="https://example.org/w", snippet="Wholesale 75")]
+    requests = []
+
+    def search(plan):
+        requests.append(plan)
+        return records
+
+    monkeypatch.setattr("llmserver.lookups.web_search", search)
+    q = "Research and compare retail and wholesale prices."
+    cp = session(tmp_path, text=q)
+    script = Script('["[web_search] Find retail prices","[web_search] Find wholesale prices","[answer] Compare"]',
+                    call("web_search", queries=["retail prices", "wholesale prices"]),
+                    "Retail 90 [1]. Wholesale 75 [2].")
+    events = planned(script, q, auto=True, checkpoint=cp)
+    assert len(requests) == 1 and len(requests[0]) == 2
+    assert len(cp.records) == 1 and cp.records["1"]["event"]["also_completed"] == "2"
+    assert events[-2]["assessment"]["state"] == "done"
+    for cmd, states in (({}, ["done", "done"]), (dict(action="cancel", step="2"), ["pending", "skipped"])):
+        restored = session(tmp_path, cp.token, text=q, **cmd)
+        graph = ExecutionPlan()
+        restored.restore(graph, {"web_search"})
+        assert [s.state for s in graph.steps if s.tool == "web_search"] == states
+        assert len(restored.records) == (0 if cmd else 1)
+    cp.records["1"]["ts"] -= 301
+    cp.save()
+    graph = ExecutionPlan()
+    session(tmp_path, cp.token, text=q).restore(graph, {"web_search"})
+    assert len(graph.missing()) == 2
+
+
+def test_unrelated_hits_do_not_complete_second_lookup():
+    graph = ExecutionPlan()
+    graph.revise(["[web_search] Find retail prices", "[web_search] Find wholesale prices"])
+    current = graph.bind("web_search")
+    queries = [{"plain":"retail prices"}, {"plain":"wholesale prices"}]
+    hits = [{"url":"one", "title":"retail"}, {"url":"two", "title":"other"}]
+    assert not paired_lookup(graph, current, queries, hits)
+    hits[1]["title"] = "wholesale"
+    assert not paired_lookup(graph, current, queries[:1], hits)
+    assert paired_lookup(graph, current, queries[::-1], hits) is graph.steps[1]
+    hits[1]["url"] = "one"
+    assert not paired_lookup(graph, current, queries, hits)

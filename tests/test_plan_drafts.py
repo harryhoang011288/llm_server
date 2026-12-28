@@ -97,7 +97,7 @@ def test_only_the_page_gets_drafts(make_server):
     assert s.get(url).json()["messages"][-1]["answer"] == text
 
 
-def test_saved_plan_keeps_final_steps_references_and_roles():
+def test_saved_plan_keeps_final_steps_and_references_only():
     steps = [dict(tool="web_search", id="1", label="Search", state="pending"),
              dict(tool="verify", id="2", label="Review", state="pending")]
     final = [dict(s, state="done") for s in steps]
@@ -110,7 +110,7 @@ def test_saved_plan_keeps_final_steps_references_and_roles():
                 dict(type="text.delta", text="Result [1]"), dict(finish_reason="stop"))
     assert row["steps"] == final and len(row["plans"]) == 2
     assert row["assessment"]["claims"][0]["sources"] == [row["searches"][0]["results"][0]["n"]]
-    assert "private" not in row["assessment"] and row["specialists"] == ["Reviewer (local)"]
+    assert "private" not in row["assessment"] and "specialists" not in row and "useSpecialists" not in row
     assert row["runMode"] == "standard" and row["planningMode"] == "deep" and row["approved"]
 
 
@@ -119,7 +119,7 @@ def test_saved_plan_retains_resume_identity_on_pause_and_interruption():
         row = saved(status, dict(planning_mode="standard", plan_specialists=False),
                     dict(plan=["Write"], plan_id="id", steps=[dict(id="1", tool="answer", state="pending")]),
                     dict(stage="drafting"), dict(type="text.draft", draft="Unfinished"))
-        assert row["finish"] == finish and row["planId"] == "id" and row["useSpecialists"] is False
+        assert row["finish"] == finish and row["planId"] == "id" and "useSpecialists" not in row
         assert row["steps"][0]["id"] == "1" and row["verification"] == [turns.UNCHECKED]
 
 

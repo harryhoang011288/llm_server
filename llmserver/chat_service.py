@@ -13,7 +13,6 @@ from .admission import estimate_tokens
 from .generation import Generation, GenerationError
 from .plan_runtime import Strategies, task_type
 from .plan_requirements import web_intent
-from .plan_roles import label_target
 from .plan_store import Checkpoint, PlanStore
 from .planning import PlanOptions, approved_steps, choose_mode, request_text
 from .quality import PROFILES, Sampling, apply_profile
@@ -56,7 +55,6 @@ class ChatRequest(Sampling):
     planning_mode: Optional[Literal["on", "off", "auto", "fast", "standard", "deep"]] = None
     plan_preview: bool = False
     plan_checkpoint: bool = False
-    plan_specialists: bool = False
     resume_plan: Optional[dict[str, str]] = None
     plan_seconds: Optional[int] = Field(None, ge=1, le=1800, strict=True)
     plan_tokens: Optional[int] = Field(None, ge=32, le=65536, strict=True)
@@ -331,8 +329,7 @@ class GenerationService:
                 # On keeps the adaptive depth, but even a greeting gets a real
                 # answer and verification plan without a separate planner call.
                 simple = req.planning_mode == "on" and mode == "fast"
-                if simple or (req.plan_specialists and adaptive and mode == "fast"
-                              and label_target(request_text(msgs)) is not None):
+                if simple:
                     mode = "standard"
                 key = (str(user["id"]), backend.name, task_type(request_text(msgs)))
                 mode, estimate, scores = self.strategies.recommend(key, mode, adaptive and not review)
@@ -347,7 +344,7 @@ class GenerationService:
                                                     auto=adaptive, checkpoint=checkpoint, local_simple=simple and mode == "standard",
                                                     strategies=self.strategies, key=key, scores=scores,
                                                     seconds=req.plan_seconds, tokens=req.plan_tokens,
-                                                    specialists=req.plan_specialists, continuations=req.plan_continuations,
+                                                    continuations=req.plan_continuations,
                                                     local_json=self.local_json,
                                                     infer_json_object=route is router.local and req.response_format is None)
                     checker = None  # Worker checks the draft against the actual tool outcomes.

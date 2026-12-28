@@ -1257,7 +1257,7 @@ The same selection applies to foreground and background turns and retries.
   Simple tasks receive local answer and check steps without a planner call.
   Approval and recovery keep the selected review depth when available.
 - Off sends `task_plan: false` and `planning_mode: "off"`. No plan events,
-  approval, specialist passes or checkpoints run. Local checks, web exclusions
+  approval or checkpoints run. Local checks, web exclusions
   and permitted tools still work. Earlier plans remain visible in history.
 
 API clients can opt in with `planning_mode: "on"`. An explicit `task_plan: false`
@@ -1281,9 +1281,9 @@ stop strings and response formats keep their normal paths.
   normal recovery. The converter can return just the number when requested.
 - A single explicitly supplied code can be copied verbatim without a model
   generation. The code stays out of public step labels.
-- The writer receives no tool definitions for a standalone literal JSON assignment,
-  an exactly checkable percentage change or a supported ranking with specialist
-  roles. The normal writer and verification rules apply.
+- The writer receives no tool definitions for a standalone literal JSON assignment
+  or an exactly checkable percentage change. A supported ranking of supplied
+  values can be answered locally. The usual verification rules apply.
   A separate lookup or export instruction prevents this optimization.
 
 Extra stream frames have empty choices and report the selected mode, plan labels and
@@ -1327,8 +1327,8 @@ limit stops generation without appending a second JSON fragment.
 
 Both an early request for missing information and a reviewer verdict of
 `waiting` produce `waiting_input`. Neither trains Auto. Durable chat turns
-retain up to eight plan versions, 32 final steps, the review and specialist
-labels. Search events link evidence by step and event ID. The page also reads
+retain up to eight plan versions, 32 final steps and the review. Search events
+link evidence by step and event ID. The page also reads
 older single-plan messages and preserves the selected mode for recovery even
 after a switch to Deep.
 Local checks and model output are fallible. They do not certify a document's contents.
@@ -1339,7 +1339,7 @@ examples. The public labels contain counts instead of copied field values. Corre
 are compared by individual field, section or part so a new omission blocks replacement.
 See [output checks](ANSWER_PLANS.md#checking-the-requested-output) for the supported formats.
 
-For automatic plans, `plan_output.py`, `plan_comparison.py` and `plan_roles.py`
+For automatic plans, `plan_output.py`, `plan_comparison.py` and `plan_values.py`
 handle bounded instructions with explicit values. A conversion with an offset
 requires two sequential, validated tool calls. `plan_checks.py` checks completion
 after any repair, including missing table evidence and inconsistent labels.
