@@ -3764,3 +3764,30 @@ results and further tools, but the plan cannot certify the attribution.
 A numeric final line without the required citations or calculator is withheld.
 Custom instructions, application tools and external data contexts keep their
 existing paths.
+
+### Conversation rules and short replies
+
+On an automatic standard plan without tools or external context the server
+can replay a small set of explicit statements. Examples include restoring a
+checkpoint, passing an item, applying a queue rotation, finding the overlap
+of named groups and checking the direction of an implication. Every user
+clause must be recognized. Assistant text never supplies a fact. The
+server keeps the original order, rejects conflicting deductions and uses
+the writer for incomplete, ambiguous or unsupported requests. The local
+answer uses the usual plan, size limit and final checks.
+
+For a plain request ending in an explicit output instruction, a completed
+draft may be rendered as an exact label, scalar or JSON value. The check
+rejects conflicting labels, duplicate JSON keys and incorrect field types.
+A boolean cannot stand in for a number. For an invalid finite choice the
+writer can try once more with the original question and allowed labels.
+This retry uses the same request budget and is counted as a model call.
+Validating the format alone cannot establish that the decision is right.
+
+Automatic spreadsheet and web calculations keep their progress labels
+out of retrieved passages. The writer can inspect the tool response, but
+these drafts stay private until checked. A copy of a tool envelope or plan
+instruction is withheld, including across continuation boundaries. The
+assessment reports insufficient support. A second opinion from the same
+writer cannot verify which evidence belongs to an unrecognized web
+calculation, so the server skips that review.

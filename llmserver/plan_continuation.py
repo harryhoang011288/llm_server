@@ -106,7 +106,8 @@ def _restarted_json(question, prefix):
     return text[end:].lstrip().startswith(text[:end])
 
 
-def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, attempts, question, writing=None):
+def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, attempts, question, writing=None,
+                  reject=None):
     """Keep the original tool transcript and just one growing assistant prefix.
 
     Each call goes through the same scheduler, quota and plan budget. Validate
@@ -171,7 +172,11 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
         draft.append(suffix)
         prefix += suffix
         stats = result
-        yield {"draft": suffix} if hold else suffix
+        if reject:
+            if reject(prefix):
+                break
+        else:
+            yield {"draft": suffix} if hold else suffix
         if stats["finish_reason"] == "stop":
             break
     return stats

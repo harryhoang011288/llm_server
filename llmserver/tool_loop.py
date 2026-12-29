@@ -26,6 +26,8 @@ from .plan_redaction import redact
 from .plan_restrictions import copy_target, exclude_tools
 from .plan_units import request as unit_request
 from .plan_updates import updated_value
+from . import plan_dialog_rules, plan_dialog_state
+from .plan_reply_format import reply_format
 from .plan_requirements import requirements, set_bullets
 from .plan_documents import document_request
 from .plan_facts import fact_question
@@ -511,6 +513,15 @@ class Reply:
         allow_json = self.policy.local_json and self.policy.infer_json_object
         if value := updated_value(self.question_text, prior, allow_json):
             return LocalPlan(answer=value)
+        if self.plain_dialog():
+            chat = self.messages[start:]
+            answers = {solver.resolve(chat) for solver in (plan_dialog_rules, plan_dialog_state)}
+            answers.discard(None)
+            if len(answers) == 1:
+                result = answers.pop()
+                if (result and (allow_json or result[0] not in "[{")
+                        and len(result.encode()) <= (self.opts.get("max_tokens") or 4096)):
+                    return LocalPlan(answer=result)
         if prior:
             return None
         if value := copy_target(self.question_text):
@@ -526,6 +537,11 @@ class Reply:
         if time := note_time(self.question_text):
             return LocalPlan(answer=time)
         return self.policy.standalone(self.question_text, self.plugins)
+
+    def plain_dialog(self):
+        """Keep application formats, tool sessions and custom budgets on their original paths."""
+        return (self.local_input() and not self.web and not self.server_tools and not self.withheld_tools
+                and self.policy.continuations is None and plain_conversation(self.messages, self.question_text))
 
     def choose_tools(self):
         """Which server tools this reply offers. Returns a question if it is open which table an analysis is about."""
@@ -683,6 +699,11 @@ class Reply:
     def choose_checks(self):
         """How the draft of a planned reply is checked."""
         policy = self.policy
+        self.reply_format = None
+        if not self.direct and self.plain_dialog():
+            fmt = reply_format(self.question_text)
+            if fmt and (fmt.kind != "json" or policy.local_json and policy.infer_json_object):
+                self.reply_format = fmt
         if (policy and policy.infer_json_object and policy.automatic_output(self.own or self.client_tools)
                 and not self.thinking and not self.office and not self.opts.get("response_format")
                 and (fmt := requirements(self.question_text).writer_format())):
@@ -710,6 +731,8 @@ class Reply:
             self.short = short_limit(self.question_text, check.choices)
             if self.short and (self.opts.get("max_tokens") or 4096) < self.short:
                 self.short = None
+        if self.short or self.writing or self.opts.get("response_format"):
+            self.reply_format = None
         if (check and not self.direct and self.free_choice and not self.approved and not self.resuming
                 and not self.ctx.files and not check.response_format and plain_turn(self.messages)):
             check.ranking = label_target(self.question_text)
@@ -859,7 +882,8 @@ class Reply:
         # Hold only drafts that may need replacement. Ordinary Standard replies keep streaming.
         # {"draft": ...} shows a held draft as it's written. The checked answer follows as normal text.
         check = self.check
-        hold = bool(check and (self.short or self.deep or self.graph.missing() or check.looked or check.expected is not None
+        hold = bool(check and (self.short or self.deep or self.reply_format or self.table or self.web_math
+                               or self.graph.missing() or check.looked or check.expected is not None
                                or check.format_requested()))
         if self.writing:
             # No tools or replacement passes. A visible prefix survives a deadline and is never replayed.
@@ -933,7 +957,8 @@ class Reply:
         else:
             proposed, cost = draft_task_plan(self.backend, self.messages, self.cancel, available, self.steps, self.outcomes,
                                              self.deep)
-        self.guided = bool(proposed)
+        # The server already selected these reads. Keep UI labels out of the evidence.
+        self.guided = bool(proposed) and not (self.table or self.web_math)
         if policy and not self.approved:
             proposed = policy.normalize(proposed, available, self.question_text, self.calculator, self.gap, self.direct)
             self.revised = bool(rnd)
@@ -961,6 +986,36 @@ class Reply:
         """Whether source numbers that nobody gave are simply taken out. With sources in hand, the check asks for a better text."""
         return self.cites and not (self.check and self.sources)
 
+    def guard_results(self):
+        """Do not preview raw transcripts on automatically verified reads."""
+        return bool(self.check and self.policy.auto and not self.client_tools
+                    and (self.table or self.web_math or self.check.looked and self.lookups
+                         and not self.opts.get("response_format") and not self.opts.get("stop")))
+
+    def copied_results(self, text):
+        """A tool envelope or internal instruction is not an answer, even across stream segments."""
+        if re.search(r"</?tool_(?:response|call)\b|<\|im_(?:start|end)\|>|Suggested task steps\.|"
+                     r"Do not repeat the plan\.|User-approved scope\. Follow these edits|"
+                     r"Never claim a tool ran or a file exists without a result", text, re.I):
+            return True
+        if self.check.looked and re.search(r"(?m)^\s*\[\d+\] [^\n]+\nURL: https?://", text):
+            if self.web_math or any(len(s) >= 48 and s in text for s in self.check.sources.values()):
+                return True
+        return bool(self.table and any(len(s) >= 48 and s in text for s in self.check.results))
+
+    def blocked_results(self):
+        if self.web_math:
+            message = self.web_math.unavailable()
+        else:
+            message = ("Không thể xác minh câu trả lời từ các kết quả tìm được."
+                       if re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold()) else
+                       "I couldn't verify an answer from the available results.")
+        if len(message.encode()) > (self.opts.get("max_tokens") or 4096):
+            self.stats["finish_reason"] = "length"
+            return DONE
+        return (yield from self.review(message, self.msgs, True, self.graph.missing(),
+                                       local=True, unresolved="insufficient"))
+
     def generate(self, prompt, kw, hold, answering, forced):
         """Streams the model's text. Returns its tool calls and, with a plan, the text."""
         calls, draft, thinking, drafting = None, [], False, False
@@ -987,22 +1042,32 @@ class Reply:
                     yield {"stage": "drafting"}
             if self.policy:
                 draft.append(piece)
-            yield {"draft": piece} if hold else piece
+            if not hold or not self.guard_results():
+                yield {"draft": piece} if hold else piece
         return calls, draft
 
     # ------------------------------------------------------------------ the model answered
     def finish(self, rnd, prompt, draft, hold, schemas):
         """The model wrote its answer: continues one that was cut, and checks one that needs it."""
         policy = self.policy
-        if self.short and self.stats.get("finish_reason") in ("stop", "length"):
-            choices = self.check.choices
-            if self.stats["finish_reason"] == "length" or not compact_value(choices, visible_answer("".join(draft))):
+        guard = hold and self.guard_results()
+        if guard and self.copied_results("".join(draft)):
+            return (yield from self.blocked_results())
+        choice = self.reply_format and self.reply_format.options
+        if (self.short or choice) and self.stats.get("finish_reason") in ("stop", "length"):
+            choices = choice or self.check.choices
+            current = visible_answer("".join(draft))
+            valid = self.reply_format.render(current) if choice else compact_value(choices, current)
+            if self.stats["finish_reason"] == "length" or not valid:
                 # One constrained replacement, never an extension or a second planner.
                 self.retried = True
+                limit = self.short or min(self.opts.get("max_tokens") or 4096,
+                                          max(32, max(len(v.encode()) for v in choices) + 8))
                 if getattr(self.backend, "remaining", None) != 0:
                     yield {"stage": "correcting"}
-                    candidate = _generate(self.backend, self.cancel, retry_prompt(prompt, choices), self.short, self.charge)
-                    if value := compact_value(choices, candidate):
+                    candidate = _generate(self.backend, self.cancel, retry_prompt(prompt, choices), limit, self.charge)
+                    value = self.reply_format.render(candidate) if choice else compact_value(choices, candidate)
+                    if value and (not choice or len(value.encode()) <= limit):
                         draft = [value]
                         self.stats = {"finish_reason": "stop"}
                     if self.cancel.is_set():
@@ -1010,7 +1075,8 @@ class Reply:
         elif (policy and self.stats.get("finish_reason") == "length" and not self.client_tools
                 and not self.opts.get("response_format") and policy.continuations != 0):
             self.stats = yield from extend_answer(self.backend, self.cancel, prompt, self.opts, draft, self.stats, hold,
-                                                  self.charge, self.continuations, self.question_text, self.writing)
+                                                  self.charge, self.continuations, self.question_text, self.writing,
+                                                  self.copied_results if guard else None)
             if self.cancel.is_set():
                 return STOP
         fallback = (self.stats.get("finish_reason", "stop") == "stop" and self.silent()
@@ -1020,6 +1086,9 @@ class Reply:
         if not self.check or self.cancel.is_set():
             return DONE
         text = "".join(draft)
+        if guard and (self.copied_results(text) or self.web_math and self.stats.get("finish_reason") == "length"
+                      and self.web_math.unsupported_number(visible_answer(text), self.check)):
+            return (yield from self.blocked_results())
         if self.stats.get("finish_reason", "stop") == "stop" and (text.strip() or fallback or self.deep):
             yield from self.calculate()
             missing = self.graph.missing()
@@ -1054,6 +1123,8 @@ class Reply:
                 break
             if not task.resolver:
                 # The lookup is grounded, but this relation needs interpretation by the writer.
+                # Leave retrieved text in the tool role. End on the actual question, not the transcript.
+                self.msgs.append({"role": "user", "content": self.question_text})
                 return AGAIN
             answer, queries = task.resolve(self.web_results)
             if not queries:
@@ -1230,12 +1301,18 @@ class Reply:
         if self.invents():
             text = real_sources(text, self.sources)
         check, deep = self.check, self.deep and not local
-        if hold and not local and self.web_math and self.web_math.unsupported_number(visible_answer(text), check):
-            issue = self.web_math.unavailable()
-            if len(issue.encode()) > (self.opts.get("max_tokens") or 4096):
-                self.stats["finish_reason"] = "length"
-                return STOP
-            text, deep, unresolved = issue, False, "insufficient"
+        normalized = False
+        if hold and self.reply_format:
+            value = self.reply_format.render(visible_answer(text))
+            if value is not None and value != text and len(value.encode()) <= (self.opts.get("max_tokens") or 4096):
+                yield {"stage": "correcting"}
+                text, normalized = value, True
+        if hold and not local and self.web_math:
+            if self.web_math.unsupported_number(visible_answer(text), check):
+                return (yield from self.blocked_results())
+            if not self.web_math.resolver:
+                # A second reading by the same writer cannot establish the missing attribution.
+                deep, unresolved = False, "insufficient"
         writing_issue = self.writing and self.writing.issue(visible_answer(text))
         if writing_issue:
             # The answer already missed the local contract. No model review can repair streamed text.
@@ -1248,14 +1325,25 @@ class Reply:
         text, report = yield from check_answer(
             check, self.backend, self.cancel, text, deep or escalate, prompt, self.opts.get("max_tokens") or 4096,
             self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved and not self.retried)
+        if hold and not local and self.guard_results() and (self.copied_results(text) or
+                self.web_math and self.web_math.unsupported_number(visible_answer(text), check)):
+            return (yield from self.blocked_results())
+        if normalized:
+            report["corrected"] = report["attempted"] = True
         if self.retried:
             report["attempted"] = True
-            report["corrected"] = bool(compact_value(check.choices, visible_answer(text)))
+            choices = self.reply_format.options if self.reply_format else check.choices
+            report["corrected"] = bool(compact_value(choices, visible_answer(text)))
             if not report["corrected"] and report["state"] == "done":
                 report["state"] = "insufficient"
                 report["notes"].append("The response did not match the requested label or numeric format.")
         if unresolved:
             report["state"] = unresolved
+            if self.web_math and not self.web_math.resolver:
+                if self.web_math.calculator and "calculator" not in check.actions:
+                    report["notes"].append("No successful calculator result followed the search.")
+                else:
+                    report["notes"].append("The source attribution of both inputs could not be verified automatically.")
             if writing_issue:
                 report["notes"].append(writing_issue)
             if unresolved == "waiting":
@@ -1276,11 +1364,8 @@ class Reply:
         if report["state"] == "done" and self.policy.auto:
             issue = completion_issue(self.question_text, visible_answer(text), check.completed_tools,
                                      self.ctx.files, check.sources, check.results)
-            if self.web_math and not self.web_math.resolver:
-                if self.web_math.calculator and "calculator" not in check.actions:
-                    issue = "No successful calculator result followed the search."
-                elif not issue:
-                    issue = "The source attribution of both inputs could not be verified automatically."
+            if self.reply_format and self.reply_format.render(visible_answer(text)) != visible_answer(text):
+                issue = "The answer does not match the requested output format."
             if (not issue and not self.client_tools and not self.approved and not self.resuming
                     and not self.opts.get("response_format") and not self.opts.get("stop") and not self.thinking
                     and plain_conversation(self.messages, self.question_text)):
