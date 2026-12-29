@@ -136,6 +136,8 @@ Choose **Settings → Answers → Answer plan**. The browser remembers the choic
 | **Off** | Answer directly without creating or resuming a plan. Permitted tools and local checks remain available. |
 
 With **On**, select **Edit and approve before running** to change labels or add and remove tools.
+Plans can include up to eight steps. Use **Undo** to restore the last tool you removed.
+Fill in each highlighted description before approving.
 Press **Enter** in a step label to move to the next label or the approval button.
 Choose **Approve and run** to start.
 Only the listed tools can run after approval. A listed tool can run more than once.

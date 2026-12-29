@@ -37,8 +37,10 @@ const taskProgress = (() => {
   function review(preview, signal) {
     const dialog = $("planEditor"), rows = $("planRows"), add = $("addAction");
     const tools = preview.available.filter(t => !local(t));
+    const maxSteps = 8, limit = $("planLimit");
+    let removed = null, serial = 0;
     rows.replaceChildren();
-    function showCount() {
+    function updateApproval() {
       const notice = $("planCount"), approve = $("approvePlan");
       const counts = new Set();
       if (preview.bullets) {
@@ -53,13 +55,13 @@ const taskProgress = (() => {
         }
       }
       notice.hidden = !counts.size;
-      approve.disabled = counts.size > 1;
+      approve.disabled = counts.size > 1 || !!rows.querySelector("textarea:invalid");
       const [count] = counts;
-      notice.textContent = approve.disabled ? "Use one bullet count for the answer and its check."
+      notice.textContent = counts.size > 1 ? "Use one bullet count for the answer and its check."
         : counts.size ? "Your request asked for " + preview.bullets + " bullets. Approval changes both writing and review to " + count + "." : "";
       approve.textContent = counts.size === 1 ? "Approve " + count + (count === 1 ? " bullet" : " bullets") + " and run" : "Approve and run";
     }
-    rows.oninput = showCount;
+    rows.oninput = updateApproval;
     // Older browsers lack field-sizing. Refit on edits and width changes.
     function fit(field) {
       if (CSS.supports("field-sizing", "content") || !field.clientWidth) return;
@@ -68,12 +70,21 @@ const taskProgress = (() => {
     }
     const resize = new ResizeObserver(() => rows.querySelectorAll("textarea").forEach(fit));
     const refresh = () => {
-      add.disabled = !tools.length || rows.children.length >= 8;
+      const full = rows.children.length >= maxSteps;
+      $("planSteps").textContent = rows.children.length + " of " + maxSteps + " steps";
+      add.disabled = !tools.length || full;
+      limit.hidden = !add.disabled;
+      limit.textContent = !tools.length ? "No tools are available for this request." :
+        full ? "Remove a tool to add another." : "";
+      if (full) removed = null;  // A new tool used the last slot.
+      $("toolUndo").hidden = !removed;
+      $("removedTool").textContent = removed ? human(removed.row.dataset.tool) + " removed" : "";
       for (const [i, row] of Array.from(rows.children).entries()) {
         row.querySelector("textarea").setAttribute("aria-label", "Step " + (i + 1));
         row.querySelector("select")?.setAttribute("aria-label", "Allowed tool for step " + (i + 1));
         row.querySelector("button")?.setAttribute("aria-label", "Remove tool from step " + (i + 1));
       }
+      updateApproval();
     };
     function insert(label, tool, before = null) {
       const row = document.createElement("div"), title = document.createElement("textarea");
@@ -83,17 +94,33 @@ const taskProgress = (() => {
       title.placeholder = "Describe this step";
       title.maxLength = 120;
       title.required = true;
+      const hint = document.createElement("small");
+      hint.id = "stepHint" + ++serial;
+      title.setAttribute("aria-describedby", hint.id);
+      function validate() {
+        const label = title.value.trim();
+        const error = !label ? "Add a description before approval." :
+          label.includes("<") ? "Use plain text without the < character." :
+          /\p{C}|[^\S ]/u.test(label) ? "Use plain text on one line." : "";
+        title.setCustomValidity(error);
+        title.setAttribute("aria-invalid", String(!!error));
+        hint.textContent = error || title.value.length + " of " + title.maxLength;
+        hint.title = error ? "" : hint.textContent + " characters";
+      }
+      validate();
       // Enter in a label must not implicitly approve the plan and start tool calls.
       title.onkeydown = e => {
         if (e.key !== "Enter" || e.isComposing) return;
         e.preventDefault();
-        if (title.reportValidity()) (row.nextElementSibling?.querySelector("textarea") || $("approvePlan")).focus();
+        if (title.validity.valid) (row.nextElementSibling?.querySelector("textarea") ||
+          rows.querySelector("textarea:invalid") || $("approvePlan")).focus();
       };
       title.oninput = () => {
         // Labels may wrap visually, but the server accepts a single line.
         if (title.value.includes("\n")) title.value = title.value.replaceAll("\n", " ");
-        title.setCustomValidity(!title.value.trim() || title.value.includes("<") ? "Enter a plain text label." : "");
+        validate();
         fit(title);
+        if (!title.validity.valid) hint.scrollIntoView({block:"nearest"});
       };
       if (local(tool)) {
         const type = document.createElement("span");
@@ -109,12 +136,14 @@ const taskProgress = (() => {
         remove.textContent = "×";
         remove.onclick = () => {
           const next = row.nextElementSibling || row.previousElementSibling;
+          removed = {row, index:[...rows.children].indexOf(row)};
           row.remove();
           refresh();
           (next?.querySelector("textarea") || add).focus();
         };
         row.append(select, title, remove);
       }
+      row.append(hint);
       rows.insertBefore(row, before);
       refresh();
       return title;
@@ -124,7 +153,16 @@ const taskProgress = (() => {
       tool: row.dataset.tool, label: row.querySelector("textarea").value.trim()
     }));
     const original = JSON.stringify(steps());
-    showCount();
+    $("undoTool").onclick = () => {
+      if (!removed) return;
+      const {row, index} = removed;
+      removed = null;
+      rows.insertBefore(row, rows.children[index] || null);
+      refresh();
+      const field = row.querySelector("textarea");
+      fit(field);
+      field.focus();
+    };
     add.onclick = () => insert("", tools[0], rows.querySelector('[data-tool="answer"]')).focus();
     return new Promise(resolve => {
       dialog.returnValue = "";
@@ -140,6 +178,8 @@ const taskProgress = (() => {
       dialog.onclose = () => {
         signal.removeEventListener("abort", cancel);
         resize.disconnect();
+        removed = null;
+        $("undoTool").onclick = null;
         const edited = steps();
         rows.replaceChildren();
         resolve(dialog.returnValue === "approve" ? edited : null);

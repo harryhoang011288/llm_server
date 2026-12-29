@@ -3140,6 +3140,13 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     assert "Approve 3 bullets" in pg.inner_text("#approvePlan")
     pg.locator('#planRows [data-tool="verify"] textarea').fill("Check 4 bullets")
     assert pg.is_disabled("#approvePlan")
+    pg.click("#addAction")
+    pg.locator("#planRows button").last.click()
+    assert pg.is_disabled("#approvePlan") and "one bullet count" in pg.inner_text("#planCount")
+    pg.locator('#planRows [data-tool="verify"] textarea').fill("Check 3 bullets")
+    assert pg.is_enabled("#approvePlan")
+    pg.click("#undoTool")
+    assert pg.is_disabled("#approvePlan") and "Approve 3 bullets" in pg.inner_text("#approvePlan")
     pg.click("#cancelPlan")
     pg.get_by_role("button", name="Discard edits").click()
     pg.wait_for_selector("#send.primary")
@@ -3181,6 +3188,76 @@ def test_plan_editor_on_a_narrow_phone(browser, make_server):
     assert len(server.engine_requests()) == 1
     assert "Plan cancelled" in pg.locator(".user").last.inner_text()
     assert not pg.errors
+
+
+def test_editor_requires_labels_and_restores_removed_tools(browser, make_server):
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, server, width=320)
+    ready(pg)
+    setting(pg, "answers")
+    pg.check("#reviewPlan")
+    close_settings(pg)
+    pg.fill("#input", "Any news on the latest release?")
+    pg.press("#input", "Enter")
+    pg.wait_for_selector("#planEditor[open]")
+    fields = pg.locator("#planRows textarea")
+    add, approve = pg.locator("#addAction"), pg.locator("#approvePlan")
+    count = pg.locator("#planSteps")
+    assert count.inner_text() == f"{fields.count()} of 8 steps"
+    add.click()
+    new = pg.locator("#planRows textarea:focus")
+    assert new.get_attribute("aria-invalid") == "true"
+    hint = pg.locator("#" + new.get_attribute("aria-describedby"))
+    assert hint.is_visible() and "description" in hint.inner_text()
+    assert approve.is_disabled()
+    new.press("Enter")
+    assert new.input_value() == ""
+    new.fill("   ")
+    fields.first.fill("")
+    assert pg.locator('#planRows textarea[aria-invalid="true"]').count() == 2
+    fields.first.fill("Check <draft>")
+    assert "plain text" in pg.inner_text("#planRows")
+    fields.first.fill("Check release history")
+    assert approve.is_disabled()
+    pg.locator('#planRows textarea[aria-invalid="true"]').fill("Search for known issues")
+    assert approve.is_enabled() and "23 of 120" in hint.inner_text()
+
+    for i in range(8 - fields.count()):
+        add.click()
+        new.fill(f"Find changes in package {i}")
+    assert add.is_disabled() and count.inner_text() == "8 of 8 steps"
+    limit = pg.locator("#" + add.get_attribute("aria-describedby"))
+    assert limit.is_visible() and "Remove a tool" in limit.inner_text()
+    assert pg.locator("#planEditor .body").evaluate("el => el.scrollWidth <= el.clientWidth")
+    sync_api.expect(approve).to_be_in_viewport(ratio=1)
+
+    def steps():
+        return pg.locator("#planRows > div").evaluate_all(
+            "rows => rows.map(r => [r.dataset.tool, r.querySelector('textarea').value])")
+
+    tool = pg.locator("#planRows select").nth(1)
+    tool.select_option(index=1)
+    before = steps()
+    pg.locator("#planRows button").nth(1).click()
+    assert add.is_enabled() and count.inner_text() == "7 of 8 steps" and limit.is_hidden()
+    undo = pg.get_by_role("button", name="Undo", exact=True)
+    sync_api.expect(undo).to_be_in_viewport(ratio=1)
+    undo.click()
+    assert steps() == before and tool.input_value() == before[1][0]
+    assert new.input_value() == "Search for known issues"
+    assert undo.is_hidden() and add.is_disabled() and approve.is_enabled()
+    pg.locator("#planRows button").first.click()
+    add.click()
+    assert fields.count() == 8 and undo.is_hidden() and approve.is_disabled()
+    pg.set_viewport_size({"width": 320, "height": 390})
+    pg.evaluate('document.documentElement.style.fontSize = "21px"')
+    fields.last.fill(" ")
+    sync_api.expect(pg.locator("#" + fields.last.get_attribute("aria-describedby"))).to_be_in_viewport(ratio=1)
+    sync_api.expect(approve).to_be_in_viewport(ratio=1)
+    pg.keyboard.press("Escape")
+    pg.get_by_role("button", name="Discard edits").click()
+    pg.wait_for_selector("#send.primary")
+    assert len(server.engine_requests()) == 1 and not pg.errors
 
 
 def test_deep_progress_states_and_results(browser, make_server):
