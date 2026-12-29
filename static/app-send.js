@@ -183,6 +183,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         chat.revision = result.revision;
         store.set(pendingKey, "");
       }
+      backgroundWork.update(chat.id, m.backgroundRun);
       r = await fetch("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + "/events",
                       {headers: headers(), signal: active.signal});
       if (r.status === 404) terminal = true;
@@ -296,7 +297,10 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         terminal = true;
       } catch (e) { failed = "Could not confirm cancellation. Reopen this chat to check progress."; }
     }
-    if (terminal || complete) delete m.backgroundRun;
+    if (terminal || complete) {
+      if (m.backgroundRun) backgroundWork.update(chat.id, m.backgroundRun, true);
+      delete m.backgroundRun;
+    }
     chat._generating = false;
     delete m._pause;
     release();
@@ -357,12 +361,34 @@ function suggestedTitle(message) {
   return shorten((message.text || message.files?.[0]?.name || "Image").replace(/\s+/g, " "), 48);
 }
 
-function sendMessage() {
+async function sendMessage() {
   // requestSubmit() from Enter can bypass a disabled submit button.
   if ($("send").disabled) return;
   const text = $("input").value.trim().normalize("NFC");  // the server compares names and values with those in files
   if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!current) newChat();
+  const last = current.messages.at(-1);
+  if (!messageEdit && last?.role === "assistant" && !last.recoveryIssue && (last.planId || last.runId) &&
+      (last.finish === "paused" || last.status === "paused" || last.status === "interrupted")) {
+    const choice = await ask({title:"Send in this chat?",
+      message:"Sending here removes Resume from the previous reply. Move your draft to a new chat to keep that option.",
+      choices:[{label:"Move draft to new chat", value:"move"}, {label:"Send here", value:"send"}],
+      cancel:"Keep editing"});
+    if (!choice || current.messages.at(-1) !== last || controller) return;
+    if (choice === "move") {
+      const draft = $("input").value, images = pendingImages, files = pendingFiles;
+      $("input").value = "";
+      await newChat();
+      holdNewDraft();
+      $("input").value = draft;
+      pendingImages = images;
+      pendingFiles = files;
+      autoGrow();
+      renderAttachments();
+      saveDraft();
+      return;
+    }
+  }
   const message = { role: "user", createdAt: Date.now(), text, images: pendingImages, files: pendingFiles };
   // Follow changes to the first question only while the chat still has its automatic title.
   if (!current.messages.length || (messageEdit?.index === 0 && current.title === suggestedTitle(current.messages[0])))

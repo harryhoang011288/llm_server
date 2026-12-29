@@ -22,6 +22,7 @@ if (!("popover" in HTMLElement.prototype) || !CSS.supports("color", "light-dark(
     }
   };
   await listed();
+  void backgroundWork.refresh();
   const moved = await importBrowserChats();
   if (moved) await listed();
   if (current) renderSidebar();

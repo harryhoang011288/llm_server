@@ -1259,6 +1259,11 @@ The same selection applies to foreground and background turns and retries.
   The recovery control can switch planning back on. Only a separate resume
   action sends the recovery request.
 
+The chat switch warning uses the accepted run ID on the current reply. The chat list
+refreshes active run labels from `GET /app/v1/runs?status=active` while work is pending.
+Moving a follow-up leaves the original conversation unchanged. The browser holds any
+existing new-chat draft separately in that tab’s session storage.
+
 API clients can opt in with `planning_mode: "on"`. An explicit `task_plan: false`
 or `planning_mode: "off"` takes precedence. The legacy strategies `auto`, `fast`,
 `standard` and `deep` remain available for API callers and saved runs. Sending

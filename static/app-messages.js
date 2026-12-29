@@ -9,6 +9,50 @@ function chatAge(time) {
   return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days <= 7 ? "Previous 7 days"
     : days <= 30 ? "Previous 30 days" : monthName.format(time);
 }
+// Update just the status, so refreshing a run never moves keyboard focus
+// or changes which chats match a search.
+const backgroundWork = (() => {
+  let live = new Map(), timer, version = 0;
+  function label(button) {
+    const run = live.get(button._chatId);
+    let line = button.querySelector(".runStatus");
+    if (!run) { line?.remove(); return; }
+    if (!line) {
+      line = document.createElement("small");
+      line.className = "runStatus";
+      button.append(line);
+    }
+    line.textContent = run.status === "queued" ? "Queued in background" : "Working in background";
+  }
+  function paint() {
+    $("chatList").querySelectorAll("button.t").forEach(label);
+    clearTimeout(timer);
+    if (live.size && !document.hidden) timer = setTimeout(refresh, 5000);
+  }
+  async function refresh() {
+    if (document.hidden || !chats.length) return;
+    const request = ++version;
+    try {
+      const {runs} = await api("/app/v1/runs?status=active");
+      if (request !== version) return;
+      live = new Map(runs.filter(run => run.conversation_id).map(run => [run.conversation_id, run]));
+    } catch {
+      if (request !== version) return;
+      // Keep the last known state on a transient failure.
+    }
+    paint();
+  }
+  function update(id, runId, finished = false) {
+    if (finished && live.get(id)?.run_id !== runId) return;
+    version++;
+    if (finished) live.delete(id);
+    else live.set(id, {run_id:runId});
+    paint();
+  }
+  document.addEventListener("visibilitychange", refresh);
+  return {label, refresh, update};
+})();
+
 function renderSidebar() {
   const q = $("search").value.trim();
   const list = $("chatList");
@@ -46,6 +90,8 @@ function renderSidebar() {
     }
     const t = Object.assign(document.createElement("button"), { type: "button", className: "t", textContent: c.title,
       title: c.title + (c.folder ? " · " + c.folder : "") });
+    t._chatId = c.id;
+    backgroundWork.label(t);
     if (current && c.id === current.id) t.setAttribute("aria-current", "true");
     row.append(t);
     if (c.favorite) {
@@ -126,8 +172,18 @@ function leaveChat() {
   followLatest();
 }
 
-function newChat() {
-  opening++;
+function leavingStopsReply() {
+  return controller && !controller.signal.aborted && !current?._deleted && !current?.messages.at(-1)?.backgroundRun;
+}
+function confirmLeave() {
+  return ask({title:"Stop this reply and leave?", message:"Leaving will stop this reply. The text already written will stay in this chat.",
+    cancel:"Stay", action:"Stop and leave", danger:true});
+}
+
+async function newChat() {
+  const token = ++opening;
+  if (leavingStopsReply() && !await confirmLeave()) return;
+  if (token !== opening) return;
   leaveChat();
   store.set("llm_open", "");
   current = { id: uid(), title: "New chat", updated: Date.now(), messages: [],
@@ -153,6 +209,8 @@ async function openChat(meta) {
     }
     c.messages = c.messages || [];
   }
+  if (token !== opening) return;
+  if (leavingStopsReply() && !await confirmLeave()) return;
   if (token !== opening) return;
   leaveChat();
   current = c; rememberChat(c); store.set("llm_open", c.id);

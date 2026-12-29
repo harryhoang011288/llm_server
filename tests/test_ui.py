@@ -2690,6 +2690,7 @@ def test_attachment_error_during_reply_and_switching_chats(browser, make_server)
     emit({"search": {"kind": "web", "status": "error", "query": "news", "error": "Busy"}})
     assert pg.is_visible('.taskPlan [data-state=failed]:has-text("Failed")')
     pg.click("#newChat")
+    answer_question(pg, "Stop and leave")
     pg.fill("#input", "Different draft")
     pg.wait_for_function("!loadedChats.get(chats[0].id)._generating")
     assert pg.input_value("#input") == "Different draft" and pg.is_hidden(".taskPlan")
@@ -2698,6 +2699,75 @@ def test_attachment_error_during_reply_and_switching_chats(browser, make_server)
     assert pg.is_visible('.assistant button:text-is("Resume plan")')
     assert pg.is_hidden('.assistant [aria-label="Copy"]') and pg.is_hidden('.assistant [aria-label="Read"]')
     assert not pg.errors
+
+
+def test_leaving_a_foreground_reply_requires_a_choice(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Earlier question")
+    pg.click("#newChat")
+    emit = start_step_stream(pg, "In progress")
+    emit({"type": "text.delta", "text": "Partial"})
+    pg.wait_for_selector('.assistant .md:has-text("Partial")')
+    pg.fill("#input", "My follow-up")
+    # Changing the preference cannot turn a foreground request into a background run.
+    pg.evaluate('$("backgroundRuns").checked = true')
+    pg.keyboard.press("Control+Shift+o")
+    sync_api.expect(pg.get_by_role("button", name="Stay", exact=True)).to_be_focused()
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("dialog.alert", state="detached")
+    assert pg.input_value("#input") == "My follow-up"
+    emit({"type": "text.delta", "text": " answer"})
+    pg.wait_for_selector('.assistant .md:has-text("Partial answer")')
+    earlier = pg.locator('.chat-item .t:has-text("Earlier question")')
+    earlier.click()
+    answer_question(pg, "Stay")
+    assert pg.inner_text("#send") == "Stop" and pg.input_value("#input") == "My follow-up"
+    earlier.click()
+    answer_question(pg, "Stop and leave")
+    pg.wait_for_selector('.assistant .md:has-text("Earlier question")')
+    pg.locator('.chat-item .t:has-text("In progress")').click()
+    pg.wait_for_selector('.assistant .stats:has-text("stopped")')
+    assert pg.inner_text(".assistant .md") == "Partial answer"
+    assert pg.input_value("#input") == "My follow-up" and not pg.errors
+
+
+def test_paused_follow_up_can_move_without_sending(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    emit = start_step_stream(pg, "Original question")
+    emit({"plan": ["Write"], "plan_tools": ["answer"], "plan_id": "original"})
+    pg.get_by_role("button", name="Pause plan").click()
+    resume = pg.get_by_role("button", name="Resume plan", exact=True)
+    resume.wait_for()
+    pg.wait_for_function("!current._dirty")
+    pg.evaluate('sessionStorage.setItem(draftKey("new"), "Held draft")')
+    pg.fill("#input", "New question")
+    pg.set_input_files("#fileInput", {"name": "draft.txt", "mimeType": "text/plain", "buffer": b"draft"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    pg.press("#input", "Enter")
+    answer_question(pg, "Keep editing")
+    assert resume.is_visible() and pg.input_value("#input") == "New question"
+    pg.press("#input", "Enter")
+    answer_question(pg, "Move draft to new chat")
+    assert pg.evaluate("!controller && !current.messages.length")
+    assert pg.input_value("#input") == "New question" and "draft.txt" in pg.inner_text("#attachments")
+    pg.evaluate("delete window.emitStep")
+    pg.press("#input", "Enter")
+    pg.wait_for_function("!!window.emitStep")
+    emit({"type": "text.delta", "text": "New answer"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    pg.click("#headerNew")
+    assert pg.input_value("#input") == "Held draft"
+    pg.click("#menuBtn")
+    pg.locator('.chat-item .t:has-text("Original question")').click()
+    resume.wait_for()
+    assert not pg.input_value("#input")
+    pg.fill("#input", "Continue here")
+    pg.press("#input", "Enter")
+    answer_question(pg, "Send here")
+    pg.wait_for_selector('.user:has-text("Continue here")')
+    assert not resume.count() and not pg.errors
 
 
 def test_continuing_answer_progress(browser, make_server):
@@ -3628,6 +3698,27 @@ def test_plan_survives_reload(browser, make_server, background):
         sync_api.expect(resume).to_be_focused()
         assert pg.evaluate("!controller && current.messages.at(-1).status") == status
     assert not pg.errors
+
+
+def test_accepted_background_run_is_visible_when_leaving(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate('$("backgroundRuns").checked = true')
+    pg.fill("#input", "hello " * 70)
+    pg.press("#input", "Enter")
+    pg.wait_for_function("!!current.messages.at(-1).backgroundRun && !current._dirty")
+    pg.evaluate('$("backgroundRuns").checked = false')
+    pg.click("#newChat")
+    assert not pg.locator("dialog.alert").count()
+    sync_api.expect(pg.locator(".chat-item .runStatus")).to_have_text("Working in background")
+    assert pg.evaluate("!current.messages.length")
+    pg.locator(".chat-item .t").focus()
+    pg.wait_for_selector(".chat-item .runStatus", state="detached", timeout=20000)
+    sync_api.expect(pg.locator(".chat-item .t")).to_be_focused()
+    pg.click(".chat-item .t")
+    pg.wait_for_selector('.assistant .md:has-text("You said")')
+    assert s.get("/health").json()["served"] == 1 and not pg.errors
 
 
 def test_background_run_reconnects_after_reload(browser, make_server):

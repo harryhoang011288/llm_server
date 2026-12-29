@@ -235,6 +235,7 @@ function openMenu(anchor, items, at = null) {
 let sideWatcher = null;
 function openSidebar() {
   document.body.classList.remove("compact");
+  void backgroundWork.refresh();
   if (!narrow.matches) return;
   $("sidebar").classList.add("open");
   $("scrim").classList.add("open");

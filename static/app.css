@@ -142,6 +142,7 @@ body.compact #sidebar { display: none; }
   background: none; color: var(--text); font-size: .9375rem; font-weight: 400; line-height: 1.45; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .chat-item.active { background: var(--fill2); }
 .chat-item.active .t { font-weight: 600; }
+.chat-item .runStatus { display: block; font-size: var(--small); font-weight: 500; color: var(--accent); overflow: hidden; text-overflow: ellipsis; }
 .chat-item > input { margin-left: 10px; }
 .star, .chat-more { width: 28px; min-height: 28px; height: 28px; padding: 0; flex: none; border-radius: 8px; background: none; font-size: 0; }
 .star { color: light-dark(#d98a00, #ffd60a); }
