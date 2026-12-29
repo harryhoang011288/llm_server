@@ -9,6 +9,7 @@ import asyncio
 import json
 import math
 import time
+import uuid
 from collections import Counter
 from pathlib import Path
 
@@ -21,7 +22,21 @@ def percentiles(samples):
             for p in (50, 95) if ordered}
 
 
-async def chat(client, index, start, workload="summary"):
+def memory_chat():
+    return {"messages": [{"role": "user", "text": "The field team measured soil moisture at dawn. " * 64},
+                         {"role": "assistant", "answer": "The measurement was soil moisture."},
+                         {"role": "user", "text": "When?"}, {"role": "assistant", "answer": "At dawn."},
+                         {"role": "user", "text": "What did we measure?"}]}
+
+
+async def chat(client, index, start, workload="summary", memory=None):
+    if memory:
+        path, revision = memory
+        response = await client.post(path + "/summary", json={"revision": revision})
+        data = response.raise_for_status().json()
+        if not data.get("text") or data["upto"] != 2:
+            raise ValueError("no memory summary")
+        return time.perf_counter() - start, (data.get("usage") or {}).get("completion_tokens")
     if workload == "count":
         prompt = f"Test case {index}. List the integers from 1 to 100, separated by commas. Start now."
         payload = {"messages": [{"role": "user", "content": prompt}], "stream": True,
@@ -32,11 +47,10 @@ async def chat(client, index, start, workload="summary"):
                    "stream": True, "max_tokens": 32, "chat_template_kwargs": {"enable_thinking": False}}
     # Preserve the original sampled summary for existing baselines. For
     # paired runs vary neither the prompt nor sampling between builds.
-    if workload in ("summary-greedy", "memory"):
+    if workload == "summary-greedy":
         payload["temperature"] = 0
-    headers = {"X-Purpose": "summary"} if workload == "memory" else {}
     first = tokens = None
-    async with client.stream("POST", "/v1/chat/completions", json=payload, headers=headers) as response:
+    async with client.stream("POST", "/v1/chat/completions", json=payload) as response:
         response.raise_for_status()
         async for line in response.aiter_lines():
             if not line.startswith("data:"):
@@ -68,7 +82,7 @@ async def measure(mode, port, clients, requests, workload="summary", offset=0):
             start = time.perf_counter()
             try:
                 if mode == "chat":
-                    first, tokens = await chat(client, i, start, workload)
+                    first, tokens = await chat(client, i, start, workload, memory)
                     first_tokens.append(first)
                     if tokens is not None:
                         completion_counts.append(tokens)
@@ -85,9 +99,18 @@ async def measure(mode, port, clients, requests, workload="summary", offset=0):
                 errors[type(exc).__name__] += 1
 
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=900) as client:
-        start = time.perf_counter()
-        await asyncio.gather(*(worker() for _ in range(clients)))
-        elapsed = time.perf_counter() - start
+        memory = None
+        if mode == "chat" and workload == "memory":
+            path = "/app/v1/conversations/benchmark-" + uuid.uuid4().hex
+            saved = await client.put(path, json=memory_chat())
+            memory = path, saved.raise_for_status().json()["revision"]
+        try:
+            start = time.perf_counter()
+            await asyncio.gather(*(worker() for _ in range(clients)))
+            elapsed = time.perf_counter() - start
+        finally:
+            if memory:
+                (await client.delete(path)).raise_for_status()
     result = {"mode": mode, "clients": clients, "requests": requests, "completed": len(latencies),
               "errors": dict(errors), "requests_per_second": round(len(latencies) / elapsed, 2),
               "latency": percentiles(latencies), "first_content": percentiles(first_tokens)}
@@ -143,7 +166,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("chat", "embeddings"))
     parser.add_argument("--workload", choices=("summary", "summary-greedy", "memory", "count"), default="summary",
-                        help="Sampled summary, greedy summary, greedy X-Purpose summary or 24-token count.")
+                        help="Sampled summary, greedy summary, saved-chat memory summary or 24-token count.")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--requests", type=int, default=20)

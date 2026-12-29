@@ -28,8 +28,9 @@ def way_in(request, adapter):
     return f"key {key}" if key else "page" if adapter == "web" else "app"
 
 
-async def prepare(deps, req, request, adapter, background=False):
-    summary = adapter != "responses" and request.headers.get("x-purpose") == "summary"
+async def prepare(deps, req, request, adapter, background=False, *, summary=False, continuation=False):
+    # Only adapter code that built the summary or verified a previous generation
+    # can grant an exception. Never infer one from headers or chat fields.
     expires = None
     milliseconds = request.headers.get("x-request-timeout-ms")
     if milliseconds is not None and not background:
@@ -41,7 +42,8 @@ async def prepare(deps, req, request, adapter, background=False):
         adapter, request.state.scopes, summary, background,
         partial(deps.check_member, request), partial(deps.allowed_collections, request),
         partial(deps.server_tools_for, request), partial(deps.reserve, request),
-        partial(deps.usage_recorder, request), way_in(request, adapter), expires)
+        partial(deps.usage_recorder, request), way_in(request, adapter), expires,
+        verified_continuation=continuation)
     try:
         return await deps.generation.prepare(req, context)
     except GenerationError as exc:

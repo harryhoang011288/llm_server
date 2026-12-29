@@ -473,37 +473,17 @@ class OfficeChat:
 
     def prepare(self, policy):
         graph = OfficePlan()
-        available = [n for group in self.stages for n in group]
         cp = policy.checkpoint if policy else None
         if cp and cp.resume:
-            cp.restore(graph, available)
+            cp.restore(graph, {n for group in self.stages for n in group})
+            selected = [s.tool for s in graph.steps if s.tool not in LOCAL]
+            if len(selected) != len(self.stages) or any(n not in group for n, group in zip(selected, self.stages)):
+                raise ToolProtocolError("The saved Office steps or permissions changed. Start a new request.")
+            self.stages = [(n,) for n in selected]
         else:
             labels = [f"[{group[0]}] {STEPS[group[0]].label}" for group in self.stages] + ["[answer] Report the results"]
-            if policy and policy.approved:
-                # Resolve repeated family names by original stage, never by a user-edited label.
-                labels = []
-                index = 0
-                for row in policy.approved:
-                    prefix, _, label = row.partition("]")
-                    public = prefix[1:]
-                    if public in LOCAL:
-                        labels.append(row)
-                        continue
-                    group = self.stages[index] if index < len(self.stages) else ()
-                    op = next((n for n in group if PUBLIC[n] == public), None)
-                    if not op:
-                        raise ToolProtocolError("Review the Office plan and permissions again.")
-                    labels.append(f"[{op}]{label}")
-                    index += 1
             graph.revise(labels)
-        if (policy and policy.approved) or (cp and cp.resume):
-            selected = [s.tool for s in graph.steps if s.tool not in LOCAL]
-            # The browser may end early, but cannot insert, reorder or bypass prerequisites.
-            if len(selected) > len(self.stages) or any(n not in group for n, group in zip(selected, self.stages)):
-                raise ToolProtocolError("The approved Office steps or permissions changed. Review the plan again.")
-            self.stages = [(n,) for n in selected]
         frame = {"plan": [f"[{PUBLIC.get(s.tool, s.tool)}] {s.label}" for s in graph.steps],
-                 "available": list(dict.fromkeys(PUBLIC[n] for n in available)),
                  "steps": [office_plan.describe(s, s["tool"], self.tools) for s in graph.frame()]}
         if cp:
             cp.graph = graph
@@ -722,18 +702,13 @@ class OfficeChat:
             graph, frame = self.prepare(plan)
         if policy:
             yield frame
-        if plan and plan.preview:
-            yield {"finish_reason": "stop"}
-            return
         finish = "stop"
 
         def hand_over():
-            # An approved or resumed plan cannot gain other tools, and a saved file must not be made twice.
-            return (self.fallback and not (plan and plan.approved) and not (cp and cp.resume)
+            # A resumed plan cannot gain other tools, and a saved file must not be made twice.
+            return (self.fallback and not (cp and cp.resume)
                     and not any(self.tools[n].writes for n in self.results))
 
-        if not self.stages:
-            yield "No Office actions were approved."
         call = None
         steps = [s for s in graph.steps if s.tool not in LOCAL]
         for index, (step, group) in enumerate(zip(steps, self.stages)):
@@ -750,7 +725,7 @@ class OfficeChat:
                 break
             try:
                 with measure("step_selection"):
-                    selected = self.select(backend, messages, cancel, group, opts, charge, planned=bool(plan))
+                    selected = self.select(backend, messages, cancel, group, opts, charge, planned=bool(plan and plan.bind_office))
                 if selected and selected[0] == "document_translate":
                     self.translate(selected[1], backend, cancel, opts, charge)
             except ValueError as exc:
@@ -775,7 +750,7 @@ class OfficeChat:
             # These two exports read the same immutable attachment independently.
             # Stage the second in memory. Its ordinary step still controls authorization,
             # cancellation, durable write intent and publication, in that order.
-            if (type(self) is OfficeChat and plan and not plan.approved and not (cp and cp.resume)
+            if (type(self) is OfficeChat and plan and not (cp and cp.resume)
                     and name == "meeting_minutes" and call["id"] == "office_bound"
                     and self.stages[index+1:index+2] == [("extract_action_items",)]):
                 from .office_verify import Pending
@@ -793,8 +768,8 @@ class OfficeChat:
             else:
                 result = self.dispatch(name, args)
             step.attempts += 1
-            # Approved or restored plans cannot acquire new permissions or insert steps.
-            if plan and not writing and not plan.approved and not (cp and cp.resume):
+            # Restored plans cannot acquire new permissions or insert steps.
+            if plan and not writing and not (cp and cp.resume):
                 repair = office_plan.recover_read(name, args, result, self.question, self.tools, self.dispatch, cancel)
                 if repair and not cancel.is_set():
                     name, args, reason = repair

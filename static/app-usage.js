@@ -13,11 +13,11 @@ function openUsage() {
   loadUsage();
 }
 
-function planningStats(box, modes, info) {
+function planningStats(box, stats, info) {
   const table = document.createElement("table");
   table.className = "stats";
-  table.setAttribute("aria-label", "Answer plans by requested mode");
-  table.innerHTML = '<tr><th>Answer plans</th><th class="n">On</th><th class="n">Off</th></tr>';
+  table.setAttribute("aria-label", "Answer plan statistics");
+  table.innerHTML = '<tr><th>Answer plans</th><th class="n">Planned replies</th></tr>';
   const ratio = (a, b) => b ? a + "/" + b : "—";
   const ms = n => n == null ? "—" : n < 1000 ? Math.round(n) + " ms" : (n / 1000).toFixed(2) + " s";
   for (const [label, value] of [
@@ -37,13 +37,11 @@ function planningStats(box, modes, info) {
   ]) {
     const row = table.insertRow();
     row.insertCell().textContent = label;
-    for (const mode of ["on", "off"]) {
-      const cell = row.insertCell();
-      cell.className = "n";
-      cell.textContent = value(modes[mode]);
-    }
+    const cell = row.insertCell();
+    cell.className = "n";
+    cell.textContent = value(stats);
   }
-  box.append(table, info("Last 128 chats per mode since startup · Medians unless marked p95 · Times include queueing. First token includes visible web drafts."),
+  box.append(table, info("Last 128 planned replies since startup · Medians unless marked p95 · Times include queueing. First token includes visible web drafts."),
     info("Complete means a finished reply with no unresolved checks. Evidence flags indicate possible unsupported claims. " +
       "Use the bilingual benchmark to measure accuracy."));
 }
@@ -126,7 +124,7 @@ async function refreshMonitor(session) {
         g.used_mib + " / " + g.total_mib + " MiB used · " +
         (m.adaptive ? "Adaptive limit " + m.limit + " of " + m.parallel : "Fixed limit")));
     } else if (m.adaptive) box.append(info("GPU readings unavailable · Limit " + m.limit + " of " + m.parallel));
-    if (m.planning) planningStats(box, m.planning, info);
+    if (m.planning?.on) planningStats(box, m.planning.on, info);
     $("liveStatus").textContent = "Updated " + new Date().toLocaleTimeString();
   } catch (e) {
     if (visible()) $("liveStatus").textContent = "Update failed";

@@ -132,8 +132,6 @@ class Journal:
             db.execute("""INSERT INTO runs(id,owner,created,status,request_id,signature,cid,revision,source,parent,queue_expires)
                           VALUES(?,?,?,'queued',?,?,?,?,?,?,?)""",
                        (rid, owner, time.time(), request_id, signature, cid, revision, encoded, parent, expires))
-            if source.get("require_approval"):
-                self._finish(rid, "waiting_approval")
             return rid, True
 
     def dispatch(self, rid):
@@ -201,6 +199,7 @@ class Journal:
             db.execute("DELETE FROM foreground_submissions WHERE owner=?", (owner,))
 
     def decline(self, owner, rid):
+        """Pre-upgrade approval requests can only be cancelled or left to expire."""
         with self.lock, self.db as db:
             changed = db.execute("""UPDATE runs SET status='cancelled',ended=? WHERE owner=? AND id=?
                                   AND status='waiting_approval' AND successor IS NULL""", (time.time(), owner, rid))
@@ -211,9 +210,9 @@ class Journal:
     def recovery(self, owner, rid, action):
         with self.lock:
             info = self.read(owner, rid)
-            allowed = {"approve": ("waiting_approval",), "resume": ("interrupted", "paused", "incomplete"),
+            allowed = {"resume": ("interrupted", "paused", "incomplete"),
                        "retry": ("failed", "interrupted", "incomplete")}
-            if info["status"] not in allowed[action] or info.get("successor_run_id"):
+            if info["status"] not in allowed.get(action, ()) or info.get("successor_run_id"):
                 raise HTTPException(409, "This run cannot be recovered with that action")
             raw = self.db.execute("SELECT source FROM runs WHERE id=?", (rid,)).fetchone()[0]
             if not raw:
@@ -222,20 +221,17 @@ class Journal:
             if info.get("conversation_id"):
                 source["revision"] = info["revision"]
                 source["continuation"] = False
-            source.pop("require_approval", None)
-            if action != "approve":
-                if info.get("plan_id"):
-                    for data, in self.db.execute("SELECT data FROM events WHERE run=? ORDER BY seq", (rid,)):
-                        mode = json.loads(data).get("planning_mode")
-                        if mode in ("standard", "deep"):
-                            source["planning_mode"] = mode
-                            break
-                    source.pop("approved_plan", None)
-                    source.update(resume_plan={"id": info["plan_id"]}, plan_checkpoint=True)
-                elif source.get("server_tools") or source.get("office_tools"):
-                    # Older journals have neither timestamp. Fail closed for those runs.
-                    if "queue_expires_at" not in info or "dispatched_at" in info:
-                        raise HTTPException(409, "Cannot safely repeat tool work without a checkpoint")
+            if info.get("plan_id"):
+                for data, in self.db.execute("SELECT data FROM events WHERE run=? ORDER BY seq", (rid,)):
+                    mode = json.loads(data).get("planning_mode")
+                    if mode in ("standard", "deep"):
+                        source["planning_mode"] = mode
+                        break
+                source.update(resume_plan={"id": info["plan_id"]}, plan_checkpoint=True)
+            elif source.get("server_tools") or source.get("office_tools"):
+                # Older journals have neither timestamp. Fail closed for those runs.
+                if "queue_expires_at" not in info or "dispatched_at" in info:
+                    raise HTTPException(409, "Cannot safely repeat tool work without a checkpoint")
             return source
 
 
@@ -290,8 +286,6 @@ class Runs:
     async def _reserve(self, owner, key, signature, state, generation, render):
         # api_app.admit has already looked up duplicates under the per-key lock.
         source = state["run_source"]
-        if source.get("require_approval"):
-            return await self._admit(owner, key, signature, state, generation, render)
         ticket, scheduler = generation.ticket, generation.scheduler
         size = len(json.dumps(source, ensure_ascii=False).encode()) + len(json.dumps(
             generation.messages, ensure_ascii=False).encode())
@@ -332,7 +326,7 @@ class Runs:
         source = state["run_source"]
         rid, created = await asyncio.to_thread(self.journal.create, owner, key, signature, source,
                                                state.get("new_message"), state.get("parent_run"), expires)
-        if created and not source.get("require_approval"):
+        if created:
             state["background_run"] = True
             task = asyncio.create_task(self._run(rid, generation, render))
             self.tasks[rid] = task

@@ -21,7 +21,7 @@ on:
       planning_mode:
         description: "Answer planning"
         type: choice
-        options: ["auto", "on", "off"]
+        options: ["auto", "on", "standard", "deep"]
         default: "auto"
   pull_request:
     paths:

@@ -168,8 +168,8 @@ Use “Highlight rows in red where Units > 5” or “Tô vàng cả dòng khi U
 If an edit needs more details, specify the missing range, values or criteria before retrying.
 
 A chart or report can reuse a filtered or grouped result. An archive of a
-workbook edit uses the saved copy. Each subsequent writer needs permission,
-approval when enabled, and a successful preceding result. Review any outputs
+workbook edit uses the saved copy. Each subsequent writer needs permission
+and a successful preceding result. Review any outputs
 already saved if a later step stops.
 
 For an unresolved read of one upload, the reference client can offer the
@@ -340,15 +340,15 @@ python tools/office_agent.py --plan --upload Sales.xlsx \
   "Filter Revenue over 1000, create a chart of Revenue by Department and a Word report with a PDF copy."
 ```
 
-Chat clients can request `task_plan: true` and `planning_mode: "standard"`.
-Preview steps include the tool, mode, input fields, dependencies, expected output,
+Web chat plans Office tasks automatically. OpenAI-compatible chat clients can
+request `planning_mode: "standard"`. Plan steps include the tool, mode, input fields, dependencies, expected output,
 verification criterion and recovery policy. A completed event reports whether selection
 was `bound` or `model`. A recovered step includes its reason and actual mode.
 
 The planner can resolve a unique sheet from complete headers or correct sheet name
 capitalization. A PDF page without selectable text can use local OCR on that page.
-These repairs require permission, allow one retry and never replay a write. A reviewed
-or resumed plan cannot add these extra operations. Specify the sheet or request OCR
+These repairs require permission, allow one retry and never replay a write. A resumed
+plan cannot add these extra operations. Specify the sheet or request OCR
 in a new prompt if necessary. Check OCR against the original image.
 
 For a single-sheet ranking, you can supply a pair of headers directly, for example
@@ -452,7 +452,7 @@ timeout. Other operations use 120 seconds.
 The worker caches up to 16 small parsed tables for 60 seconds, with account and file
 checks on every access. Automatic plans can prepare meeting minutes and action items
 concurrently from the same attachment. They publish in order after each write intent
-is durable. Approved and resumed plans stay sequential. Translation may ask the
+is durable. Resumed plans stay sequential. Translation may ask the
 model once more for missing text or changed numbers before saving a document.
 
 ## The tools

@@ -301,11 +301,6 @@ function userBubble(m, i) {
   if (m.text) acts.appendChild(iconBtn("copy", "Copy", el => copyText(m.text, el)));
   if (!controller && !messageEdit && i === lastIndex("user")) acts.appendChild(iconBtn("pen", "Edit", editLast, "Edit and resend"));
   if (!controller && !messageEdit && i === current.messages.length - 1) {
-    if (m._planCancelled) {
-      const notice = Object.assign(document.createElement("span"), {className:"stats", textContent:"Plan cancelled"});
-      notice.setAttribute("role", "status");
-      acts.append(notice);
-    }
     acts.appendChild(iconBtn("retry", "Retry", retry));
   }
   wrap.append(b, acts);
@@ -420,27 +415,22 @@ function compareAnswers(i) {
   dlg.showModal();
 }
 
-function canRecoverRun(m) {
-  return planningOn() || !(m.planId || m.plan?.length || m.plans?.length || ["standard", "deep"].includes(m.runMode));
-}
-
 // Both the stream and the run endpoint can reject recovery. Only retire
 // controls for known refusals. Network and admission errors are retryable.
 function recoveryProblem(message) {
   if (/Plan expired or unavailable|Run not found|No recovery data for this run|Invalid plan recovery request/.test(message)) return "expired";
   if (/The request, files or document access changed|Attachment unavailable/.test(message)) return "changed";
-  if (/A planned tool is no longer available|Review the Office plan and permissions again|approved Office steps or permissions changed/.test(message)) return "access";
+  if (/A planned tool is no longer available|saved Office steps or permissions changed/.test(message)) return "access";
   if (/Cannot safely repeat tool work|This action may already have run/.test(message)) return "output";
   if (/This run cannot be recovered with that action|This reply is no longer the last turn/.test(message)) return "superseded";
 }
 
 async function restartReply(m) {
   const chat = current;
-  const planning = planningOn();
   if (!await ask({title:"Start this request again?",
     message:"A fresh answer may run tools again. Check any files already created before continuing.",
-    action:planning ? "Start new plan" : "Start new answer", cancel:"Keep draft"})) return;
-  if (current === chat && chat.messages.at(-1) === m && planningOn() === planning) retry();
+    action:"Start new plan", cancel:"Keep draft"})) return;
+  if (current === chat && chat.messages.at(-1) === m) retry();
 }
 
 function recoveryControls(m, runAction) {
@@ -448,7 +438,7 @@ function recoveryControls(m, runAction) {
       || m.assessment?.steps?.some(step => step.state === "partial" && step.coverage?.next_part)))) return null;
   const bar = document.createElement("div");
   bar.className = "planRecovery";
-  const label = {approve:"Approve run", resume:"Resume run", retry:"Retry run"}[runAction] || "Resume plan";
+  const label = {resume:"Resume run", retry:"Retry run"}[runAction] || "Resume plan";
   if (m.recoveryIssue) {
     const reasons = {
       expired:"The saved plan expired or is unavailable.",
@@ -464,29 +454,20 @@ function recoveryControls(m, runAction) {
     bar.append(issue);
     if (m.recoveryIssue === "superseded") return bar;
     bar.append(btn("Edit request", editLast));
-  } else if (!canRecoverRun(m)) {
-    const hint = document.createElement("span");
-    hint.textContent = "Answer plan is off. Turn it on to " + (runAction ? runAction + " this run." : "resume this plan.");
-    bar.append(hint, btn("Turn on Answer plan", () => {
-      // Restore the setting only. Starting work always takes a separate click.
-      $("planningMode").value = "on";
-      $("planningMode").dispatchEvent(new Event("change"));
-      $("messages").querySelector(".planRecovery button")?.focus();
-    }));
   } else {
     if (m.planId && (runAction === "resume" || m.finish === "paused")) {
       bar.append(Object.assign(document.createElement("span"), {textContent: "Resume to reuse completed work."}));
     }
-    bar.append(btn(label, () => runAction ? recoverRun(m, runAction) : changePlan(m, "resume"),
+    bar.append(btn(label, () => runAction ? recoverRun(m, runAction) : resumePlan(m),
       runAction ? label : "Reuse completed work"));
   }
   if (m.recoveryIssue || !runAction)
-    bar.append(btn(planningOn() ? "Start new plan" : "Start new answer", () => restartReply(m)));
+    bar.append(btn("Start new plan", () => restartReply(m)));
   return bar;
 }
 
 async function recoverRun(m, action) {
-  if (controller || current.messages.at(-1) !== m || !m.runId || !canRecoverRun(m)) return;
+  if (controller || current.messages.at(-1) !== m || !m.runId) return;
   const chat = current;
   try {
     const url = "/app/v1/runs/" + encodeURIComponent(m.runId) + "/" + action;
@@ -582,7 +563,7 @@ function assistantBubble(m, i) {
   }
   const last = !controller && !messageEdit && i === current.messages.length - 1;
   const runAction = last && m.runId && (["paused","interrupted"].includes(m.status) ? "resume" :
-    m.status === "failed" ? "retry" : m.status === "waiting_approval" ? "approve" : null);
+    m.status === "failed" ? "retry" : null);
   const recovery = last && recoveryControls(m, runAction);
   if (last && !recovery) acts.appendChild(iconBtn("retry", "Retry", retry, "Generate a new answer"));
   if (!controller && m.answer) {
@@ -595,7 +576,7 @@ function assistantBubble(m, i) {
     button.setAttribute("aria-haspopup", "menu");
     acts.append(button);
   }
-  if (last && !runAction && !m.recoveryIssue && (!recovery || !planningOn()) && (m.finish === "length" || m.finish === "stopped"))
+  if (last && !runAction && !recovery && (m.finish === "length" || m.finish === "stopped"))
     acts.appendChild(btn("Continue", () => continueLast(m), "Continue this reply"));
   addTime(acts, m);
   wrap.append(b, stats);

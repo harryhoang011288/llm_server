@@ -97,8 +97,7 @@ def test_ambiguous_requests_do_not_replace_answers():
         assert label_target(q) is None
 
 
-def test_approved_plan_can_change_the_ranking_request():
-    script = Script("West")
-    policy = PlanOptions("standard", approved=("[answer] Give the smallest only",))
-    events = list(stream_with_tools(script, messages(RANK), threading.Event(), task_plan=policy))
-    assert [piece for piece in events if isinstance(piece, str)] == ["West"]
+def test_plan_cannot_change_the_ranking_request():
+    script = Script('["[answer] Give the smallest only"]', "West")
+    events = run(script, RANK)
+    assert [piece for piece in events if isinstance(piece, str)] == ["West,South,North"]

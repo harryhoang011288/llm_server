@@ -10,6 +10,7 @@ import pytest
 from conftest import FAKE_ENGINE, FAKES, set_password
 from llmserver import roles
 from llmserver.accounts import Accounts
+from test_app_runs import frames
 from test_office_mcp import connect
 from test_search_models_kb import wait_indexed
 from test_sql_server import GIVEN
@@ -222,10 +223,13 @@ class Team:
         self.server.client.patch("/api/roles/" + self.role["id"], json={"limits": limits}).raise_for_status()
 
     def offered(self, client, path, question, **options):
-        """The server's tools that the model was shown for this question."""
+        """Include tools the plan executes locally without a model call."""
         before = len(self.server.engine_requests())
-        client.post(path, json={"messages": [{"role": "user", "content": question}], **options}).raise_for_status()
-        return {name for r in self.server.engine_requests()[before:] for name in r["tools"]}
+        events = frames(client.post(path, json={"messages": [{"role": "user", "content": question}],
+                                               "stream": True, **options}))
+        assert events and not any("error" in e for e in events)
+        offered = {name for r in self.server.engine_requests()[before:] for name in r["tools"]}
+        return offered | {s["tool"] for e in events if (s := e.get("search")) and "tool" in s}
 
     def mcp(self, work, query=""):
         async def session():

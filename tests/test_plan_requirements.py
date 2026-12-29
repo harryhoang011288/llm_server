@@ -38,12 +38,10 @@ def test_plan_shows_the_checks_even_with_invalid_planner_output(prompt, mode, ch
         assert not any(s.startswith("[verify]") for s in PlanOptions(mode, verify=False).normalize(proposed, [], prompt))
 
 
-def test_keep_automatic_progress_out_of_answer_but_keep_edits_and_tools():
+def test_keep_automatic_progress_out_of_answer_but_keep_tool_guidance():
     steps = ["[prepare] Identify the outcomes", "[answer] Explain deployment costs", "[verify] Check each part"]
     original = messages(PARTS)
     assert with_plan(original, steps) == original
-    edited = with_plan(original, steps, approved=True)
-    assert all(s.split("] ")[1] in edited[-1]["content"] for s in steps)
     tool = with_plan(original, [steps[0], "[web_search] Find prices", *steps[1:]])[-1]["content"]
     assert "Find prices" in tool and "Identify the outcomes" not in tool and "Check each part" not in tool
     assert original == messages(PARTS)
@@ -125,14 +123,12 @@ def test_avoid_turning_data_into_instructions():
 
 
 @pytest.mark.parametrize("local", [True, False])
-def test_preview_and_live_steps_match_and_auto_review_runs_once(local):
+def test_auto_review_runs_once(local):
     given = messages(TYPED)
-    preview = list(stream_with_tools(Script("[]"), given, threading.Event(),
-                   task_plan=PlanOptions("standard", preview=True, auto=True)))
     script = Script(*([] if local else ["[]"]), '{"id":"A","qty":false}', "[]", '{"id":"A","qty":5}', "[]")
     policy = PlanOptions("standard", auto=True, local_json=local)
     events = list(stream_with_tools(script, given, threading.Event(), task_plan=policy))
-    assert preview[0]["plan"] == events[0]["plan"] and preview[0]["steps"] == events[0]["steps"]
+    assert [step["tool"] for step in events[0]["steps"]] == ["answer", "verify"]
     assert events[-3]["assessment"]["corrected"] and events[-3]["assessment"]["escalated"]
     assert sum(e.get("stage") == "correcting" for e in events if isinstance(e, dict)) == 1
     assert len(script.calls) == (4 if local else 5)

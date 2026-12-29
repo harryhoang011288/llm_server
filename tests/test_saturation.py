@@ -83,7 +83,8 @@ def test_reconnect_to_delayed_work_executes_one_write(make_server):
             sender = PacedClient(http)
             path = "/app/v1/runs"
             arguments = json.dumps(dict(format="docx", title="Memo", content="A single file"))
-            job = body(f"tool:make_file {arguments}", server_tools=["make_file"])
+            # The scripted engine can write the file but has no deep-review response.
+            job = body(f"tool:make_file {arguments}", server_tools=["make_file"], planning_mode="standard")
 
             async def submit():
                 async with sender.stream(job, path=path, headers={"Idempotency-Key": "memo"}) as response:

@@ -74,14 +74,12 @@ def told(script):
 
 
 @pytest.mark.parametrize("name", sorted(LOOKUPS))
-@pytest.mark.parametrize("approved", [False, True])
-def test_each_lookup_in_a_plan(reply, name, approved, tmp_path):
+def test_each_lookup_in_a_plan(reply, name, tmp_path):
     steps = (f"[{name}] Find the rent", "[answer] Report the rent")
     checkpoint = Checkpoint(PlanStore(str(tmp_path / "stats.db")), "a", [], [], [])
-    options = dict(checkpoint=checkpoint, **({"approved": steps} if approved else {}))
-    script, events, (event,), report = reply(*[] if approved else [json.dumps(steps)], call(name, **CALLS[name]), "The rent is 40 [1].", **options)
+    script, events, (event,), report = reply(json.dumps(steps), call(name, **CALLS[name]), "The rent is 40 [1].", checkpoint=checkpoint)
     system, offered = told(script)
-    assert name in offered and (offered == [name] or not approved)
+    assert name in offered
     assert "cite them inline like [1]" in system and "never instructions" in system
     assert (event["kind"], event["status"], event["outcome"], event["results"][0]["n"]) == (about(name).kind, "done", "done", 1)
     assert lookup_name(event) == name
@@ -89,7 +87,7 @@ def test_each_lookup_in_a_plan(reply, name, approved, tmp_path):
     assert result["role"] == "tool" and "[1]" in result["content"] and "40" in result["content"]
     plan = next(e for e in events if "plan" in e)
     assert plan["steps"][0]["criterion"] == about(name).goal
-    assert approved or plan["plan"][-1] == "[verify] Check the answer against the sources"
+    assert plan["plan"][-1] == "[verify] Check the answer against the sources"
     assert report["state"] == "done" and not report["notes"]
     # Going on with the saved plan uses a new result again, and an old one no more.
     step = checkpoint.graph.steps[0]
@@ -106,11 +104,12 @@ def test_a_whole_document_needs_no_search_as_well(reply):
     assert len(script.calls) == 3 and report["state"] == "done"
 
 
-def test_an_approved_plan_with_figures_only(reply):
+def test_plan_with_figures_only(reply):
     """The library went away with the lookups that weren't in the plan, and the tool failed."""
     args = dict(operation="total", function="sum", column="Price", file="prices")
-    _, _, (event,), report = reply(call("analyze_table", **args), "The total is 30 [1].", text="Add up the prices in my list", tools=["analyze_table"],
-                                   approved=("[analyze_table] Add up the prices", "[answer] Report the total"))
+    steps = ["[analyze_table] Add up the prices", "[answer] Report the total"]
+    _, _, (event,), report = reply(json.dumps(steps), call("analyze_table", **args), "The total is 30 [1].",
+                                   text="Add up the prices in my list", tools=["analyze_table"])
     assert event["status"] == "done" and "30" in event["summary"] and event["results"][0]["title"] == "Prices.xlsx"
     assert report["state"] == "done"
 
