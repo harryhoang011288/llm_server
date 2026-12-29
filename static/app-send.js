@@ -7,7 +7,7 @@ function repeatedEnding(text) {
 }
 // cont: an assistant message to continue (it was cut off at max tokens).
 async function changePlan(m, action, row = null) {
-  if (!planningOn() || m !== current?.messages.at(-1) || !m.planId || (controller && !m._pause)) return;
+  if (!planningOn() || m !== current?.messages.at(-1) || m.recoveryIssue || !m.planId || (controller && !m._pause)) return;
   const command = {id:m.planId, action};
   if (row) command.step = row.id;
   // Abort frees the slot. The server commits evidence before announcing it.
@@ -325,7 +325,14 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     // A local plan can arrive before the first model slot. Stopping in that
     // queue should leave no empty reply. Keep explicit pauses and tool work.
     const stoppedBeforeWork = queued && active.signal.aborted && !paused && !recovery && !m.searches?.length;
-    if (!durable && !raw && !base && !m.backgroundRun) {
+    // A rejected resume has produced no replacement. Restore the draft and
+    // keep the refusal with it, including after a background run ends.
+    const recovering = previous && (recovery || (reconnect && last.runId !== reconnect));
+    const issue = recovering && failed && !raw && (!durable || terminal) && recoveryProblem(failed);
+    if (issue) {
+      previous.recoveryIssue = issue;
+      chat.messages[chat.messages.indexOf(m)] = previous;
+    } else if (!durable && !raw && !base && !m.backgroundRun) {
       if (previous && (!m.planId || stoppedBeforeWork)) chat.messages[chat.messages.indexOf(m)] = previous;
       else if (!m.progress || stoppedBeforeWork) chat.messages.splice(chat.messages.indexOf(m), 1);
     }
@@ -338,11 +345,11 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       renderMessages();
       if (raw) updateMeter(m.stats);
       if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m);
-      if (failed) showError(failed, !m.runId);
+      if (failed && !issue) showError(failed, !m.runId && !recovery && !previous?.recoveryIssue && !m.planId);
       if (followReply && [document.body, $("send")].includes(document.activeElement)) $("input").focus({ preventScroll: true });
     }
     setBusy(false);
-    if (!durable && !store.get(pendingKey, "")) await save(chat);
+    if ((!durable || issue) && !store.get(pendingKey, "")) await save(chat);
   }
 }
 

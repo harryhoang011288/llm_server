@@ -138,6 +138,9 @@ If you close a changed plan, choose **Keep editing** or **Discard edits**. Cance
 the request unanswered. Switching **Off** keeps earlier plans in chat history. On a paused
 reply, choose **Turn on Answer plan**, then **Resume plan** or **Resume run** to continue.
 Turning planning on by itself leaves the work paused.
+If the saved plan has expired, **Edit request** reopens your question. **Start new plan**
+asks before starting over because tools could run again. The original draft remains
+available if you cancel. A temporary connection error leaves **Resume plan** available.
 
 Open **Reply details** below a successful answer for its completed plan, token counts
 and timing. Active steps and plans needing attention stay above the answer.

@@ -383,6 +383,9 @@ pre.folded code { max-height: 330px; overflow: hidden; -webkit-mask: linear-grad
 .planBar small { font-size: var(--small); }
 .planRecovery { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 8px; font-size: .875rem; color: var(--muted); }
 .planRecovery button { min-height: max(40px, var(--hit)); }
+.planRecovery:has([role=alert]) { padding: 14px 16px; border-radius: 16px; background: var(--code); }
+.planRecovery [role=alert] { flex-basis: 100%; overflow-wrap: anywhere; line-height: 1.5; }
+.planRecovery strong { display: block; margin-bottom: 4px; color: var(--warn); }
 .replyDetails { margin: -6px 0 0; padding: 0; background: none; color: var(--muted); overflow-wrap: anywhere; }
 .replyDetails > summary { width: fit-content; min-height: var(--hit); align-content: center; color: var(--accent); font-size: .875rem; font-weight: 500; }
 .replyDetails .planHeading { margin-top: 6px; font-weight: 600; }
