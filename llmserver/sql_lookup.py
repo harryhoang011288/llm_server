@@ -372,16 +372,10 @@ class Lookup:
             with suppress(ValueError):      # no date can be added up
                 if source.fields[source.find(args["column"])].column.kind == "date":
                     self.args = args = {**args, "column": None}
-        if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
-            self.args = {**args, "column": self.amount(args)}
-        if (args["operation"] in ("total", "group") and not args.get("function") and args.get("column")
-                and _question.counts(self.asked)):
-            # A customer can have several invoices. Never infer a sum of customer IDs for a customer count.
-            for link in source.table.links:
-                if (link.table in source.by_id and args["column"].casefold() == link.column.casefold()
-                        and _question.counts_of(self.asked, source.by_id[link.table].name)):
-                    self.args = args = {**args, "function": "count_distinct"}
-                    break
+        if args["operation"] in ("total", "group"):
+            self.args = args = self.linked_count(args)
+            if args.get("column") in (None, "", "*"):
+                self.args = {**args, "column": self.amount(args)}
         if args["operation"] in ("total", "top", "rows") and args.get("period"):
             dates = self.dates()
             if dates and dates[0] not in {c[0] for c in self.conditions}:       # "this year" must not become every year
@@ -398,6 +392,28 @@ class Lookup:
             if self.file_limit == 0:
                 raise ValueError("An export limit must be positive")
         self.descending = self.ranked(args)
+
+    def linked_count(self, args):
+        """Count the named customers once even if a customer has several orders."""
+        if args.get("function") not in (None, "count_distinct") or not _question.counts(self.asked):
+            return args
+        column, columns = args.get("column"), args.get("columns") or []
+        # A distinct key in by can only give its place to a date actually named in the filter.
+        misplaced = (not column and not columns and args.get("function") == "count_distinct"
+                     and args.get("period") and not args.get("across") and args["operation"] == "group")
+        key = args.get("by") if misplaced else column or (columns[0] if len(columns) == 1 else None)
+        if not key:
+            return args
+        for link in self.source.table.links:
+            if (link.table in self.source.by_id and key.casefold() == link.column.casefold()
+                    and _question.counts_of(self.asked, self.source.by_id[link.table].name)):
+                if misplaced:
+                    dates = {i for i, _, _ in self.conditions if self.source.fields[i].column.kind == "date"}
+                    if len(dates) != 1:
+                        raise ValueError("Give the date filter in where and the key to count in column")
+                    args = {**args, "by": self.source.header[dates.pop()]}
+                return {**args, "column": key, "function": "count_distinct"}
+        return args
 
     def grouped(self, args):
         """What to group by can stand under across or column: "column": "OrderDate", "period": "month", "columns": ["Total"].

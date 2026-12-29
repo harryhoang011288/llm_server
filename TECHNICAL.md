@@ -1733,6 +1733,8 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 - **Query scope.** The dispatch schema rejects extra arguments. A function in a column such as `AVG(Total)` must agree with
   the requested aggregate. Only known foreign-key equalities can be removed. The current request must allow export both at
   dispatch and when saving. Display limits and requested workbook limits are separate.
+  A question that counts a linked entity can use its foreign key to count distinct buyers, even if the model put that key
+  in the list of columns. A misplaced grouping key can move to the count only when the filter identifies a single date column.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.

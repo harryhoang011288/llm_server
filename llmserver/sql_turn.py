@@ -8,8 +8,6 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from office_tools import _numbers
-
 from . import state as shared
 from .office_intent import allow_writers, mask_literals
 from .sql_server import QueryTimeout, folded
@@ -28,7 +26,7 @@ COMPLEX = re.compile(r"\b(?:versus|vs|compare|difference|change|growth|percent|r
 BREAKDOWN = re.compile(r"\b(?:each|per|by|breakdown|theo|tung)\b")
 MONTHS = {m.casefold(): i for i, m in enumerate(calendar.month_name) if i}
 MONTH = re.compile(r"(?:and |what about |how about |con )?(?:thang (\d{1,2})|([a-z]+))(?: thi sao)?[ ?.!]*")
-DATE = re.compile(r"(?i)(?:^|(?<= and ))([\w.]+)\s*(?:=\s*'?(\d{4}-\d\d)'?|>=\s*'?(\d{4}-\d\d)-01'?\s+and\s+\1\s*<\s*'?(\d{4}-\d\d)-01'?)(?= and |$)")
+DATE = re.compile(r"(?i)(?:^|(?<= and ))([\w.]+|\[[\w.]+\])\s*(?:=\s*'?(\d{4}-\d\d)'?|>=\s*'?(\d{4}-\d\d)-01'?\s+and\s+\1\s*<\s*'?(\d{4}-\d\d)-01'?)(?= and |$)")
 
 
 @dataclass(frozen=True)
@@ -41,6 +39,7 @@ class Answer:
 
 def vietnamese(typed):
     """Whether somebody writes in Vietnamese, and not in English about Nguyễn Văn An."""
+    from office_tools import _numbers  # Minimal server installations start without the optional tools.
     last = (typed.strip().splitlines() or [""])[-1]
     return bool(_numbers.VIETNAMESE.search(typed) or re.search(r"\btháng\b", last, re.I)) and not re.search(r"\b(?:the|what|which|who|when|how|show|is|are|was|did|and|of|for|by|from|with)\b", last, re.I)
 
@@ -100,7 +99,7 @@ def monthly(args, source, conditions):
     if not match:
         return
     dates = [i for i, _, _ in conditions if source.fields[i].column.kind == "date"]
-    if dates and dates == [dates[0]] * (1 if match[2] else 2) and source.header[dates[0]].casefold() == match[1].casefold():
+    if dates and dates == [dates[0]] * (1 if match[2] else 2) and source.header[dates[0]].casefold() == match[1].strip('[]').casefold():
         return args
 
 

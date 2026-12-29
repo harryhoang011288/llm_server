@@ -1124,3 +1124,32 @@ def test_sql_customer_count_uses_the_foreign_key_once_per_customer():
     found = looked_up(prompt, [clients, bills], operation="group", table="HoaDon", column="MaKH", by="NgayLap",
                       period="month", where="NgayLap = 2026-11", columns=["MaKH", "TenKH"])
     assert "COUNT_BIG(DISTINCT v)" in found[2][0] and "GROUP BY k" in found[2][0]
+
+
+@pytest.mark.parametrize("options", [
+    dict(by="CustomerId", function="count_distinct", where="OrderDate = 2026-11"),
+    dict(by="OrderDate", where="2026-11", columns=["CustomerId"]),
+])
+def test_sql_distinct_buyers_in_a_month(database, monkeypatch, options):
+    tools, queries = ToolRegistry(None, None), []
+
+    class Buyers(Sent):
+        def rows(self, sql, params=()):
+            queries.append((sql, params))
+            return [("2026-11", 13, 16, 1, 16, None)]
+
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Buyers(), [CUSTOMERS, ORDERS], a, ctx).run())
+    query = call("query_database", operation="group", table="Orders", period="month", **options)
+    answer, _ = sql_chat(tools, Script(query, "Unknown"), "How many different customers bought something in November 2026?")
+    assert len(queries) == 1 and "COUNT_BIG(DISTINCT v)" in queries[0][0] and "[CustomerId] AS v" in queries[0][0]
+    assert "[OrderDate]" in queries[0][0] and "2026-11" in str(queries[0][1])
+    assert "13" in answer and "16 rows" in answer
+
+
+def test_sql_distinct_buyers_never_invent_the_month_or_change_other_counts():
+    query = dict(operation="group", table="Orders", period="month")
+    with pytest.raises(ValueError):
+        looked_up("How many customers ordered in November?", by="CustomerId", function="count_distinct", **query)
+    for prompt, extra in [("How many orders?", {}), ("How many customers?", {"function": "count"})]:
+        sql = looked_up(prompt, by="OrderDate", where="2026-11", columns=["CustomerId"], **extra, **query)[2][0]
+        assert "COUNT_BIG(DISTINCT v)" not in sql

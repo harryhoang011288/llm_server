@@ -227,6 +227,10 @@ def test_figures(ask):
     # Two orders in January belong to the same customer.
     assert "count_distinct of CustomerId: **1**" in ask("How many customers ordered in January?", operation="total",
                                                        table="Orders", column="CustomerId", where="OrderDate = 2026-01")
+    for options in (dict(by="CustomerId", function="count_distinct", where="OrderDate = 2026-01"),
+                    dict(by="OrderDate", columns=["CustomerId"], where="2026-01")):
+        buyers = ask("How many different customers ordered in January?", operation="group", table="Orders", period="month", **options)
+        assert cells(buyers)[1:] == [["2026-01", "1", "2"]]
     text = ask(operation="total", table="Orders", column="Fee")
     assert "sum of Fee: **100.9999**" in text and "3 rows have no Fee" in text
 
