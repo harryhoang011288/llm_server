@@ -107,6 +107,11 @@ from a partial answer.
 - Unsent text survives a reload in the same tab when session storage is available.
   Drafts are separate by account and chat, with one shared new-chat draft per
   account in the tab. Sending clears the draft. Attachments are excluded.
+- Before switching chats during a foreground reply, choose **Stay** or **Stop and leave**.
+  Accepted background replies continue when you switch. The chat list shows which ones are queued or running.
+- Sending a follow-up in a paused chat removes Resume from the earlier reply.
+  **Move draft to new chat** carries the unsent message and its attachments to a fresh chat.
+  Review it there before sending. **Send here** continues the original conversation.
 
 ### Keeping details in a long chat
 
@@ -131,6 +136,8 @@ Choose **Settings → Answers → Answer plan**. The browser remembers the choic
 | **Off** | Answer directly without creating or resuming a plan. Permitted tools and local checks remain available. |
 
 With **On**, select **Edit and approve before running** to change labels or add and remove tools.
+Plans can include up to eight steps. Use **Undo** to restore the last tool you removed.
+Fill in each highlighted description before approving.
 Press **Enter** in a step label to move to the next label or the approval button.
 Choose **Approve and run** to start.
 Only the listed tools can run after approval. A listed tool can run more than once.
@@ -138,10 +145,15 @@ If you close a changed plan, choose **Keep editing** or **Discard edits**. Cance
 the request unanswered. Switching **Off** keeps earlier plans in chat history. On a paused
 reply, choose **Turn on Answer plan**, then **Resume plan** or **Resume run** to continue.
 Turning planning on by itself leaves the work paused.
+If the saved plan has expired, **Edit request** reopens your question. **Start new plan**
+asks before starting over because tools could run again. The original draft remains
+available if you cancel. A temporary connection error leaves **Resume plan** available.
 
 Open **Reply details** below a successful answer for its completed plan, token counts
 and timing. Active steps and plans needing attention stay above the answer.
 Collapse a running plan to keep the current step and **Pause plan** in view.
+As the plan scrolls out of view, progress and **Pause** appear above the message box.
+Select the current step to return to the plan.
 If a check flags a problem, choose **Show checks** for the step count and review notes.
 Expand a finished step to inspect its result, sources, files or warnings. An empty
 search shows **Insufficient evidence**. If the assistant needs clarification, reply in
@@ -1149,9 +1161,17 @@ Microsoft SQL Server (2012 or newer). “Export the unpaid orders to Excel” ma
 4. **Choose who may ask.** The admin can right away. For a member, switch on **SQL Server tables** in **Settings > Users**, or in
    the member's role. A member who has the switch can ask about every table you picked.
 
-**SQL mode:** press **SQL** in the message box, and the chat answers only from these tables: no web search, documents or files, and no answer
-from what the model knows. Each reply can then show the SQL query that ran. The button is there for everybody who may ask the tables, and
-stays on until you press it again. It doesn't run SQL that you write yourself.
+Press **SQL** in the message box to use only the selected tables and the calculator. The button stays on until you press it again.
+The server builds read-only queries from the selected tables. Pasted SQL is treated as a question. Expand **SQL** below a reply
+to see the statements that ran, including their filter values. They stay with the saved chat.
+
+- Each data answer needs a successful read in that turn. For simple totals the server can show the figure and row count directly.
+  If no query runs, the chat explains what read-only mode allows. If a lookup fails, it can ask for a clearer table or filter.
+  A timeout and a successful lookup with no matches have different messages.
+- After a monthly total, try “What about October?” or “Còn tháng 10 thì sao?” A recent, unambiguous month filter can be changed
+  while keeping the same year, measure and other filters. The server runs a fresh query.
+- Ask for a file in the current message. “Export the top 10 orders to Excel” limits the workbook to ten rows.
+  “Export all unpaid orders to Excel” includes the matching rows up to the workbook limits, even when the chat previews fewer rows.
 
 - **Which tables:** up to 40 tables and views, and fewer give better answers from a small model. Pick tables that are linked by a
   foreign key together, and a question can use both, such as orders by the customer's city. For tables without such a link, make a

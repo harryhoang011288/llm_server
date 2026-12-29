@@ -142,6 +142,7 @@ body.compact #sidebar { display: none; }
   background: none; color: var(--text); font-size: .9375rem; font-weight: 400; line-height: 1.45; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .chat-item.active { background: var(--fill2); }
 .chat-item.active .t { font-weight: 600; }
+.chat-item .runStatus { display: block; font-size: var(--small); font-weight: 500; color: var(--accent); overflow: hidden; text-overflow: ellipsis; }
 .chat-item > input { margin-left: 10px; }
 .star, .chat-more { width: 28px; min-height: 28px; height: 28px; padding: 0; flex: none; border-radius: 8px; background: none; font-size: 0; }
 .star { color: light-dark(#d98a00, #ffd60a); }
@@ -354,14 +355,14 @@ pre.folded code { max-height: 330px; overflow: hidden; -webkit-mask: linear-grad
 .taskPlan > ol > li { position: relative; display: flex; align-items: flex-start; gap: .6em; overflow-wrap: anywhere; }
 .taskPlan li > span, .taskPlan li > details > summary { padding-block: var(--step-pad); }
 .taskPlan :is([data-state=active], [data-state=retrying]) { color: var(--text); }
-.taskPlan .stepBadge { width: 1.1em; height: 1lh; flex: none; margin-top: var(--step-pad, 0); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.stepBadge { width: 1.1em; height: 1lh; flex: none; margin-top: var(--step-pad, 0); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .taskPlan [data-state=done] .stepBadge circle { fill: currentColor; }
 .taskPlan [data-state=done] .stepBadge path { stroke: var(--code); }
 .taskPlan [data-state=paused] .stepBadge path { stroke-width: 2.6; }
 .taskPlan [data-state=pending] .stepBadge circle { stroke-dasharray: 3 4.85; }
-.taskPlan :is([data-state=active], [data-state=retrying], .planCurrent) > .stepBadge { color: var(--muted); stroke-width: 2.4; }
-.taskPlan .stepTrack { opacity: .4; }
-.taskPlan .stepArc { stroke-dasharray: 24 30; stroke-dashoffset: 24; transform-origin: center; animation: stepSpin 1s linear infinite; }
+:is([data-state=active], [data-state=retrying], .planCurrent, #jumpToPlan) > .stepBadge { color: var(--muted); stroke-width: 2.4; }
+.stepTrack { opacity: .4; }
+.stepArc { stroke-dasharray: 24 30; stroke-dashoffset: 24; transform-origin: center; animation: stepSpin 1s linear infinite; }
 @keyframes stepSpin { to { transform: rotate(360deg); } }
 .taskPlan :is([data-state=failed], [data-state=insufficient]) .stepBadge { color: var(--warn); }
 .taskPlan .stepStatus { display: block; font-size: var(--small); font-weight: 500; }
@@ -381,8 +382,21 @@ pre.folded code { max-height: 330px; overflow: hidden; -webkit-mask: linear-grad
 .planBar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; padding: 0 16px 12px; border-radius: 0 0 16px 16px; background: var(--code); color: var(--muted); }
 .taskPlan .planTools button, .planBar button { font-size: .875rem; }
 .planBar small { font-size: var(--small); }
+.planBar.docked { visibility: hidden; }
+#planDock { display: flex; align-items: center; gap: 6px; max-width: 760px; margin: 0 auto 6px; padding: 4px 6px; border-radius: 20px; }
+#planDock button { font-size: .875rem; min-height: max(40px, var(--hit)); }
+#jumpToPlan { flex: 1; min-width: 0; gap: 9px; padding: 4px 8px; border-radius: 16px; background: none; text-align: left; color: var(--text); }
+#jumpToPlan:hover { background: var(--fill); }
+#jumpToPlan > span { flex: 1; min-width: 0; }
+#dockStep, #dockCount { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#dockCount { color: var(--muted); font-size: var(--small); font-weight: 400; font-variant-numeric: tabular-nums; }
+#jumpToPlan .icon { color: var(--muted); width: 16px; }
+#dockPause { flex: none; }
 .planRecovery { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 8px; font-size: .875rem; color: var(--muted); }
 .planRecovery button { min-height: max(40px, var(--hit)); }
+.planRecovery:has([role=alert]) { padding: 14px 16px; border-radius: 16px; background: var(--code); }
+.planRecovery [role=alert] { flex-basis: 100%; overflow-wrap: anywhere; line-height: 1.5; }
+.planRecovery strong { display: block; margin-bottom: 4px; color: var(--warn); }
 .replyDetails { margin: -6px 0 0; padding: 0; background: none; color: var(--muted); overflow-wrap: anywhere; }
 .replyDetails > summary { width: fit-content; min-height: var(--hit); align-content: center; color: var(--accent); font-size: .875rem; font-weight: 500; }
 .replyDetails .planHeading { margin-top: 6px; font-weight: 600; }
@@ -677,12 +691,23 @@ table.stats .n { text-align: right; white-space: nowrap; font-variant-numeric: t
 .sc-fix { margin-top: 4px; font-size: .875rem; line-height: 1.45; }
 .sc-body button { margin-top: 10px; }
 
-#planRows > div { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 16px; }
-#planRows > div > :is(span, select) { flex: 0 1 auto; color: var(--muted); font-size: var(--small); }
-#planRows > div > select { min-width: 0; max-width: calc(100% - var(--hit) - 8px); padding-left: 10px; }
-#planRows textarea { order: 3; flex: 1 1 100%; min-width: 0; field-sizing: content; resize: none; overflow-wrap: anywhere; margin: 0 -8px; padding: 6px 8px; line-height: 1.45; background: none; }
-#planRows > div > button { min-width: var(--hit); margin-left: auto; padding: 0; background: none; color: var(--muted); font-size: 1.25rem; font-weight: 400; }
+#planEditor .head { grid-template-columns: auto minmax(0, 1fr) auto; }
+#planTitle { white-space: normal; overflow-wrap: anywhere; }
+#planSteps { padding: 3px 8px; border-radius: 999px; color: var(--muted); background: var(--fill); font-size: var(--small); font-variant-numeric: tabular-nums; }
+#planRows > div { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 8px; padding: 8px 16px; }
+#planRows > div > :is(span, select) { grid-area: 1 / 1; color: var(--muted); font-size: var(--small); }
+#planRows > div > select { justify-self: start; min-width: 0; max-width: 100%; padding-left: 10px; }
+#planRows textarea { grid-area: 2 / 1 / auto / -1; min-width: 0; field-sizing: content; resize: none; overflow-wrap: anywhere; margin: 0 -8px; padding: 6px 8px; line-height: 1.45; background: none; scroll-margin-block: 8px 40px; }
+/* Keep the counter's space on blur so the next button stays under the pointer. */
+#planRows small { grid-area: 1 / 2; color: var(--muted); font-size: var(--small); font-variant-numeric: tabular-nums; }
+#planRows textarea:invalid ~ small { grid-area: 3 / 1 / auto / -1; color: var(--warn); scroll-margin-bottom: 8px; }
+#planRows textarea:valid:not(:focus) ~ small { visibility: hidden; }
+#planRows > div > button { grid-area: 1 / 3; min-width: var(--hit); padding: 0; background: none; color: var(--muted); font-size: 1.25rem; font-weight: 400; }
 #planEditor .body { padding-bottom: 12px; }
+#planLimit { display: block; margin-bottom: 4px; color: var(--text); font-weight: 500; }
+#toolUndo { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: .875rem; }
+#removedTool { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#undoTool { font-size: inherit; }
 .planActions { flex: none; padding: 12px 16px max(16px, env(safe-area-inset-bottom)); border-top: 1px solid var(--border); }
 #planCount { margin: 0 0 8px; }
 #approvePlan { margin-top: 0; }
@@ -878,7 +903,7 @@ dialog.alert { width: min(320px, calc(100vw - 48px)); padding: 0; border: 0; bor
   .cells, .menu, dialog.alert, .panel { box-shadow: 0 0 0 1px var(--border); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .typing i, .taskPlan .stepArc { animation: none; }
+  .typing i, .stepArc { animation: none; }
   * { transition-duration: .01ms !important; }
 }
 @media (forced-colors: active) {

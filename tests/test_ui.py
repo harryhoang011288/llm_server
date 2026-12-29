@@ -746,6 +746,7 @@ def test_sql_mode(browser, make_server):
         send(pg, 'Total of the orders? tool:query_database {"operation": "total", "table": "Orders", "column": "Total"}')
     body = asked.value.post_data_json
     assert body["database_only"] is True and not (body["web_search"] or body["knowledge_base"] or body["office_tools"])
+    assert "1,250.5" in pg.locator(".assistant .bubble > .md").last.inner_text()
     assert pg.locator(".ranSql").count() == 1 and not pg.is_visible(".ranSql pre")
     pg.click(".ranSql summary")
     assert "FROM [dbo].[Orders]" in pg.inner_text(".ranSql pre")
@@ -754,6 +755,7 @@ def test_sql_mode(browser, make_server):
     pg.reload()                                                                # the mode stays on, and the statement with the chat
     ready(pg)
     pg.wait_for_selector(".ranSql summary")
+    assert "1,250.5" in pg.locator(".assistant .bubble > .md").last.inner_text()
     pg.wait_for_selector("#sqlMode[aria-pressed=true]")
     pg.clock.install()
     pg.route("**/api/tools", lambda route: route.fulfill(status=502), times=1)  # an update: the server is away for a moment
@@ -1952,7 +1954,8 @@ def test_large_text_and_accessibility_on_a_narrow_phone(browser, make_server):
     pg.keyboard.press("ArrowDown")
     result = pg.locator("#settingsResults button")
     sync_api.expect(result).to_be_focused()
-    assert result.evaluate("el => parseFloat(getComputedStyle(el).outlineOffset) < 0")
+    # Account loading can replace the focused result. Check the live button's inset.
+    sync_api.expect(result).to_have_css("outline-offset", "-3px")
     pg.keyboard.press("Enter")
     pg.select_option("#planningMode", "off")
     pg.click("#settingsBack")
@@ -2688,6 +2691,7 @@ def test_attachment_error_during_reply_and_switching_chats(browser, make_server)
     emit({"search": {"kind": "web", "status": "error", "query": "news", "error": "Busy"}})
     assert pg.is_visible('.taskPlan [data-state=failed]:has-text("Failed")')
     pg.click("#newChat")
+    answer_question(pg, "Stop and leave")
     pg.fill("#input", "Different draft")
     pg.wait_for_function("!loadedChats.get(chats[0].id)._generating")
     assert pg.input_value("#input") == "Different draft" and pg.is_hidden(".taskPlan")
@@ -2696,6 +2700,75 @@ def test_attachment_error_during_reply_and_switching_chats(browser, make_server)
     assert pg.is_visible('.assistant button:text-is("Resume plan")')
     assert pg.is_hidden('.assistant [aria-label="Copy"]') and pg.is_hidden('.assistant [aria-label="Read"]')
     assert not pg.errors
+
+
+def test_leaving_a_foreground_reply_requires_a_choice(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Earlier question")
+    pg.click("#newChat")
+    emit = start_step_stream(pg, "In progress")
+    emit({"type": "text.delta", "text": "Partial"})
+    pg.wait_for_selector('.assistant .md:has-text("Partial")')
+    pg.fill("#input", "My follow-up")
+    # Changing the preference cannot turn a foreground request into a background run.
+    pg.evaluate('$("backgroundRuns").checked = true')
+    pg.keyboard.press("Control+Shift+o")
+    sync_api.expect(pg.get_by_role("button", name="Stay", exact=True)).to_be_focused()
+    pg.keyboard.press("Escape")
+    pg.wait_for_selector("dialog.alert", state="detached")
+    assert pg.input_value("#input") == "My follow-up"
+    emit({"type": "text.delta", "text": " answer"})
+    pg.wait_for_selector('.assistant .md:has-text("Partial answer")')
+    earlier = pg.locator('.chat-item .t:has-text("Earlier question")')
+    earlier.click()
+    answer_question(pg, "Stay")
+    assert pg.inner_text("#send") == "Stop" and pg.input_value("#input") == "My follow-up"
+    earlier.click()
+    answer_question(pg, "Stop and leave")
+    pg.wait_for_selector('.assistant .md:has-text("Earlier question")')
+    pg.locator('.chat-item .t:has-text("In progress")').click()
+    pg.wait_for_selector('.assistant .stats:has-text("stopped")')
+    assert pg.inner_text(".assistant .md") == "Partial answer"
+    assert pg.input_value("#input") == "My follow-up" and not pg.errors
+
+
+def test_paused_follow_up_can_move_without_sending(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=375)
+    emit = start_step_stream(pg, "Original question")
+    emit({"plan": ["Write"], "plan_tools": ["answer"], "plan_id": "original"})
+    pg.get_by_role("button", name="Pause plan").click()
+    resume = pg.get_by_role("button", name="Resume plan", exact=True)
+    resume.wait_for()
+    pg.wait_for_function("!current._dirty")
+    pg.evaluate('sessionStorage.setItem(draftKey("new"), "Held draft")')
+    pg.fill("#input", "New question")
+    pg.set_input_files("#fileInput", {"name": "draft.txt", "mimeType": "text/plain", "buffer": b"draft"})
+    pg.wait_for_selector("#attachments .chip:not(.loading)")
+    pg.press("#input", "Enter")
+    answer_question(pg, "Keep editing")
+    assert resume.is_visible() and pg.input_value("#input") == "New question"
+    pg.press("#input", "Enter")
+    answer_question(pg, "Move draft to new chat")
+    assert pg.evaluate("!controller && !current.messages.length")
+    assert pg.input_value("#input") == "New question" and "draft.txt" in pg.inner_text("#attachments")
+    pg.evaluate("delete window.emitStep")
+    pg.press("#input", "Enter")
+    pg.wait_for_function("!!window.emitStep")
+    emit({"type": "text.delta", "text": "New answer"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    pg.click("#headerNew")
+    assert pg.input_value("#input") == "Held draft"
+    pg.click("#menuBtn")
+    pg.locator('.chat-item .t:has-text("Original question")').click()
+    resume.wait_for()
+    assert not pg.input_value("#input")
+    pg.fill("#input", "Continue here")
+    pg.press("#input", "Enter")
+    answer_question(pg, "Send here")
+    pg.wait_for_selector('.user:has-text("Continue here")')
+    assert not resume.count() and not pg.errors
 
 
 def test_continuing_answer_progress(browser, make_server):
@@ -2869,6 +2942,72 @@ def test_collapsed_plan_follows_the_active_step_and_can_pause(browser, make_serv
     assert not pg.errors
 
 
+def test_long_answer_keeps_one_pause_and_a_way_back_to_the_plan(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=320)
+    emit = start_step_stream(pg, "Write an installation guide")
+    label = "Draft the guide with prerequisites for Windows and Linux"
+    emit({"planning_mode": "standard", "estimate_ms": 60000})
+    emit({"plan": ["Read the request", label, "Check the guide"], "plan_id": "install",
+          "plan_tools": ["prepare", "answer", "verify"]})
+    dock = pg.locator("#planDock")
+    pause = pg.get_by_role("button", name="Pause plan", exact=True)
+    pause.focus()
+    assert dock.is_hidden()
+    emit({"type": "text.delta", "text": "Check the installation.\n\n" * 45})
+    dock.wait_for()
+    sync_api.expect(pause).to_be_focused()
+    assert pause.count() == 1 and pg.is_hidden(".planBar button")
+    assert label in dock.inner_text() and "1 of 3 complete" in dock.inner_text()
+    assert dock.evaluate("d => d.scrollWidth <= d.clientWidth")
+    spinner = dock.locator(".stepArc")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "stepSpin"
+    pg.emulate_media(reduced_motion="reduce")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "none"
+    pg.set_viewport_size({"width": 320, "height": 390})
+    pg.wait_for_function("""() => document.querySelector('#chat').clientHeight === 390 && followReply &&
+        document.querySelector('.assistant .md').getBoundingClientRect().bottom <=
+        document.querySelector('#planDock').getBoundingClientRect().top""")
+
+    # New tokens and step changes leave the reader's position alone.
+    chat = pg.locator("#chat")
+    top = chat.evaluate("el => el.scrollTop -= 200")
+    pg.wait_for_selector("#latest")
+    emit({"type": "text.delta", "text": "End of guide."})
+    emit({"stage": "checking"})
+    sync_api.expect(dock).to_contain_text("Check the guide")
+    assert "2 of 3 complete" in dock.inner_text() and chat.evaluate("el => el.scrollTop") == top
+    dock.get_by_role("button", name="Show plan", exact=False).press("Enter")
+    dock.wait_for(state="hidden")
+    sync_api.expect(pg.locator(".taskPlan > summary")).to_be_focused()
+    assert pause.count() == 1 and pg.is_visible(".planBar button")
+    pg.click("#latest")
+    dock.wait_for()
+    pause.click()
+    pg.get_by_role("button", name="Resume plan", exact=True).wait_for()
+    assert dock.is_hidden() and not pg.locator(".stepArc").count()
+    assert not pg.errors
+
+
+def test_long_plan_without_recovery_does_not_offer_pause(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    emit = start_step_stream(pg, "List the steps")
+    emit({"plan": ["Write the steps"], "plan_tools": ["answer"]})
+    pg.click(".taskPlan > summary")
+    emit({"type": "text.delta", "text": "A detailed step.\n\n" * 45})
+    dock = pg.locator("#planDock")
+    dock.wait_for()
+    assert "Write the steps" in dock.inner_text() and dock.get_by_role("button").count() == 1
+    dock.get_by_role("button").click()
+    dock.wait_for(state="hidden")
+    assert pg.is_visible(".planCurrent")
+    pg.click("#latest")
+    dock.wait_for()
+    emit({"finish_reason": "stop"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert dock.is_hidden() and not pg.errors
+
+
 def test_plan_evidence_stays_open_as_answer_updates(browser, make_server):
     pg = page(browser, make_server("--model", "echo"), width=360)
     emit = start_step_stream(pg, "Check a source")
@@ -3001,6 +3140,13 @@ def test_plan_editor_approval_and_modes(browser, make_server):
     assert "Approve 3 bullets" in pg.inner_text("#approvePlan")
     pg.locator('#planRows [data-tool="verify"] textarea').fill("Check 4 bullets")
     assert pg.is_disabled("#approvePlan")
+    pg.click("#addAction")
+    pg.locator("#planRows button").last.click()
+    assert pg.is_disabled("#approvePlan") and "one bullet count" in pg.inner_text("#planCount")
+    pg.locator('#planRows [data-tool="verify"] textarea').fill("Check 3 bullets")
+    assert pg.is_enabled("#approvePlan")
+    pg.click("#undoTool")
+    assert pg.is_disabled("#approvePlan") and "Approve 3 bullets" in pg.inner_text("#approvePlan")
     pg.click("#cancelPlan")
     pg.get_by_role("button", name="Discard edits").click()
     pg.wait_for_selector("#send.primary")
@@ -3042,6 +3188,76 @@ def test_plan_editor_on_a_narrow_phone(browser, make_server):
     assert len(server.engine_requests()) == 1
     assert "Plan cancelled" in pg.locator(".user").last.inner_text()
     assert not pg.errors
+
+
+def test_editor_requires_labels_and_restores_removed_tools(browser, make_server):
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, server, width=320)
+    ready(pg)
+    setting(pg, "answers")
+    pg.check("#reviewPlan")
+    close_settings(pg)
+    pg.fill("#input", "Any news on the latest release?")
+    pg.press("#input", "Enter")
+    pg.wait_for_selector("#planEditor[open]")
+    fields = pg.locator("#planRows textarea")
+    add, approve = pg.locator("#addAction"), pg.locator("#approvePlan")
+    count = pg.locator("#planSteps")
+    assert count.inner_text() == f"{fields.count()} of 8 steps"
+    add.click()
+    new = pg.locator("#planRows textarea:focus")
+    assert new.get_attribute("aria-invalid") == "true"
+    hint = pg.locator("#" + new.get_attribute("aria-describedby"))
+    assert hint.is_visible() and "description" in hint.inner_text()
+    assert approve.is_disabled()
+    new.press("Enter")
+    assert new.input_value() == ""
+    new.fill("   ")
+    fields.first.fill("")
+    assert pg.locator('#planRows textarea[aria-invalid="true"]').count() == 2
+    fields.first.fill("Check <draft>")
+    assert "plain text" in pg.inner_text("#planRows")
+    fields.first.fill("Check release history")
+    assert approve.is_disabled()
+    pg.locator('#planRows textarea[aria-invalid="true"]').fill("Search for known issues")
+    assert approve.is_enabled() and "23 of 120" in hint.inner_text()
+
+    for i in range(8 - fields.count()):
+        add.click()
+        new.fill(f"Find changes in package {i}")
+    assert add.is_disabled() and count.inner_text() == "8 of 8 steps"
+    limit = pg.locator("#" + add.get_attribute("aria-describedby"))
+    assert limit.is_visible() and "Remove a tool" in limit.inner_text()
+    assert pg.locator("#planEditor .body").evaluate("el => el.scrollWidth <= el.clientWidth")
+    sync_api.expect(approve).to_be_in_viewport(ratio=1)
+
+    def steps():
+        return pg.locator("#planRows > div").evaluate_all(
+            "rows => rows.map(r => [r.dataset.tool, r.querySelector('textarea').value])")
+
+    tool = pg.locator("#planRows select").nth(1)
+    tool.select_option(index=1)
+    before = steps()
+    pg.locator("#planRows button").nth(1).click()
+    assert add.is_enabled() and count.inner_text() == "7 of 8 steps" and limit.is_hidden()
+    undo = pg.get_by_role("button", name="Undo", exact=True)
+    sync_api.expect(undo).to_be_in_viewport(ratio=1)
+    undo.click()
+    assert steps() == before and tool.input_value() == before[1][0]
+    assert new.input_value() == "Search for known issues"
+    assert undo.is_hidden() and add.is_disabled() and approve.is_enabled()
+    pg.locator("#planRows button").first.click()
+    add.click()
+    assert fields.count() == 8 and undo.is_hidden() and approve.is_disabled()
+    pg.set_viewport_size({"width": 320, "height": 390})
+    pg.evaluate('document.documentElement.style.fontSize = "21px"')
+    fields.last.fill(" ")
+    sync_api.expect(pg.locator("#" + fields.last.get_attribute("aria-describedby"))).to_be_in_viewport(ratio=1)
+    sync_api.expect(approve).to_be_in_viewport(ratio=1)
+    pg.keyboard.press("Escape")
+    pg.get_by_role("button", name="Discard edits").click()
+    pg.wait_for_selector("#send.primary")
+    assert len(server.engine_requests()) == 1 and not pg.errors
 
 
 def test_deep_progress_states_and_results(browser, make_server):
@@ -3257,6 +3473,76 @@ def test_plan_warnings_keep_distinct_notes_and_direct_reply_checks(browser, make
     assert "Model review was inconclusive." in missing.inner_text()
     assert missing.inner_text().count("Missing field <name>.") == 1
     assert direct.locator(".stats").inner_text() == "Check the source."
+    assert not pg.errors
+
+
+def test_unavailable_plan_preserves_draft_and_confirms_restart(browser, make_server):
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, server, width=320)
+    emit = start_step_stream(pg, "Compare apples and pears.")
+    emit({"plan": ["Write", "Check"], "plan_tools": ["answer", "verify"], "plan_id": "1" * 32})
+    emit({"type": "text.delta", "text": "Partial answer"})
+    pg.wait_for_selector('.assistant .md:has-text("Partial answer")')
+    pg.get_by_role("button", name="Pause plan").click()
+    pg.wait_for_selector(".planRecovery")
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    resume = pg.get_by_role("button", name="Resume plan", exact=True)
+    # A temporary transport failure keeps the original recovery action.
+    pg.route("**/app/v1/chat/completions", lambda r: r.abort(), times=1)
+    resume.click()
+    pg.wait_for_selector(".error")
+    assert resume.is_visible() and not pg.locator(".error button").count()
+    with pg.expect_request("**/app/v1/chat/completions") as request:
+        resume.click()
+    assert request.value.post_data_json["resume_plan"]["id"] == "1" * 32
+    pg.wait_for_selector('.planRecovery [role=alert]:has-text("expired")')
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    assert pg.inner_text(".assistant .md") == "Partial answer"
+    assert not resume.count() and not pg.locator('.assistant [aria-label="Retry"]').count()
+    pg.get_by_role("button", name="Edit request").click()
+    assert pg.input_value("#input") == "Compare apples and pears."
+    pg.click("#cancelEdit")
+    restart = pg.locator(".planRecovery button", has_text="Start new plan")
+    restart.click()
+    answer_question(pg, "Keep draft")
+    assert "Partial answer" in pg.inner_text(".assistant") and not server.engine_requests()
+    setting(pg, "answers")
+    pg.check("#reviewPlan")
+    close_settings(pg)
+    restart.click()
+    with pg.expect_request("**/app/v1/chat/completions") as request:
+        answer_question(pg, "Start new plan")
+    body = request.value.post_data_json
+    assert "resume_plan" not in body and body["plan_preview"]
+    pg.wait_for_selector("#planEditor[open]")
+    pg.click("#cancelPlan")
+    pg.wait_for_selector("#send.primary")
+    assert pg.inner_text(".assistant .md") == "Partial answer" and not pg.errors
+
+
+def test_background_recovery_refusals(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Draft")
+    for error, explanation in [("Run not found", "unavailable"),
+                               ("A planned tool is no longer available. Check permissions.", "permissions"),
+                               ("The request, files or document access changed. Start a new plan.", "changed")]:
+        pg.evaluate("""() => {
+            const m = current.messages.at(-1);
+            delete m.recoveryIssue;
+            Object.assign(m, {status:"paused", finish:"paused", planId:"old", runId:"old"});
+            renderMessages();
+        }""")
+        pg.route("**/runs/old/resume", lambda r: r.fulfill(status=409, json={"detail": error}), times=1)
+        pg.get_by_role("button", name="Resume run").click()
+        assert explanation in pg.inner_text(".planRecovery [role=alert]")
+        assert "Draft" in pg.inner_text(".assistant .md")
+        assert not pg.get_by_role("button", name="Resume run").count()
+        pg.wait_for_function("!current._dirty")
     assert not pg.errors
 
 
@@ -3556,6 +3842,27 @@ def test_plan_survives_reload(browser, make_server, background):
         sync_api.expect(resume).to_be_focused()
         assert pg.evaluate("!controller && current.messages.at(-1).status") == status
     assert not pg.errors
+
+
+def test_accepted_background_run_is_visible_when_leaving(browser, make_server):
+    s = make_server("--model", "echo")
+    pg = page(browser, s)
+    ready(pg)
+    pg.evaluate('$("backgroundRuns").checked = true')
+    pg.fill("#input", "hello " * 70)
+    pg.press("#input", "Enter")
+    pg.wait_for_function("!!current.messages.at(-1).backgroundRun && !current._dirty")
+    pg.evaluate('$("backgroundRuns").checked = false')
+    pg.click("#newChat")
+    assert not pg.locator("dialog.alert").count()
+    sync_api.expect(pg.locator(".chat-item .runStatus")).to_have_text("Working in background")
+    assert pg.evaluate("!current.messages.length")
+    pg.locator(".chat-item .t").focus()
+    pg.wait_for_selector(".chat-item .runStatus", state="detached", timeout=20000)
+    sync_api.expect(pg.locator(".chat-item .t")).to_be_focused()
+    pg.click(".chat-item .t")
+    pg.wait_for_selector('.assistant .md:has-text("You said")')
+    assert s.get("/health").json()["served"] == 1 and not pg.errors
 
 
 def test_background_run_reconnects_after_reload(browser, make_server):

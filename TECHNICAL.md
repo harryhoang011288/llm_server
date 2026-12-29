@@ -1259,6 +1259,11 @@ The same selection applies to foreground and background turns and retries.
   The recovery control can switch planning back on. Only a separate resume
   action sends the recovery request.
 
+The chat switch warning uses the accepted run ID on the current reply. The chat list
+refreshes active run labels from `GET /app/v1/runs?status=active` while work is pending.
+Moving a follow-up leaves the original conversation unchanged. The browser holds any
+existing new-chat draft separately in that tab’s session storage.
+
 API clients can opt in with `planning_mode: "on"`. An explicit `task_plan: false`
 or `planning_mode: "off"` takes precedence. The legacy strategies `auto`, `fast`,
 `standard` and `deep` remain available for API callers and saved runs. Sending
@@ -1675,7 +1680,7 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   use its own tool loop, limited by `protect_fallback()`.
 - Tests: `tests/test_office_split.py` sends what the page sends.
 
-### 9.5 Tables of a SQL Server (`sql_server.py`, `sql_tool.py`, `sql_lookup.py`)
+### 9.5 Tables of a SQL Server (`sql_server.py`, `sql_tool.py`, `sql_lookup.py`, `sql_turn.py`)
 
 `query_database` is a built-in tool that is offered once an admin has saved a connection. Its description lists the picked tables with
 their columns and links; from about 3,000 characters on, only the names, and `describe` gives the columns.
@@ -1720,10 +1725,27 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
 - **Close values:** when no row fits a value that differs from one in the column only by accents or capitals, `Lookup.nothing()` asks once
   more with that one. A question about what is overdue or owed leaves the paid and the cancelled bills out when the values of the status tell them apart
   (`Lookup.settle()`), and otherwise gets a figure for each status (`Lookup.owed`, `careful`). From a query that somebody pastes, `unjoined()` drops the join of two linked tables.
-- **SQL mode** (`database_only`, the SQL button of the message box in `app-database.js`): `prepare()` in `chat_service.py` leaves only
-  `SQL_MODE_TOOLS`, and the system message gets `SQL_MODE` in place of the usual line about tools. `Lookup.told()` keeps the statement that
-  the figures come from, with its values, and the event of the call carries it as `sql`. The page shows it under the reply, and it is saved
-  with the chat. The page keeps the button's state in the browser, and gets the tables for its first screen from `/api/tools`.
+- **SQL mode** (`database_only`) accepts only the built-in database and calculator tools. The chat service rejects client tools and
+  client tool results. The tool loop withholds model text, including drafts, until this turn has a successful read. A correctable
+  argument error gets one retry with different arguments. Without a database call, the reply explains the read-only scope.
+  Timeouts, empty results and failed calls have separate responses.
+  `Lookup.told()` records successful answer statements including those for `describe`. The `sql` event field includes the values,
+  displayed under the reply and saved with the chat. Failed calls carry a separate error event.
+- **Direct results.** For a simple aggregate, SQL returns the value, row count and non-null count together. The server can
+  render these, a complete grouped breakdown or a verified workbook without another model round. Column counts, different filters
+  and different tables stay separate. A single filtered rows call for an explicit Excel export can supply an omitted Excel flag.
+  An explicit false value, a preview and a multi-step request keep their original arguments.
+  For a month-only follow-up, `SqlTurn` looks up the previous validated arguments by a digest of the account and conversation.
+  At most 128 entries are kept in memory. Entries are usable for ten minutes and cleared on a connection change. Every follow-up
+  goes through the regular schema, rights and query checks again. No answer rows are cached here.
+- **Query scope.** The dispatch schema rejects extra arguments. A function in a column such as `AVG(Total)` must agree with
+  the requested aggregate. Only known foreign-key equalities can be removed. The current request must allow export both at
+  dispatch and when saving. Display limits and requested workbook limits are separate.
+  A question that counts a linked entity can use its foreign key to count distinct buyers, even if the model put that key
+  in the list of columns. A misplaced grouping key can move to the count only when the filter identifies a single date column.
+  For a total without a column, the question must name the linked entity and only one key may lead to it. A count of an
+  explicit column keeps its meaning. When a date question returns an empty name lookup in a table with no accessible date,
+  SQL mode allows the usual correction before answering.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
@@ -2685,9 +2707,14 @@ notes and the recent unsummarized turns are unchanged.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
+- **Plan editor** checks all labels and any exact bullet count changes before enabling approval.
+  It holds the most recently removed tool row until Undo, another removal, reaching eight steps
+  or closing the editor. The server validates the submitted steps again.
 - **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
   the final redraw. A collapsed live plan shows the current step. The pause button sits outside
-  the disclosure. Completed checks with warnings show a finding above the answer and keep
+  the disclosure. When the plan scrolls behind the header, the footer shows the live step,
+  progress count and any available pause action. The inline button keeps its layout space
+  and leaves the tab order. Completed checks with warnings show a finding above the answer and keep
   the step count and remaining notes under **Show checks**. The page saves the model's
   context limit with each new reply's measurements. The header shows the ready model and warns
   when the last reply used more than 80% of the current context limit.
@@ -3397,6 +3424,15 @@ and token counts as an order of size. Speed without tools: §22.
   still guess, so an answer without sources deserves care.
 - **Forced calls:** a model that must call a tool it can't fill invents an argument (New York for "hello"). Apps should
   force a call only when it makes sense. Easy arithmetic it sometimes does itself, correctly.
+
+**Repeating the SQL benchmark.** On Windows with LocalDB, run
+`python tools/benchmark_database.py --llama-server llama-server.exe --model model.gguf --sql-mode --repeat 2 --planning-mode auto --strict --output answers.json`.
+Use the same engine, model and hardware with `--planning-mode off` to compare. SQL mode has 48 chats and 50 turns.
+The first pass includes startup effects and later passes reuse the running engine. The JSON records admission wait, engine prompt
+and generation times when available, SQL tool time, and wall time. A client must measure its own rendering time.
+The summary gives nearest-rank p50 and p95 per pass. The scorer checks successful tool calls, signed and scaled quantities,
+labelled group values, workbook keys and values, and unexpected files. `--strict` exits with an error for a scored failure.
+Read the separate `READ` cases for requests that require human judgement. Older scores below used the earlier checks.
 
 **Questions about SQL Server tables** (§9.5), measured on 2026-12-26 with the same model and engine on GitHub's Windows machines
 (4 vCPU) and SQL Server 2025 LocalDB. `tools/benchmark_database.py` makes up a shop of 420 orders with English tables (`Orders`,

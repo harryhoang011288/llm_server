@@ -7,7 +7,7 @@ function repeatedEnding(text) {
 }
 // cont: an assistant message to continue (it was cut off at max tokens).
 async function changePlan(m, action, row = null) {
-  if (!planningOn() || m !== current?.messages.at(-1) || !m.planId || (controller && !m._pause)) return;
+  if (!planningOn() || m !== current?.messages.at(-1) || m.recoveryIssue || !m.planId || (controller && !m._pause)) return;
   const command = {id:m.planId, action};
   if (row) command.step = row.id;
   // Abort frees the slot. The server commits evidence before announcing it.
@@ -183,6 +183,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         chat.revision = result.revision;
         store.set(pendingKey, "");
       }
+      backgroundWork.update(chat.id, m.backgroundRun);
       r = await fetch("/app/v1/runs/" + encodeURIComponent(m.backgroundRun) + "/events",
                       {headers: headers(), signal: active.signal});
       if (r.status === 404) terminal = true;
@@ -296,7 +297,10 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         terminal = true;
       } catch (e) { failed = "Could not confirm cancellation. Reopen this chat to check progress."; }
     }
-    if (terminal || complete) delete m.backgroundRun;
+    if (terminal || complete) {
+      if (m.backgroundRun) backgroundWork.update(chat.id, m.backgroundRun, true);
+      delete m.backgroundRun;
+    }
     chat._generating = false;
     delete m._pause;
     release();
@@ -325,7 +329,14 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     // A local plan can arrive before the first model slot. Stopping in that
     // queue should leave no empty reply. Keep explicit pauses and tool work.
     const stoppedBeforeWork = queued && active.signal.aborted && !paused && !recovery && !m.searches?.length;
-    if (!durable && !raw && !base && !m.backgroundRun) {
+    // A rejected resume has produced no replacement. Restore the draft and
+    // keep the refusal with it, including after a background run ends.
+    const recovering = previous && (recovery || (reconnect && last.runId !== reconnect));
+    const issue = recovering && failed && !raw && (!durable || terminal) && recoveryProblem(failed);
+    if (issue) {
+      previous.recoveryIssue = issue;
+      chat.messages[chat.messages.indexOf(m)] = previous;
+    } else if (!durable && !raw && !base && !m.backgroundRun) {
       if (previous && (!m.planId || stoppedBeforeWork)) chat.messages[chat.messages.indexOf(m)] = previous;
       else if (!m.progress || stoppedBeforeWork) chat.messages.splice(chat.messages.indexOf(m), 1);
     }
@@ -338,11 +349,11 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
       renderMessages();
       if (raw) updateMeter(m.stats);
       if (raw && !active.signal.aborted && !failed && $("autoRead").checked && m.answer) toggleRead(m);
-      if (failed) showError(failed, !m.runId);
+      if (failed && !issue) showError(failed, !m.runId && !recovery && !previous?.recoveryIssue && !m.planId);
       if (followReply && [document.body, $("send")].includes(document.activeElement)) $("input").focus({ preventScroll: true });
     }
     setBusy(false);
-    if (!durable && !store.get(pendingKey, "")) await save(chat);
+    if ((!durable || issue) && !store.get(pendingKey, "")) await save(chat);
   }
 }
 
@@ -350,12 +361,34 @@ function suggestedTitle(message) {
   return shorten((message.text || message.files?.[0]?.name || "Image").replace(/\s+/g, " "), 48);
 }
 
-function sendMessage() {
+async function sendMessage() {
   // requestSubmit() from Enter can bypass a disabled submit button.
   if ($("send").disabled) return;
   const text = $("input").value.trim().normalize("NFC");  // the server compares names and values with those in files
   if (!text && !pendingImages.length && !pendingFiles.length) return;
   if (!current) newChat();
+  const last = current.messages.at(-1);
+  if (!messageEdit && last?.role === "assistant" && !last.recoveryIssue && (last.planId || last.runId) &&
+      (last.finish === "paused" || last.status === "paused" || last.status === "interrupted")) {
+    const choice = await ask({title:"Send in this chat?",
+      message:"Sending here removes Resume from the previous reply. Move your draft to a new chat to keep that option.",
+      choices:[{label:"Move draft to new chat", value:"move"}, {label:"Send here", value:"send"}],
+      cancel:"Keep editing"});
+    if (!choice || current.messages.at(-1) !== last || controller) return;
+    if (choice === "move") {
+      const draft = $("input").value, images = pendingImages, files = pendingFiles;
+      $("input").value = "";
+      await newChat();
+      holdNewDraft();
+      $("input").value = draft;
+      pendingImages = images;
+      pendingFiles = files;
+      autoGrow();
+      renderAttachments();
+      saveDraft();
+      return;
+    }
+  }
   const message = { role: "user", createdAt: Date.now(), text, images: pendingImages, files: pendingFiles };
   // Follow changes to the first question only while the chat still has its automatic title.
   if (!current.messages.length || (messageEdit?.index === 0 && current.title === suggestedTitle(current.messages[0])))

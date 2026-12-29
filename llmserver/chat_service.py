@@ -200,6 +200,8 @@ class GenerationService:
             if not req.task_plan:
                 req.planning_mode = "off"
         if req.database_only:
+            if req.tools or req.tool_choice not in (None, "auto", "required") or req.messages and req.messages[-1].role == "tool":
+                raise GenerationError(400, "SQL mode requires server tools and does not accept client tools or their results.")
             req.web_search, req.knowledge_base, req.office_tools, req.server_tools = False, False, False, list(SQL_MODE_TOOLS)
         check_features(context.scopes, req)
         if req.quality_profile is not None and req.quality_profile not in PROFILES:

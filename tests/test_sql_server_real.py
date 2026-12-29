@@ -224,6 +224,15 @@ def test_figures(ask):
     assert "average of Year: **2,025.5**" in ask(operation="total", table="Orders", column="Year", function="average")
     assert "max of OrderDate: **2026-04-15 08:30**" in ask(operation="total", table="Orders", column="OrderDate", function="max")
     assert "count_distinct of Status: **3**" in ask(operation="total", table="Orders", column="Status", function="count_distinct")
+    # Two orders in January belong to the same customer.
+    assert "count_distinct of CustomerId: **1**" in ask("How many customers ordered in January?", operation="total",
+                                                       table="Orders", column="CustomerId", where="OrderDate = 2026-01")
+    assert "count_distinct of CustomerId: **1**" in ask("How many customers ordered in January?", operation="total",
+                                                       table="Orders", function="count", where="OrderDate = 2026-01")
+    for options in (dict(by="CustomerId", function="count_distinct", where="OrderDate = 2026-01"),
+                    dict(by="OrderDate", columns=["CustomerId"], where="2026-01")):
+        buyers = ask("How many different customers ordered in January?", operation="group", table="Orders", period="month", **options)
+        assert cells(buyers)[1:] == [["2026-01", "1", "2"]]
     text = ask(operation="total", table="Orders", column="Fee")
     assert "sum of Fee: **100.9999**" in text and "3 rows have no Fee" in text
 
@@ -349,7 +358,7 @@ def test_the_newest_rows_come_first(ask):
     text = ask(operation="rows", table="Orders", columns=["OrderId"], limit=2)
     assert cells(text) == [["OrderId"], ["10251"], ["10250"]] and "2 of 5 rows, the newest first" in text
     assert cells(ask(operation="rows", table="Orders", columns=["OrderId", "OrderDate"], order="asc", limit=1))[1][0] == "10252"
-    ask(operation="rows", table="Orders", columns=["OrderId"], excel=True)
+    ask("Export order IDs to Excel", operation="rows", table="Orders", columns=["OrderId"], excel=True)
     assert [r[0] for r in openpyxl.load_workbook(io.BytesIO(ask.files[0][1])).active.values][0] == "OrderId"      # a file gets what was asked for
     assert "number of rows: **1**" in ask(operation="total", table="Orders", where="2025") and "**2**" in ask(operation="total", table="Orders", where="2026-01")
 
@@ -471,7 +480,7 @@ def test_describe(ask):
 
 
 def test_an_excel_file_has_every_row(ask):
-    text = ask(operation="rows", table="Orders", excel=True, limit=1)
+    text = ask("Export all orders to Excel", operation="rows", table="Orders", excel=True, limit=1)
     (name, data), = ask.files
     assert name == "Orders 2026-12-26.xlsx" and f"saved {name} with all 5 rows" in text and len(cells(text)) == 2
     assert "longer than 4,000 characters" in text
@@ -479,8 +488,18 @@ def test_an_excel_file_has_every_row(ask):
     row = dict(zip(rows[0], rows[1]))
     assert len(rows) == 6 and row["Total"] == pytest.approx(1234567890123456.78) and row["OrderDate"] == dt.datetime(2026, 1, 5, 23, 59, 59, 997000)
     assert row["Status"] == "Đã giao" and row["Paid"] == "yes" and row["Shipped"].date() == dt.date(2026, 1, 6)
-    ask(operation="group", table="Orders", by="Status", column="Total", excel=True)
+    ask("Export totals by status to Excel", operation="group", table="Orders", by="Status", column="Total", excel=True)
     assert [r[0] for r in openpyxl.load_workbook(io.BytesIO(ask.files[1][1])).active.values][:2] == ["Status", "Đã giao"]
+
+
+def test_sql_export_requires_a_request_and_honors_top(ask):
+    kwargs = dict(operation="top", table="Orders", column="Total", excel=True)
+    with pytest.raises(ValueError, match="explicit file request"):
+        ask("Show the two largest orders", **kwargs)
+    assert not ask.files
+    ask("Export the top 2 orders to Excel", **kwargs)
+    rows = list(openpyxl.load_workbook(io.BytesIO(ask.files[0][1])).active.values)
+    assert len(rows) == 3 and rows[1][rows[0].index("Total")] >= rows[2][rows[0].index("Total")]
 
 
 def test_a_changed_table_is_noticed(ask, shop, tmp_path):
