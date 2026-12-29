@@ -937,6 +937,11 @@ def test_sql_reuse_sum_row_count(database, monkeypatch):
     calls = [call("query_database", operation="total", table="Orders", function=f, where="Paid = no")["tool_calls"][0] for f in ("count", "sum")]
     text, _ = sql_chat(tools, Script({"tool_calls": calls}), "How many orders are unpaid and how much is that?")
     assert len(seen) == 1 and "SUM(v)" in seen[0] and "40" in text and "1,578,052,000" in text
+    for extra in ({}, {"function": "count"}):
+        seen.clear()
+        query = call("query_database", operation="total", table="Orders", where="Paid = no", **extra)
+        text, _ = sql_chat(tools, Script(query), "How many orders are still unpaid, and how much money is that?")
+        assert len(seen) == 1 and "SUM(v)" in seen[0] and "40" in text and "1,578,052,000" in text
 
 
 def test_sql_review_scoring():

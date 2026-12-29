@@ -681,6 +681,12 @@ class Lookup:
         func, i = self.args.get("function") or ("sum" if self.args.get("column") else "count"), self.column("column")
         if i is None and func != "count":
             raise ValueError(f"column is missing: which column to {func}? Columns: {', '.join(self.source.header[:40])}")
+        own = self.amounts(self.source.own())
+        meant = _question.amount(self.asked, [self.source.fields[n].column.name for n in own])
+        # A row count plus a single unambiguous amount share one query even when the model omitted the function.
+        if (getattr(self.ctx, "database_only", False) and i is None and func == "count" and meant is not None
+                and _question.counts(self.asked) and re.search(r"\b(?:and|va)\b.*\b(?:how much|sum|total|tong|bao nhieu tien)\b", folded(self.asked))):
+            func, i = "sum", own[meant]
         value, count, filled = self.measured(func, i)
         if not count:
             return self.nothing()
@@ -691,8 +697,6 @@ class Lookup:
             self.shares(True)
         self.bare(func, i)
         text = f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
-        own = self.amounts(self.source.own())
-        meant = _question.amount(self.asked, [self.source.fields[n].column.name for n in own])
         if i is None and not self.args.get("function") and (len(own) == 1 or meant is not None):      # asked for "the total" only
             text += f"\nsum of {self.source.header[own[meant or 0]]}: **{self.say(self.measured('sum', own[meant or 0])[0]) or 'none'}**"
         if direct := self.numeric(func, i, value, count, filled):
