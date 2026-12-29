@@ -762,7 +762,7 @@ function replyStatus(text = "", inPlan = false) {
   $("replyStatus").hidden = !text;
 }
 function setBusy(busy) {
-  if (!busy) replyStatus();
+  if (!busy) { replyStatus(); taskProgress.clearDock(); }
   $("send").disabled = !busy && pendingFiles.some(f => f.loading);
   $("send").title = busy ? "Stop reply (Esc)" : "Send (Enter)";
   $("send").textContent = busy ? "Stop" : "Send";

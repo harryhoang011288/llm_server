@@ -510,6 +510,57 @@ const taskProgress = (() => {
     tick();
   }
 
+  // Keep the inline bar's space when it scrolls behind the header. Removing
+  // it would shift the text being read and move the scroll threshold.
+  const dock = $("planDock"), jump = $("jumpToPlan"), pause = $("dockPause");
+  let livePlan, frame;
+  function positionDock() {
+    frame = null;
+    const bar = livePlan?._pauseBar;
+    const anchor = bar?.firstElementChild || livePlan;
+    if (!anchor?.isConnected) return;
+    const show = anchor.getBoundingClientRect().bottom <= $("bars").getBoundingClientRect().bottom;
+    const focused = document.activeElement;
+    bar?.classList.toggle("docked", show);
+    if (dock.hidden === !show) return;
+    dock.hidden = !show;
+    if (show && focused === anchor) pause.focus({preventScroll:true});
+    if (!show && focused === pause) anchor.focus({preventScroll:true});
+    if (!show && focused === jump) livePlan.firstElementChild.focus({preventScroll:true});
+  }
+  function scheduleDock() {
+    if (livePlan && !frame) frame = requestAnimationFrame(positionDock);
+  }
+  $("chat").addEventListener("scroll", scheduleDock, {passive:true});
+  const sizes = new ResizeObserver(scheduleDock);
+  for (const id of ["bars", "chat", "messages"]) sizes.observe($(id));
+  jump.onclick = () => {
+    const title = livePlan.firstElementChild;
+    const step = livePlan.open && livePlan.querySelector('li:is([data-state=active], [data-state=retrying])');
+    title.focus({preventScroll:true});
+    (step || title).scrollIntoView({block:"center"});
+  };
+  pause.onclick = () => report(() => changePlan(livePlan._step, "pause"));
+  function clearDock() {
+    livePlan?._pauseBar?.classList.remove("docked");
+    livePlan = null;
+    dock.hidden = true;
+    jump.querySelector(".stepBadge")?.remove();
+    $("dockStep").textContent = $("dockCount").textContent = "";
+    jump.removeAttribute("aria-label");
+  }
+  function trackPlan(panel, count) {
+    const step = panel.querySelector(".planCurrent");
+    if (!step) { clearDock(); return; }
+    livePlan = panel;
+    if (!jump.querySelector(".stepBadge")) jump.prepend(indicator("active"));
+    $("dockStep").textContent = step.textContent;
+    $("dockCount").textContent = count;
+    jump.setAttribute("aria-label", "Show plan, " + step.textContent + ", " + count);
+    pause.hidden = !panel._pauseBar;
+    scheduleDock();
+  }
+
   function update(panel, m, streaming) {
     if (!streaming) restore(m);
     if (!m.plans?.length) return;
@@ -639,8 +690,9 @@ const taskProgress = (() => {
       earlier.append(heading, old);
       panel.appendChild(earlier);
     }
+    if (current?._generating && m === current.messages.at(-1)) trackPlan(panel, count);
     refocus?.();
   }
-  return {revise, toolEvent, answering, finish, update, review, stage, rememberFocus};
+  return {revise, toolEvent, answering, finish, update, review, stage, rememberFocus, clearDock};
 })();
 

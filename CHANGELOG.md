@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Long answers keep the current step, progress and **Pause** above the message box while the plan is out of view. Select the step to return to the plan.
 - Switching chats asks before stopping a foreground reply. The chat list shows background work. Move an unsent follow-up to a new chat to keep the option to resume the paused reply.
 - Chat keeps your draft when a plan can’t resume. Edit the request or confirm a fresh start. Temporary connection errors leave Resume available.
 - SQL mode checks for a fresh query before answering and can show totals, row counts and requested workbooks directly. A follow-up such as “What about October?” can reuse a recent monthly filter and run it again. Invalid filters and conflicting aggregates raise errors. Excel exports respect the requested row limit.

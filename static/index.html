@@ -143,6 +143,13 @@
 
   <footer>
     <button type="button" id="latest" class="round glass" hidden title="Go to the newest message" aria-label="Go to the newest message"><svg class="icon" aria-hidden="true"><use href="#i-latest"/></svg></button>
+    <div id="planDock" class="glass" hidden>
+      <button type="button" id="jumpToPlan" title="Show plan">
+        <span><span id="dockStep"></span><small id="dockCount"></small></span>
+        <svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>
+      </button>
+      <button type="button" id="dockPause" aria-label="Pause plan">Pause</button>
+    </div>
     <div id="replyStatus" role="status" hidden></div>
     <form id="form" class="glass">
       <div id="editBar" hidden>

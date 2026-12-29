@@ -2706,7 +2706,9 @@ notes and the recent unsummarized turns are unchanged.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
 - **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
   the final redraw. A collapsed live plan shows the current step. The pause button sits outside
-  the disclosure. Completed checks with warnings show a finding above the answer and keep
+  the disclosure. When the plan scrolls behind the header, the footer shows the live step,
+  progress count and any available pause action. The inline button keeps its layout space
+  and leaves the tab order. Completed checks with warnings show a finding above the answer and keep
   the step count and remaining notes under **Show checks**. The page saves the model's
   context limit with each new reply's measurements. The header shows the ready model and warns
   when the last reply used more than 80% of the current context limit.
