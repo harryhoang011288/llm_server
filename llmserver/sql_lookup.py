@@ -395,9 +395,21 @@ class Lookup:
 
     def linked_count(self, args):
         """Count the named customers once even if a customer has several orders."""
-        if args.get("function") not in (None, "count_distinct") or not _question.counts(self.asked):
+        if args.get("function") not in (None, "count", "count_distinct") or not _question.counts(self.asked):
             return args
         column, columns = args.get("column"), args.get("columns") or []
+        # A buyer can have multiple invoices. Infer the missing key only for one explicitly named relation.
+        if (args["operation"] == "total" and not column and not columns and not args.get("across")
+                and not args.get("period") and not _question.counts_of(self.asked, self.source.table.name)
+                and not re.search(r"\bselect\b", self.asked, re.I)):
+            keys = [link.column for link in self.source.table.links if link.table in self.source.by_id
+                    and _question.counts_of(self.asked, self.source.by_id[link.table].name)]
+            if len(keys) > 1:
+                raise ValueError("Specify which linked key to count in column")
+            if keys:
+                return {**args, "column": keys[0], "function": "count_distinct"}
+        if args.get("function") == "count":
+            return args
         # A distinct key in by can only give its place to a date actually named in the filter.
         misplaced = (not column and not columns and args.get("function") == "count_distinct"
                      and args.get("period") and not args.get("across") and args["operation"] == "group")
@@ -648,6 +660,11 @@ class Lookup:
 
     def nothing(self):
         """No row fits. Takes the value that differs only in accents or capitals, or shows how the values are really written."""
+        if (getattr(self.ctx, "database_only", False) and self.args["operation"] == "rows"
+                and re.search(r"^when\b|\b(?:khi nao|bao gio|ngay nao)\b", folded(self.asked))
+                and not self.dates() and any(self.names())):
+            # An empty name lookup in a directory cannot establish when someone last ordered.
+            raise ValueError(f"{self.source.name} has no date column. Use the table with the requested date and filter by the linked name")
         for i, op, value in self.conditions[:4]:
             if op in ("=", "in", "contains", "starts") and self.source.fields[i].column.kind == "text":
                 select = Select(self.source)

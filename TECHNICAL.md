@@ -1735,6 +1735,9 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
   dispatch and when saving. Display limits and requested workbook limits are separate.
   A question that counts a linked entity can use its foreign key to count distinct buyers, even if the model put that key
   in the list of columns. A misplaced grouping key can move to the count only when the filter identifies a single date column.
+  For a total without a column, the question must name the linked entity and only one key may lead to it. A count of an
+  explicit column keeps its meaning. When a date question returns an empty name lookup in a table with no accessible date,
+  SQL mode allows the usual correction before answering.
 - **The login** is checked when it is saved and before every question (`Session.writes()`): a right on the server, the database or a picked table
   that isn't on the list of harmless ones (`READING`), or a role such as `db_datawriter`, refuses it. The rest is in depth: only picked
   tables are named, the transaction is rolled back, a question ends after 20 s, on SQL Server too, and waits 5 s at most for a lock.
