@@ -152,6 +152,22 @@ class WebMath:
         return ("Không thể xác minh cả hai số liệu và phép tính từ các nguồn tìm được." if self.vi else
                 "I couldn't verify both inputs and the calculation from the available sources.")
 
+    def possible_calculation(self, expression, passages):
+        """For an unknown relation, screen the proposed operands without certifying their meaning."""
+        if self.resolver or not self.calculator or not isinstance(expression, str) or len(expression) > 96:
+            return False
+        literal = r"([+-]?(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,12})?)"
+        pair = re.fullmatch(rf" *{literal} *([-+*/]) *{literal} *", expression)
+        if not pair or pair[2] == "/" and Decimal(pair[3]) == 0:
+            return False
+        # Values from a title, query, or instruction are not sufficient.
+        texts = [p for p in passages if p and not _UNTRUSTED.search(p)]
+        for value in pair[1], pair[3]:
+            pattern = r"(?<![\w.,+-])" + re.escape(value.lstrip("+")) + r"(?!\w|[.,]\d)"
+            if not any(re.search(pattern, p) for p in texts):
+                return False
+        return True
+
     def unsupported_number(self, text, check):
         """A writer may explain missing information. A numeric conclusion needs actual cited inputs."""
         if self.resolver or not re.search(r"(?:^|\n)\s*[+-]?[0-9]+(?:[.,][0-9]+)?\s*$", text):

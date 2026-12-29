@@ -14,7 +14,7 @@ from typing import List, Optional
 
 from . import sql_turn, state as shared
 from .admission import estimate_tokens
-from .backends import Backend, text_only
+from .backends import Backend, EngineError, text_only
 from .chat_tools import TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
@@ -907,7 +907,17 @@ class Reply:
             prompt = self.writing.guide(prompt)
             self.writing.start()
         forced = rnd == 0 and self.tool_choice == "required"
-        calls, draft = yield from self.generate(prompt, kw, hold, answering, forced)
+        web_calc = bool(self.web_math and not self.web_math.resolver and self.web_math.calculator
+                        and self.web_results and "calculator" in schemas)
+        try:
+            calls, draft = yield from self.generate(prompt, kw, hold, answering, forced)
+        except EngineError as error:
+            # llama.cpp may reject malformed generated arguments before yielding a tool call.
+            if not web_calc or "Failed to parse tool call arguments as JSON" not in str(error):
+                raise
+            self.charge(self.stats)
+            self.stats = {"finish_reason": "stop"}
+            return (yield from self.blocked_results())
         self.charge(self.stats)
         if self.cancel.is_set():
             return DONE
@@ -918,6 +928,18 @@ class Reply:
                 return (yield from self.sql_response(self.sql.failure(), failed=True))
             return (yield from self.finish(rnd, prompt, draft, hold, schemas))
         self.check_calls(calls, schemas)
+        if web_calc:
+            # One two-input calculation cannot require a batch of alternatives. Don't send
+            # search excerpts, equations with guessed results, or unevidenced operands to a tool.
+            fn = calls[0]["function"]
+            try:
+                inputs = arguments(fn.get("arguments", "{}"), schemas["calculator"])
+            except ValueError:
+                inputs = {}
+            if (len(calls) != 1 or fn["name"] != "calculator" or not self.web_math.possible_calculation(
+                    inputs.get("expression"), self.check.sources.values())):
+                self.stats["finish_reason"] = "stop"
+                return (yield from self.blocked_results())
         mine = [c for c in calls if c["function"].get("name") in self.names]
         if mine:
             yield from self.hand_back(mine, schemas)
@@ -927,6 +949,11 @@ class Reply:
         if self.sql:
             calls = sql_turn.requested(calls, schemas.get(sql_turn.TOOL), self.sql.text)
         yield from self.use_tools(rnd, calls, schemas)
+        if web_calc:
+            self.recovery.closed.add("calculator")
+            if self.gap:
+                self.stats["finish_reason"] = "stop"
+                return (yield from self.blocked_results())
         return (yield from self.after_sql()) if self.sql else AGAIN
 
     def after_sql(self):

@@ -3799,6 +3799,11 @@ assessment. With an unfamiliar relationship the writer can use the search
 results and an explicitly requested calculator, but the plan cannot certify
 the attribution. Since no missing operand could be isolated in that case,
 the server closes search after the first successful lookup.
+For an unfamiliar calculation the writer can request one binary expression
+with two numbers present in the retrieved passages. Batches, malformed
+arguments and unsupported inputs receive an insufficient assessment without
+repeating the calculator call. A numeric match alone cannot verify a subject
+or unit.
 A numeric final line without the required citations or calculator is withheld.
 Custom instructions, application tools and external data contexts keep their
 existing paths.
