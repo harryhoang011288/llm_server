@@ -108,6 +108,7 @@ def test_a_column_that_is_not_there_is_no_other_one():
 @pytest.mark.parametrize("question,names,place", [
     ("Which product group sells best?", [["Product"], ["Product group"]], 1), ("Which product sells best?", [["Product"], ["Product group"]], 0),
     ("sản phẩm nào bán chạy nhất", [["KhachHang"], ["TenSP", "SanPham"]], 1), ("Which categories sell best?", [["tblCategories"]], 0),
+    ("Who are our top 3 customers by total sales?", [["Name", "Customers"], ["Name", "Employees"]], 0),
     ("Who owes us most?", [["Name", "Customers"], ["Name", "Employees"]], 0), ("Who is it?", [["Name", "Customers"], ["Name", "Employees"]], None), ("Which one?", [["Name"], []], None)])
 def test_what_it_asks_one_of(question, names, place):
     assert _question.which(question, names) == place

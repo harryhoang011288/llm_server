@@ -1723,7 +1723,9 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
   `Lookup.told()` records successful answer statements including those for `describe`. The `sql` event field includes the values,
   displayed under the reply and saved with the chat. Failed calls carry a separate error event.
 - **Direct results.** For a simple aggregate, SQL returns the value, row count and non-null count together. The server can
-  render these or a verified workbook without another model round. Column counts, different filters and different tables stay separate.
+  render these, a complete grouped breakdown or a verified workbook without another model round. Column counts, different filters
+  and different tables stay separate. A single filtered rows call for an explicit Excel export can supply an omitted Excel flag.
+  An explicit false value, a preview and a multi-step request keep their original arguments.
   For a month-only follow-up, `SqlTurn` looks up the previous validated arguments by a digest of the account and conversation.
   At most 128 entries are kept in memory. Entries are usable for ten minutes and cleared on a connection change. Every follow-up
   goes through the regular schema, rights and query checks again. No answer rows are cached here.

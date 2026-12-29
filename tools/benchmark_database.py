@@ -203,7 +203,7 @@ def questions(sql_mode=False):
         (en, ["What were our sales in each of the last 3 months?"], [[months[10], months[11]]]),
         (en, ["Which customer owes us the most money?"], [[debtor, owed[debtor]]]),
         (en, [f"How many different customers bought something in November {YEAR}?"], [[buyers]]),
-        (en, [f"By how many percent did our sales change from {YEAR - 1} to {YEAR}?"], [[growth]]),
+        (en, [f"By how many percent did our sales change from {YEAR - 1} to {YEAR}?"], [[("percent", growth)]]),
         (vi, [f"Từ tháng 1 đến tháng 11 năm {YEAR}, tháng nào có doanh thu thấp nhất?"], [[months[weakest]]]),
         (vi, ["Khách hàng nào đang nợ nhiều tiền nhất?"], [[debtor, owed[debtor]]]),
         (vi, [f"Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm {YEAR}?"], [[buyers]]),
@@ -224,15 +224,21 @@ def folded(text):
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
 
-UNITS = {"thousand": 1e3, "nghin": 1e3, "ngan": 1e3, "million": 1e6, "trieu": 1e6, "billion": 1e9, "ty": 1e9, "ti": 1e9, "bn": 1e9, "m": 1e6}
+UNITS = {"k": 1e3, "thousand": 1e3, "nghin": 1e3, "ngan": 1e3, "million": 1e6, "trieu": 1e6, "billion": 1e9, "ty": 1e9, "ti": 1e9, "bn": 1e9, "m": 1e6}
 
 
-def figures(text):
+DECREASE = re.compile(r"\b(?:decreased?|declined?|fell|dropped|down|reduction|giam)\s+(?:(?:by|of|about|approximately|khoang)\s+)*$")
+
+
+def figures(text, percent=False):
     """(value, rounding allowance). A scaled figure cannot also stand for its unscaled digits."""
     from office_tools import _numbers
     plain = folded(text).replace("−", "-").replace("**", "")
     for m in re.finditer(r"[-+]?\d+(?:[.,]\d+)*", plain):
-        unit = re.match(r"\s*([a-z]+)", plain[m.end():])
+        suffix = plain[m.end():]
+        if bool(re.match(r"\s*(?:%|percent\b|phan tram\b)", suffix)) != percent:
+            continue
+        unit = re.match(r"\s*([a-z]+)", suffix)
         scale = UNITS.get(unit[1], 1) if unit else 1
         raw = m[0]
         comma = _numbers.typed(raw, _numbers.VIETNAMESE.search(text) and scale == 1)
@@ -242,14 +248,19 @@ def figures(text):
         # Preserve the scale and sign. Allow a rounded decimal such as 7.72 billion only at its displayed precision.
         places = len(value.partition(".")[2])
         tolerance = .5 * (10 ** -places) * scale if scale > 1 and places else .01
-        yield float(value) * scale, tolerance
+        number = float(value) * scale
+        if percent and not raw.startswith(("+", "-")) and DECREASE.search(plain[:m.start()]):
+            number = -number
+        yield number, tolerance
 
 
 def holds(answer, needed):
     """What is missing in the answer, or should not be in it."""
     found, text, missing = list(figures(answer)), folded(answer), []
     for need in needed:
-        if isinstance(need, tuple):
+        if isinstance(need, tuple) and need[0] == "percent":
+            good = any(abs(f - need[1]) <= tolerance for f, tolerance in figures(answer, percent=True))
+        elif isinstance(need, tuple):
             good = holds(answer, [need[1]])
         elif isinstance(need, dict):
             # A total belongs beside its own label. Swapping two employees must fail.
@@ -284,8 +295,12 @@ def workbook_matches(data, expected):
         book.close()
 
 
-def score(answer, need, used, calls, sheets, expected=None):
-    missing = holds(answer, [n for n in need if n not in ("?", "!web")]) if not answer.startswith("[no answer") else ["an answer"]
+def score(answer, need, used, calls, sheets, expected=None, *, sql_mode=False):
+    from llmserver.sql_tool import SQL_MODE_TOOLS
+    complete = answer.strip() and not any(marker in answer for marker in ("[no answer", "[error:", "[stopped after"))
+    missing = holds(answer, [n for n in need if n not in ("?", "!web")]) if complete else ["a complete answer"]
+    if sql_mode and set(used) - set(SQL_MODE_TOOLS):
+        missing.append("only SQL mode tools")
     if "?" not in need and ("query_database" not in used or not any(c.get("result") for c in calls)):
         missing.append("a successful database call in this turn")
     if "!web" in need and "web" in used:
@@ -458,7 +473,7 @@ def main():
                 messages.append({"role": "assistant", "content": answer})
                 calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
                 sheets = [client.get(f["url"]).raise_for_status().content for f in files]
-                missing = score(answer, need, used, calls, sheets, *rows)
+                missing = score(answer, need, used, calls, sheets, *rows, sql_mode=a.sql_mode)
                 state = "WRONG" if missing else "READ" if "?" in need else "ok"
                 results.append(dict(n=number, run=run, planning_mode=a.planning_mode, question=question, state=state,
                                     missing=missing, answer=answer, tools=used, seconds=seconds, phases=phases(calls), calls=calls))

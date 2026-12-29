@@ -940,10 +940,15 @@ def test_sql_reuse_sum_row_count(database, monkeypatch):
 
 
 def test_sql_review_scoring():
-    for answer in ("37 million", "-37", "−37", "37.000.000", "37,000,000", "37 triệu", "37.0 billion"):
+    for answer in ("37 million", "37K", "37%", "-37", "−37", "37.000.000", "37,000,000", "37 triệu", "37.0 billion"):
         assert benchmark_database.holds(answer, [37]), answer
     assert benchmark_database.holds("38,325,000", [38325736])
     assert not benchmark_database.holds("-37", [-37])
+    assert not benchmark_database.holds("-37%", [("percent", -37)])
+    assert benchmark_database.holds("37 percent", [("percent", -37)])
+    assert not benchmark_database.holds("Sales decreased by approximately **7.79%**", [("percent", -7.79477)])
+    assert benchmark_database.holds("Sales increased by 7.79%", [("percent", -7.79477)])
+    assert benchmark_database.holds("Sales decreased by 7.79%", [("percent", 7.79477)])
 
 
 def test_sql_review_file_and_evidence():
@@ -966,6 +971,8 @@ def test_sql_review_file_and_evidence():
         assert benchmark_database.score("Ready", [], tools, calls, [book(wrong)], expected)
     assert benchmark_database.score("37", [37], tools, [{"error": "unavailable"}], [])
     assert benchmark_database.score("37", [37], [], [], [])
+    assert benchmark_database.score("37 [error: timeout]", [37], tools, calls, [])
+    assert benchmark_database.score("37", [37], [*tools, "helper"], calls, [], sql_mode=True)
     assert not benchmark_database.score("Unknown", ["?"], [], [], [])
     assert benchmark_database.holds("Alex | 10\nBa | 20", [{"Alex": 20, "Ba": 10}])
     assert benchmark_database.timings([{"seconds": n} for n in range(1, 21)]) == {"n": 20, "p50": 10, "p95": 19}
@@ -1010,3 +1017,80 @@ def test_sql_review_scope_keeps_separate_counts(database):
     for count in [dict(where="Paid = no"), dict(where="Paid = yes", column="Total")]:
         separate = [pair[0], call("query_database", operation="total", table="Orders", function="count", **count)["tool_calls"][0]]
         assert combined(separate, query) == separate
+
+
+def test_sql_export_once_for_an_explicit_request(database):
+    from llmserver.sql_turn import requested
+
+    tool = sql_tool.tool()
+    schema = tool.spec()["function"]["parameters"]
+    prompt = "export all unpaid orders to excel"
+
+    def rows(**options):
+        return call("query_database", operation="rows", table="Orders", **options)["tool_calls"]
+
+    for text in (prompt, "xuất danh sách khách hàng ở hà nội ra excel"):
+        original = rows(where="Paid = no")
+        planned = requested(original, schema, text)
+        assert json.loads(planned[0]["function"]["arguments"]) == dict(operation="rows", table="Orders", where="Paid = no", excel=True)
+        assert "excel" not in json.loads(original[0]["function"]["arguments"])
+    for text in ("how do i export unpaid orders to excel?", "show the unpaid orders", "do not export to excel",
+                 "preview unpaid orders in excel", "export the names and then the orders to excel", "export if approved to excel"):
+        assert requested(original, schema, text) == original
+    hidden = server_spec(tool, [{"role": "user", "content": "Show the orders"}], None)["function"]["parameters"]
+    assert requested(original, hidden, prompt) == original
+    for calls in (rows(), rows(excel=False, where="Paid = no"), rows(filter="Paid = no"), original * 2):
+        assert requested(calls, schema, prompt) == calls
+
+
+def test_sql_complete_groups_do_not_need_a_second_model_call(database, monkeypatch):
+    tools = ToolRegistry(None, None)
+
+    class Groups(Sent):
+        def rows(self, sql, params=()):
+            return [("Hà Nội", 2500, 4, 2, 7, 3100), ("Huế", 600, 3, 2, 7, 3100)]
+
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Groups(), [CUSTOMERS, ORDERS], a, ctx).run())
+    query = call("query_database", operation="group", table="Orders", function="sum", by="Customers.City", column="Total")
+    script = Script(query, query)
+    answer, _ = sql_chat(tools, script, "Total sales for each city", policy=PlanOptions("standard", auto=True))
+    assert len(script.calls) == 1
+    assert not benchmark_database.holds(answer, [{"Hà Nội": 2500, "Huế": 600}])
+
+
+def test_sql_single_month_group_followup(database, monkeypatch):
+    tools = ToolRegistry(None, None)
+    queries = []
+
+    class Months(Sent):
+        def rows(self, sql, params=()):
+            queries.append((sql, params))
+            if "GROUP BY" in sql:
+                return [("2026-11", 510751000, 16, 1, 16, 510751000)]
+            return [(778786000, 16, 16)]
+
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Months(), [CUSTOMERS, ORDERS], a, ctx).run())
+    query = call("query_database", operation="group", table="Orders", column="Total", function="sum",
+                 by="OrderDate", period="month", where="OrderDate = 2026-11")
+    prompt = "Tổng doanh thu tháng 11 năm 2026 là bao nhiêu?"
+    text, _ = sql_chat(tools, Script(query), prompt)
+    assert "510.751.000" in text
+    history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": text}]
+    answer, _ = sql_chat(tools, Script(), "Còn tháng 10 thì sao?", history=history)
+    assert "778.786.000" in answer and len(queries) == 2 and "2026-10" in str(queries[-1][1])
+
+
+def test_sql_top_groups_by_the_customer_instead_of_the_measure():
+    result, _, sql = looked_up("Who are our top 3 customers by total sales?", operation="top", table="Orders",
+                               by="Total", columns=["CustomerId", "Total", "CustomerName"], limit=3)
+    assert result.args["by"] == "Customers.TenKH" and result.args["column"] == "Total"
+    assert "SUM(v)" in sql[0] and "GROUP BY k" in sql[0]
+
+
+def test_sql_year_before_a_range_keeps_both_conditions():
+    scope = dict(operation="group", table="Orders", column="Total", function="sum", by="OrderDate", period="month")
+    where = "2026 and OrderDate >= 2026-01-01 and OrderDate <= 2026-11-30"
+    found = looked_up(where=where, **scope)[2]
+    assert found == looked_up(where="OrderDate = " + where, **scope)[2]
+    with pytest.raises(ValueError):
+        looked_up(where="2026 and Total >= 2026", **scope)

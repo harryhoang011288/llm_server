@@ -335,6 +335,11 @@ class Lookup:
             args = {**args, "across": None}
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.args = args = self.grouped(args)
+        if args["operation"] == "top" and args.get("by") in source.header and not args.get("column") and not args.get("period"):
+            # Some models put the ranking measure under by. Only reinterpret it if the question names the grouping.
+            measure = source.find(args["by"])
+            if self.amounts([measure]) and self.best_of({**args, "column": args["by"]}):
+                self.args = args = {**args, "by": None, "column": args["by"]}
         if args["operation"] == "top" and args.get("by") in (None, "") and (grouping := self.best_of(args)):
             args = {**args, **grouping, "function": _question.added(args.get("function"))}
             self.notes.append(f"added up for each {grouping.get('period') or grouping['by']}. For single rows of {source.name}, use operation rows")
@@ -453,6 +458,11 @@ class Lookup:
     def whole(self, where):
         """A filter that is only a year, a month or a quarter is about the date of the table."""
         dates = self.dates()
+        # "2026 and OrderDate >= ..." can only qualify the explicit calendar column. Keep both predicates.
+        if self.args.get("period") and self.args.get("by") and (m := re.match(r"(?i)^(\d{4})\s+and\s+([\w.]+)\s*[<>=]", where)):
+            by = self.source.find(self.args["by"])
+            if by in dates and m[2].casefold() == self.source.header[by].casefold():
+                return f"[{self.source.header[by]}] = {where}"
         return f"[{self.source.header[dates[0]]}] = {where}" if dates and (quarter(where) or _date_span(where)) else where
 
     def dates(self):
@@ -636,7 +646,7 @@ class Lookup:
                 shown = near or found
                 self.notes.append(f"{self.source.header[i]} has {'values like ' if len(shown) > 8 or near else 'only '}" + ", ".join(shown[:8]))
         if getattr(self.ctx, "database_only", False):
-            self.ctx.sql_answer = ("Không có dòng nào phù hợp." if self.dots else "No matching rows.", None)
+            self.ctx.sql_answer = sql_turn.Answer("Không có dòng nào phù hợp." if self.dots else "No matching rows.")
         return f"{self.head(0)}. Tell the user that nothing matches, or correct a value and call once more."
 
     # -------------------------------------------------------------- operations
@@ -685,6 +695,12 @@ class Lookup:
         meant = _question.amount(self.asked, [self.source.fields[n].column.name for n in own])
         if i is None and not self.args.get("function") and (len(own) == 1 or meant is not None):      # asked for "the total" only
             text += f"\nsum of {self.source.header[own[meant or 0]]}: **{self.say(self.measured('sum', own[meant or 0])[0]) or 'none'}**"
+        if direct := self.numeric(func, i, value, count, filled):
+            self.ctx.sql_answer = direct
+        return text
+
+    def numeric(self, func, i, value, count, filled=None):
+        """Format a count or measure with its scope. Keep the validated arguments for a month-only change."""
         if (getattr(self.ctx, "database_only", False) and not self.careful and value is not None
                 and (i is not None or func == "count" and self.args.get("function")) and isinstance(value, (int, float, Decimal))):
             label = {"sum": "Tổng", "count": "Số lượng", "average": "Trung bình", "min": "Nhỏ nhất",
@@ -693,7 +709,7 @@ class Lookup:
             target = self.source.name + ("." + column if column else "")
             unit = "dòng" if self.dots else "row" if count == 1 else "rows"
             detail = f"{self.many(count)} {unit}" if i is not None else ""
-            if filled < count and i is not None:
+            if filled is not None and filled < count and i is not None:
                 detail += f", {self.many(count - filled)} NULL"
             scope = self.where.removeprefix(" where ")
             caption = " · ".join(x for x in (target, scope, detail) if x).replace("`", "'")
@@ -701,8 +717,7 @@ class Lookup:
             repeat = dict(operation="total", table=self.source.name, function=func, where=scope)
             if column:
                 repeat["column"] = column
-            self.ctx.sql_answer = (direct, sql_turn.monthly(repeat, self.source, self.conditions))
-        return text
+            return sql_turn.Answer(direct, sql_turn.monthly(repeat, self.source, self.conditions))
 
     @property
     def owed(self):
@@ -806,7 +821,22 @@ class Lookup:
         # How many rows is said once, and not for the lines of bills: small models take 370 lines for 370 bills.
         lines = any(self.source.by_id[link.table].links for link in self.source.table.links)
         width = 2 if i is None or lines and func != "average" else 3
-        text = f"{self.head(count)}\n\n" + md_table([title, what, counted][:width], [[name(r[0]), self.figure(func, i, r[1]), self.many(r[2])][:width] for r in shown])
+        header = [title, what, counted][:width]
+        cells = [[name(r[0]), self.figure(func, i, r[1]), self.many(r[2])][:width] for r in shown]
+        text = f"{self.head(count)}\n\n" + md_table(header, cells)
+        if getattr(self.ctx, "database_only", False) and not self.file and not self.careful and groups == len(shown):
+            # A month filtered and grouped by that same date is still one monthly measure.
+            single = None
+            if period == "month" and groups == 1 and by in {c[0] for c in self.conditions}:
+                single = self.numeric(func, i, shown[0][1], count)
+            if single and single.repeat:
+                self.ctx.sql_answer = single
+            elif all(isinstance(r[1], (int, float, Decimal)) for r in shown):
+                # Table and column names and the group labels are data, never Markdown.
+                def literal(label):
+                    return "`" + str(label).replace("`", "'").replace("\r", " ").replace("\n", " ") + "`"
+                table = md_table([literal(h) for h in header], [[literal(k), *values] for k, *values in cells])
+                self.ctx.sql_answer = sql_turn.Answer(literal(self.source.name + self.where) + "\n\n" + table, grouped=True)
         if groups > len(shown):
             self.notes.append(f"showing {len(shown)} of {self.many(groups)} groups")
             if total is not None:       # the total of two years is not the one of the twelve months shown
@@ -966,7 +996,7 @@ class Lookup:
         if getattr(self.ctx, "database_only", False):
             size = self.many(len(rows)) if len(rows) == count else f"{self.many(len(rows))}/{self.many(count)}"
             reply = f"Tệp Excel đã sẵn sàng với {size} dòng." if self.dots else f"The Excel workbook is ready with {size} rows."
-            self.ctx.sql_answer = (reply, None)
+            self.ctx.sql_answer = sql_turn.Answer(reply)
         self.notes.append(f"saved {made['name']} with {'all ' if len(rows) == count else f'the first {self.many(len(rows))} of '}{self.many(count)} rows. The user sees "
                           "a download button for it under your reply, so say in a sentence that it's ready and don't call make_file")
 

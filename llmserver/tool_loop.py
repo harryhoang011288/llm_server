@@ -863,7 +863,7 @@ class Reply:
         if rnd == TOOL_ROUNDS:  # no more server rounds
             return DONE
         if self.sql:
-            calls = sql_turn.combined(calls, schemas.get(sql_turn.TOOL))
+            calls = sql_turn.requested(calls, schemas.get(sql_turn.TOOL), self.sql.text)
         yield from self.use_tools(rnd, calls, schemas)
         return (yield from self.after_sql()) if self.sql else AGAIN
 
@@ -873,11 +873,10 @@ class Reply:
         if not self.sql.verified and (self.sql.timed_out or sql_turn.TOOL in self.recovery.closed):
             return (yield from self.sql_response(self.sql.failure(), failed=True))
         if (self.sql.direct and not self.opts.get("response_format") and not self.opts.get("stop")
-                and not (self.graph and self.graph.missing()) and not self.deep
-                and self.sql.simple):
-            answer, args = self.sql.direct
+                and not (self.graph and self.graph.missing()) and not self.deep):
+            answer = self.sql.direct.text
             if len(answer.encode()) <= (self.opts.get("max_tokens") or 4096):
-                self.sql.remember(answer, args)
+                self.sql.remember(answer, self.sql.direct.repeat)
                 return (yield from self.sql_response(answer))
         return AGAIN
 
