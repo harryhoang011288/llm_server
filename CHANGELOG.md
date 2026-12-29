@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Chat keeps your draft when a plan can’t resume. Edit the request or confirm a fresh start. Temporary connection errors leave Resume available.
 - SQL mode checks for a fresh query before answering and can show totals, row counts and requested workbooks directly. A follow-up such as “What about October?” can reuse a recent monthly filter and run it again. Invalid filters and conflicting aggregates raise errors. Excel exports respect the requested row limit.
 
 - See the specific problem above an answer that needs review. Open **Show checks** for the step count and remaining notes.

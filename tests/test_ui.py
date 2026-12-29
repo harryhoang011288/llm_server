@@ -3262,6 +3262,76 @@ def test_plan_warnings_keep_distinct_notes_and_direct_reply_checks(browser, make
     assert not pg.errors
 
 
+def test_unavailable_plan_preserves_draft_and_confirms_restart(browser, make_server):
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    pg = page(browser, server, width=320)
+    emit = start_step_stream(pg, "Compare apples and pears.")
+    emit({"plan": ["Write", "Check"], "plan_tools": ["answer", "verify"], "plan_id": "1" * 32})
+    emit({"type": "text.delta", "text": "Partial answer"})
+    pg.wait_for_selector('.assistant .md:has-text("Partial answer")')
+    pg.get_by_role("button", name="Pause plan").click()
+    pg.wait_for_selector(".planRecovery")
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    resume = pg.get_by_role("button", name="Resume plan", exact=True)
+    # A temporary transport failure keeps the original recovery action.
+    pg.route("**/app/v1/chat/completions", lambda r: r.abort(), times=1)
+    resume.click()
+    pg.wait_for_selector(".error")
+    assert resume.is_visible() and not pg.locator(".error button").count()
+    with pg.expect_request("**/app/v1/chat/completions") as request:
+        resume.click()
+    assert request.value.post_data_json["resume_plan"]["id"] == "1" * 32
+    pg.wait_for_selector('.planRecovery [role=alert]:has-text("expired")')
+    pg.wait_for_function("!current._dirty")
+    pg.reload()
+    ready(pg)
+    assert pg.inner_text(".assistant .md") == "Partial answer"
+    assert not resume.count() and not pg.locator('.assistant [aria-label="Retry"]').count()
+    pg.get_by_role("button", name="Edit request").click()
+    assert pg.input_value("#input") == "Compare apples and pears."
+    pg.click("#cancelEdit")
+    restart = pg.locator(".planRecovery button", has_text="Start new plan")
+    restart.click()
+    answer_question(pg, "Keep draft")
+    assert "Partial answer" in pg.inner_text(".assistant") and not server.engine_requests()
+    setting(pg, "answers")
+    pg.check("#reviewPlan")
+    close_settings(pg)
+    restart.click()
+    with pg.expect_request("**/app/v1/chat/completions") as request:
+        answer_question(pg, "Start new plan")
+    body = request.value.post_data_json
+    assert "resume_plan" not in body and body["plan_preview"]
+    pg.wait_for_selector("#planEditor[open]")
+    pg.click("#cancelPlan")
+    pg.wait_for_selector("#send.primary")
+    assert pg.inner_text(".assistant .md") == "Partial answer" and not pg.errors
+
+
+def test_background_recovery_refusals(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    ready(pg)
+    send(pg, "Draft")
+    for error, explanation in [("Run not found", "unavailable"),
+                               ("A planned tool is no longer available. Check permissions.", "permissions"),
+                               ("The request, files or document access changed. Start a new plan.", "changed")]:
+        pg.evaluate("""() => {
+            const m = current.messages.at(-1);
+            delete m.recoveryIssue;
+            Object.assign(m, {status:"paused", finish:"paused", planId:"old", runId:"old"});
+            renderMessages();
+        }""")
+        pg.route("**/runs/old/resume", lambda r: r.fulfill(status=409, json={"detail": error}), times=1)
+        pg.get_by_role("button", name="Resume run").click()
+        assert explanation in pg.inner_text(".planRecovery [role=alert]")
+        assert "Draft" in pg.inner_text(".assistant .md")
+        assert not pg.get_by_role("button", name="Resume run").count()
+        pg.wait_for_function("!current._dirty")
+    assert not pg.errors
+
+
 def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_search):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                     env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",

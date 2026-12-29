@@ -403,7 +403,7 @@ const taskProgress = (() => {
       }
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
-    const canCancel = !local(row.tool) && available(row) && planningOn() && m.planId && row.id &&
+    const canCancel = !local(row.tool) && available(row) && planningOn() && m.planId && !m.recoveryIssue && row.id &&
       !messageEdit && m === current?.messages.at(-1) && (m._pause || !controller) &&
       m.progress.findLast(r => r.id === row.id) === row;
     if (!lines.length && !canCancel) return null;
