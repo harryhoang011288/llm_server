@@ -1954,7 +1954,8 @@ def test_large_text_and_accessibility_on_a_narrow_phone(browser, make_server):
     pg.keyboard.press("ArrowDown")
     result = pg.locator("#settingsResults button")
     sync_api.expect(result).to_be_focused()
-    assert result.evaluate("el => parseFloat(getComputedStyle(el).outlineOffset) < 0")
+    # Account loading can replace the focused result. Check the live button's inset.
+    sync_api.expect(result).to_have_css("outline-offset", "-3px")
     pg.keyboard.press("Enter")
     pg.select_option("#planningMode", "off")
     pg.click("#settingsBack")
