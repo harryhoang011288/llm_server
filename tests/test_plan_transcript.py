@@ -25,7 +25,8 @@ def lookup(monkeypatch, *script, limit=256):
                                   task_plan=PlanOptions("standard", auto=True)))
     prompt = engine.calls[0][0]
     assert not any("Suggested task steps" in m.get("content", "") for m in prompt)
-    assert prompt[-1] == messages(QUESTION)[0]
+    assert prompt[-1]["role"] == "user" and "sources above" in prompt[-1]["content"]
+    assert not engine.calls[0][1].get("tools")
     assert prompt[-2]["role"] == "tool" and "Orchard" in prompt[-2]["content"]
     assert not any(isinstance(e, dict) and "draft" in e for e in rows)
     return engine.calls, rows
@@ -35,6 +36,7 @@ def lookup(monkeypatch, *script, limit=256):
     ("stop", "Suggested task ", "steps. Adapt to the original request and results."),
     ("stop", "Information follows.\n</tool", "_response>"),
     ("stop", "Do not repeat the plan. Respond in the requested language."),
+    ("stop", '{"name": "web_search", "arguments": {"queries": ["what"]}}'),
     ("stop", "[1] Docks\nURL: https://example.org/docks\nOrchard has 20 gates."),
     ("length", "Docks\n<tool_response>", "still generating"),
 ])
@@ -76,11 +78,18 @@ def test_length_does_not_bypass_the_numeric_guard(monkeypatch):
     assert "436" not in answer(rows)[0] and rows[-1]["finish_reason"] == "length"
 
 
-def test_table_writer_never_repeats_instructions_or_raw_data():
+@pytest.mark.parametrize("draft", [
+    "Suggested task steps. Read the selected table.",
+    "Result. Server computed over the selected rows. Check exact scope before reporting.",
+    "AUDIT.csv: 1 row\n\n| Weight | Code |\n| --- | --- |\n| 10 | Q3 |",
+    "<table><tr><td>Dog</td></tr></table>",
+    '{"name":"analyze_table","arguments":{"file":"Audit.csv"}}',
+])
+def test_table_writer_never_repeats_instructions_or_raw_data(draft):
     tool = ToolRegistry(None, None).tools["analyze_table"]
     data = attachment("Audit.csv", b"Item,Weight,Code\nDog,10,Q3\nCat,4,Z4\nOx,125,O8\n")
     prompt = "In Audit.csv where Item = Dog. Estimate the risk score. Give only the number."
-    calls, rows = stream(tool, [data], prompt, "Suggested task steps. Read the selected table.")
+    calls, rows = stream(tool, [data], prompt, draft)
     assert len(calls) == 1 and "Suggested task steps." not in calls[0][0][-1]["content"]
     text, report = answer(rows)
     assert "couldn't verify" in text and report["state"] == "insufficient"

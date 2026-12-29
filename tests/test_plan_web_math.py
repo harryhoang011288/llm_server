@@ -8,7 +8,7 @@ from llmserver.planning import PlanOptions
 from llmserver.plan_web_math import calculation, web_math
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tool_registry import ToolRegistry
-from test_adaptive_plans import Script, messages
+from test_adaptive_plans import Script, call, messages
 from test_plan_final import answer
 
 CALC = " Use the calculator after searching."
@@ -143,6 +143,29 @@ def test_model_never_certifies_a_pair_it_cannot_link(monkeypatch):
                                   task_plan=PlanOptions("standard", auto=True)))
     assert answer(rows)[1]["state"] == "insufficient"
     assert len(model.calls) == 1
+
+
+@pytest.mark.parametrize("calculate", [True, False])
+def test_completed_topic_lookup_is_not_offered_again(monkeypatch, calculate):
+    prompt = "Verify both facts online. Compare the two parks by peak visitor capacity." + (CALC if calculate else "") + CLOSE
+    searches = []
+
+    def lookup(q):
+        searches.append(q)
+        return [dict(title=park, snippet=f"{park} has capacity {number}.", url="https://example.org/" + park)
+                for park, number in [("Pine", 25), ("Elm", 15)]]
+
+    monkeypatch.setattr("llmserver.lookups.web_search", lookup)
+    actions = [call("calculator", expression="25 - 15")] if calculate else []
+    model = Script(*actions, "25 [1] - 15 [2]\n10")
+    rows = list(stream_with_tools(model, messages(prompt), threading.Event(), web=True,
+                                  server_tools=[ToolRegistry(None, None).tools["calculator"]],
+                                  task_plan=PlanOptions("standard", auto=True)))
+    assert len(searches) == 1 and len(model.calls) == 1 + int(calculate)
+    assert [s["function"]["name"] for s in model.calls[0][1].get("tools", [])] == (["calculator"] if calculate else [])
+    events = [r["search"] for r in rows if isinstance(r, dict) and "search" in r and r["search"]["status"] != "running"]
+    assert not any(e["status"] == "error" for e in events)
+    assert answer(rows)[1]["state"] == "insufficient"
 
 
 def test_unsupported_numeric_conclusion_is_withheld(monkeypatch):

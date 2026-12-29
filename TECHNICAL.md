@@ -3760,7 +3760,9 @@ An explicit calculator request also requires a successful dispatch after
 search and a result matching the expression. The final answer cites each
 input separately. Missing or conflicting support yields an insufficient
 assessment. With an unfamiliar relationship the writer can use the search
-results and further tools, but the plan cannot certify the attribution.
+results and an explicitly requested calculator, but the plan cannot certify
+the attribution. Since no missing operand could be isolated in that case,
+the server closes search after the first successful lookup.
 A numeric final line without the required citations or calculator is withheld.
 Custom instructions, application tools and external data contexts keep their
 existing paths.

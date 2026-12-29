@@ -627,7 +627,7 @@ class Reply:
             self.web_math = job
             self.lookups = {"web_search": self.lookups["web_search"]}
             self.plugins = self.fitting = {t.name: t for t in self.server_tools or ()
-                                           if t.name == "calculator" and (job.calculator or not job.resolver)}
+                                           if t.name == "calculator" and job.calculator}
             self.withheld = {}
             return
         if not self.policy.automatic():
@@ -785,7 +785,7 @@ class Reply:
                    "Report conflicting values with their own citations. If evidence is missing, say so. Never guess. "
                    "Preserve exact identifiers. Distinguish sources from assumptions and user corrections.")
         if self.web_math and not self.web_math.resolver:
-            yield ("Match each quantity to its subject, date and unit. Search only for missing facts. "
+            yield ("Match each quantity to its subject, date and unit. Only use the supplied search results. "
                    "Use the two sourced numbers in any calculation. Cite both inputs separately and put the "
                    "numeric result alone on the final line. If either input is uncertain, say what is missing.")
         if getattr(self.ctx, "database_only", False):
@@ -1001,7 +1001,15 @@ class Reply:
         if self.check.looked and re.search(r"(?m)^\s*\[\d+\] [^\n]+\nURL: https?://", text):
             if self.web_math or any(len(s) >= 48 and s in text for s in self.check.sources.values()):
                 return True
-        return bool(self.table and any(len(s) >= 48 and s in text for s in self.check.results))
+        if (self.table or self.web_math) and re.search(
+                r'<function=|["\x27]name["\x27]\s*:\s*["\x27](?:analyze_table|web_search|calculator)["\x27]', text, re.I):
+            return True
+        # A row projection requests a scalar or a small object, never the input table.
+        if isinstance(self.table, RowPlan) and re.search(
+                r"(?im)^[ \t]*\|[^\n|]+\|[^\n|]+\||<table\b|Server computed over the selected rows|"
+                r"Check exact scope before reporting", text):
+            return True
+        return bool(self.table and any(len(s) >= 48 and s.casefold() in text.casefold() for s in self.check.results))
 
     def blocked_results(self):
         if self.web_math:
@@ -1122,9 +1130,13 @@ class Reply:
             if self.gap or self.check.failed or self.check.conflicts():
                 break
             if not task.resolver:
-                # The lookup is grounded, but this relation needs interpretation by the writer.
-                # Leave retrieved text in the tool role. End on the actual question, not the transcript.
-                self.msgs.append({"role": "user", "content": self.question_text})
+                # There is no independently identified missing operand to look up. Repeating the
+                # original search instruction here can send the same query twice.
+                self.recovery.closed.add("web_search")
+                reminder = ("Dùng các nguồn trên để trả lời câu hỏi ban đầu. Nêu rõ số liệu nào còn thiếu."
+                            if task.vi else "Answer the original question using the sources above. "
+                            "If evidence is missing, say which input you cannot verify.")
+                self.msgs.append({"role": "user", "content": reminder})
                 return AGAIN
             answer, queries = task.resolve(self.web_results)
             if not queries:
