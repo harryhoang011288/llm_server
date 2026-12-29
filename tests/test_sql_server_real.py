@@ -224,6 +224,9 @@ def test_figures(ask):
     assert "average of Year: **2,025.5**" in ask(operation="total", table="Orders", column="Year", function="average")
     assert "max of OrderDate: **2026-04-15 08:30**" in ask(operation="total", table="Orders", column="OrderDate", function="max")
     assert "count_distinct of Status: **3**" in ask(operation="total", table="Orders", column="Status", function="count_distinct")
+    # Two orders in January belong to the same customer.
+    assert "count_distinct of CustomerId: **1**" in ask("How many customers ordered in January?", operation="total",
+                                                       table="Orders", column="CustomerId", where="OrderDate = 2026-01")
     text = ask(operation="total", table="Orders", column="Fee")
     assert "sum of Fee: **100.9999**" in text and "3 rows have no Fee" in text
 

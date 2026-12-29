@@ -1099,3 +1099,18 @@ def test_sql_year_before_a_range_keeps_both_conditions():
     assert found == looked_up(where="OrderDate = " + where, **scope)[2]
     with pytest.raises(ValueError):
         looked_up(where="2026 and Total >= 2026", **scope)
+
+
+def test_sql_customer_count_uses_the_foreign_key_once_per_customer():
+    args = dict(operation="total", table="Orders", column="CustomerId")
+    count = "How many different customers bought something in November?"
+    assert "COUNT_BIG(DISTINCT v)" in looked_up(count, **args)[2][0]
+    assert "COUNT_BIG(v)" in looked_up(count, function="count", **args)[2][0]
+    assert "SUM(v)" in looked_up("Sum the IDs", **args)[2][0]
+    clients = Table("dbo", "KhachHang", (Column("MaKH", "int", key=True),), ())
+    bills = Table("dbo", "HoaDon", (Column("MaKH", "int", key=True), Column("NgayLap", "date")),
+                  (Link("MaKH", "dbo.KhachHang", "MaKH"),))
+    prompt = "Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm 2026?"
+    found = looked_up(prompt, [clients, bills], operation="group", table="HoaDon", column="MaKH", by="NgayLap",
+                      period="month", where="NgayLap = 2026-11", columns=["MaKH", "TenKH"])
+    assert "COUNT_BIG(DISTINCT v)" in found[2][0] and "GROUP BY k" in found[2][0]

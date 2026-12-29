@@ -49,6 +49,12 @@ def counts(question):
     return bool(_COUNTS.search(folded(question)))
 
 
+def counts_of(question, name):
+    """Whether a count explicitly names a linked entity, such as customers in an orders table."""
+    words = _words(name)
+    return bool(words and re.search(rf"\b(?:how many|number of|bao nhieu|so)(?: distinct| different| unique| luong)? {words}\b", folded(question)))
+
+
 def last(ctx):
     """What the user typed last, without earlier messages and attached files."""
     return ((getattr(ctx, "typed_text", "") or "").strip().splitlines() or [""])[-1]

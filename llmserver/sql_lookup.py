@@ -380,6 +380,14 @@ class Lookup:
                     self.args = args = {**args, "column": None}
         if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
             self.args = {**args, "column": self.amount(args)}
+        if (args["operation"] in ("total", "group") and not args.get("function") and args.get("column")
+                and _question.counts(self.asked)):
+            # A customer can have several invoices. Never infer a sum of customer IDs for a customer count.
+            for link in source.table.links:
+                if (link.table in source.by_id and args["column"].casefold() == link.column.casefold()
+                        and _question.counts_of(self.asked, source.by_id[link.table].name)):
+                    self.args = args = {**args, "function": "count_distinct"}
+                    break
         if args["operation"] in ("total", "top", "rows") and args.get("period"):
             dates = self.dates()
             if dates and dates[0] not in {c[0] for c in self.conditions}:       # "this year" must not become every year
