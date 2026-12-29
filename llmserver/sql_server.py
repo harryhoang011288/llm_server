@@ -65,6 +65,10 @@ TABLE_RIGHTS = f"""SELECT p.permission_name, s.name+'.'+o.name {OBJECTS}
 CROSS APPLY fn_my_permissions({OBJECT},'OBJECT') p WHERE {CHOSEN}"""
 
 
+class QueryTimeout(ValueError):
+    """A read exceeded the statement timeout. A smaller scope would change the question."""
+
+
 class Unavailable(RuntimeError):
     """The database can't be asked. The text goes to everybody in the chat, `detail` only to an admin: it can name the server."""
 
@@ -260,7 +264,7 @@ class Session:
         except Exception as exc:
             number, text = error_of(exc)
             if number in (20003, 20047):
-                raise ValueError(f"the database needed longer than {QUERY_SECONDS} seconds. Ask for less, such as a shorter "
+                raise QueryTimeout(f"the database needed longer than {QUERY_SECONDS} seconds. Ask for less, such as a shorter "
                                  "period in where") from None
             if number in (1205, 1222):
                 raise Unavailable(text, "Another program is changing this table right now. Try again in a moment.") from None
@@ -335,6 +339,7 @@ class SqlServer:
     def __init__(self, folder):
         self.path = os.path.join(folder, FILE) if folder else None
         self.lock = threading.Lock()
+        self.monthly = {}             # recent monthly query arguments for SQL mode follow-ups
         self.settings = read_json(self.path)
         self.known = self._known()     # the tables as they were last seen, for the tool's description
         self.quiet_until = 0           # after a question that got no answer in time, web searches don't wait for one (lookups.py)
@@ -430,6 +435,7 @@ class SqlServer:
 
     def _keep(self, settings, tables):
         with self.lock:
+            self.monthly.clear()
             self.settings, self.known, self.quiet_until = {**settings, "known": tables}, tables, 0
             if self.path:
                 if not os.path.exists(self.path):  # write_json keeps these rights
@@ -438,6 +444,7 @@ class SqlServer:
 
     def forget(self):
         with self.lock:
+            self.monthly.clear()
             self.settings, self.known = {}, []
             if self.path:
                 with suppress(FileNotFoundError):

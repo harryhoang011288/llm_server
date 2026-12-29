@@ -49,6 +49,12 @@ def counts(question):
     return bool(_COUNTS.search(folded(question)))
 
 
+def counts_of(question, name):
+    """Whether a count explicitly names a linked entity, such as customers in an orders table."""
+    words = _words(name)
+    return bool(words and re.search(rf"\b(?:how many|number of|bao nhieu|so)(?: distinct| different| unique| luong)? {words}\b", folded(question)))
+
+
 def last(ctx):
     """What the user typed last, without earlier messages and attached files."""
     return ((getattr(ctx, "typed_text", "") or "").strip().splitlines() or [""])[-1]
@@ -126,7 +132,7 @@ def which(question, columns):
     if there is one column of people. `columns`: for each one, the names that people may use."""
     text = folded(question)
     named = [(len(words), -i) for i, names in enumerate(columns) for words in map(_words, names)
-             if words and re.search(rf"\b(?:which|what)(?: \w+){{0,2}} {words}\b|\b{words} nao\b", text)]
+             if words and re.search(rf"\b(?:(?:which|what)(?: \w+){{0,2}}|top \d+) {words}\b|\b{words} nao\b", text)]
     if named:
         return -max(named)[1]
     people = {i: name for i, names in enumerate(columns) if (name := " ".join(map(_spaced, names))) and _PEOPLE.search(name)} if _WHO.search(text) else {}

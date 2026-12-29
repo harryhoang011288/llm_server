@@ -77,11 +77,11 @@ def tool():
     return QueryDatabase(
         "query_database",
         "Look up live figures and rows in the company's database (Microsoft SQL Server), read-only. Use it for every question about "
-        "the tables below instead of guessing or adding up rows yourself. operation: total (one figure), group (a figure for each value "
+        "the tables below instead of guessing or adding up rows yourself. operation: total (one figure, sum also returns the row count), group (a figure for each value "
         "of a column, or for each month), top (highest or lowest rows), rows (matching rows), describe (a table's columns with example "
         "values: use it when you are unsure how a value is written). The currency of an amount is not known: write only the number. "
         "Never look on the web for this company's customers, staff, orders or sales.",
-        {"type": "object", "properties": {
+        {"type": "object", "additionalProperties": False, "properties": {
             "operation": {"type": "string", "enum": ["total", "group", "top", "rows", "describe"]},
             "table": {"type": "string", "description": "The table that has one row for each thing to count or add up"},
             "column": {"type": "string", "description": "total, group: the amount to add up, such as Total. top, rows: the column to sort by"},
@@ -94,7 +94,7 @@ def tool():
             "order": {"type": "string", "enum": ["desc", "asc"]},
             "limit": {"type": "integer", "description": f"Rows or groups to show, default {SHOWN}, at most {MOST}"},
             "columns": {"type": "array", "items": {"type": "string"}, "description": "top, rows: the columns to show. Not for total or group"},
-            "excel": {"type": "boolean", "description": "true only when the user asks for a file: saves all matching rows as an Excel file "
+            "excel": {"type": "boolean", "description": "true only when the user asks for a file: saves the requested rows as an Excel file "
                                                         "to download. Then don't call make_file"}},
          "required": ["operation", "table"]},
         run, timeout=45, max_output=8000, requires="database")

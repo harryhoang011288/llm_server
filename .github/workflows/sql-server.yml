@@ -13,12 +13,23 @@ on:
         description: "Ask with the chat's SQL mode on"
         type: boolean
         default: false
+      repeat:
+        description: "Passes through the selection on each engine"
+        type: choice
+        options: ["1", "2", "3"]
+        default: "1"
+      planning_mode:
+        description: "Answer planning"
+        type: choice
+        options: ["auto", "on", "off"]
+        default: "auto"
   pull_request:
     paths:
       - "llmserver/sql_*.py"
       - "office_tools/analyze_table.py"
       - "office_tools/_question.py"
       - "office_tools/_tables.py"
+      - "tools/benchmark_database.py"
       - "tests/localdb.py"
       - "tests/test_sql_server_real.py"
       - "constraints.txt"
@@ -82,12 +93,21 @@ jobs:
           zipfile.ZipFile(io.BytesIO(data)).extractall("model/engine")
           PY
           curl -sSfL --retry 5 --retry-all-errors --speed-limit 2000000 --speed-time 20 -C - -o model/model.gguf https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
-          ls -l model
+          echo "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4  model/model.gguf" | sha256sum --check
       - name: ask
         shell: bash
         env:
           PYTHONUTF8: "1"
           ONLY: ${{ inputs.only }}
+          REPEAT: ${{ inputs.repeat }}
+          PLAN: ${{ inputs.planning_mode }}
         run: |
           python tools/benchmark_database.py --llama-server "$(find "$PWD/model/engine" -name llama-server.exe | head -1)" \
-            --model model/model.gguf --part ${{ matrix.part }}/8 --only "$ONLY" ${{ inputs.sql_mode && '--sql-mode' || '' }} --output answers.json
+            --model model/model.gguf --part ${{ matrix.part }}/8 --only "$ONLY" ${{ inputs.sql_mode && '--sql-mode' || '' }} \
+            --repeat "$REPEAT" --planning-mode "$PLAN" --strict --output answers.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sql-answers-${{ matrix.part }}
+          path: answers.json
+          if-no-files-found: ignore
