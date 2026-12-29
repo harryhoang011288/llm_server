@@ -90,21 +90,21 @@ def test_office_chat_catalog(server):
     assert used == BASE_NAMES
 
 
-def test_preview_budget_and_resume(make_server):
+def test_automatic_plan_budget_and_resume(make_server):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", env={"FAKE_TOOL_TOKENS": "20"})
     source = upload(server, "Sales.xlsx", sales())
     opts = dict(**PLANNED, office_file_ids=[source])
     prompt = REPORT + SCRIPT
-    preview = server.chat(prompt, plan_preview=True, **opts).raise_for_status().json()
-    assert preview["plan_tools"] == [PUBLIC[n] for n in STEPS] + ["answer"]
-    assert preview["steps"][-1]["depends_on"] == ["1", "2", "3", "4", "5"]
+    # A retired request must not dispatch any of the file operations.
+    assert server.chat(prompt, plan_preview=True, **opts).status_code == 422
+    assert server.chat(prompt, stream=True, approved_plan=[dict(tool="answer", label="Report")], **opts).status_code == 422
     assert not server.engine_requests()
-    approved = [dict(tool=n, label=l) for n, l in zip(preview["plan_tools"], preview["plan"])]
-    text, events = server.stream(prompt, approved_plan=approved[-1:], **opts)
-    assert "No Office actions" in text and not done(events)
     # Two 20-token calls exhaust the budget before drafting the report.
-    _, events = server.stream(prompt, approved_plan=approved, plan_tokens=40, **opts)
-    token = next(e["plan_id"] for e in events if e.get("plan_id"))
+    _, events = server.stream(prompt, plan_tokens=40, **opts)
+    plan = next(e for e in events if e.get("plan_id"))
+    assert plan["plan_tools"] == [PUBLIC[n] for n in STEPS] + ["answer"]
+    assert plan["steps"][-1]["depends_on"] == ["1", "2", "3", "4", "5"]
+    token = plan["plan_id"]
     assert any(e.get("stage") == "budget" for e in events)
     assert [operation(ev) for ev in done(events)] == STEPS[:3]
     text, events = server.stream(prompt, resume_plan={"id": token}, **opts)

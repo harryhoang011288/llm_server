@@ -8,7 +8,7 @@ from time import perf_counter
 
 from .app_events import waiting_for_input
 from .ollama import ThinkSplitter
-from .verification import evidence_warning
+from .verification import UNVERIFIED_FACT, evidence_warning
 
 
 def p95(values):
@@ -26,6 +26,7 @@ class Sample:
         self.planning = 0
         self.tools = self.successes = self.checked = self.flagged = self.attempts = self.repairs = 0
         self.escalated = self.waiting = self.incomplete = False
+        self.unsourced_fact = False
 
     def observe(self, piece):
         if isinstance(piece, str):
@@ -56,6 +57,7 @@ class Sample:
             self.checked = 1
             self.flagged = int(report.get("unsupported", False))
             self.incomplete = report["state"] != "done"
+            self.unsourced_fact = report.get("notes") == [UNVERIFIED_FACT]
             self.escalated |= report.get("escalated", False)
             self.repairs = int(report["corrected"])
             self.attempts = int(report.get("attempted", False))
@@ -92,12 +94,10 @@ class PlanMetrics:
     def record(self, mode, sample, ok):
         row = sample.finish(ok)
         with self.lock:
-            # Keep the legacy API breakdown and aggregate individual observations
-            # for the two chat settings, including approved and resumed plans.
-            if mode not in ("on", "off"):
+            # Keep the old monitor keys for clients that still read them.
+            if mode in ("auto", "standard", "deep"):
                 self.samples[mode].append(row)
-                mode = "off" if row["initial_mode"] == "fast" or mode == "fast" else "on"
-            self.samples[mode].append(row)
+            self.samples["on"].append(row)
 
     def snapshot(self):
         with self.lock:

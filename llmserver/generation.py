@@ -49,7 +49,7 @@ class GenerationResult:
     stats: dict
     calls: list
     files: list
-    plan: dict | None
+    verification: list | None = None
 
 
 @dataclass
@@ -61,7 +61,6 @@ class Generation:
     owner: str
     workload: str
     record: Callable
-    preview: bool = False
     remote: bool = False
     ticket: Ticket = field(init=False)
 
@@ -75,7 +74,7 @@ class Generation:
     async def events(self, queued_at):
         # Account once, including partial results on cancellation. Rejected
         # requests never enter this iterator and do not spend generation credit.
-        stats, chars, ok, planned = {}, 0, False, False
+        stats, chars, ok = {}, 0, False
         splitter = ThinkSplitter()
         try:
             if self.options.get("quota"):
@@ -88,10 +87,8 @@ class Generation:
                         chars += len(splitter.feed(piece)[1])
                     elif event.kind == Kind.STATS:
                         stats = piece
-                    elif event.kind == Kind.PLAN:
-                        planned = True
                     yield event
-                ok = planned or not self.preview
+                ok = True
         finally:
             with measure("usage_commit"):
                 await self.record(stats, chars + len(splitter.flush()[1]), ok)
@@ -103,7 +100,8 @@ class Generation:
             yield events
 
     async def collect(self, checker=None) -> GenerationResult:
-        text, stats, calls, files, plan = [], {}, [], [], None
+        text, stats, calls, files = [], {}, [], []
+        verification = None
         async with self.open() as events:
             async for event in events:
                 piece = event.data
@@ -113,10 +111,10 @@ class Generation:
                     text.append(piece)
                 elif event.kind == Kind.STATS:
                     stats = piece
+                elif event.kind == Kind.CHECK:
+                    verification = piece["assessment"]["notes"]
                 elif event.kind == Kind.CALLS:
                     calls.extend(piece["tool_calls"])
                 elif event.kind == Kind.TOOL:
                     files.extend(piece["search"].get("files") or [])
-                elif event.kind == Kind.PLAN:
-                    plan = piece
-        return GenerationResult("".join(text), stats, calls, files, plan)
+        return GenerationResult("".join(text), stats, calls, files, checker.report() if checker else verification)

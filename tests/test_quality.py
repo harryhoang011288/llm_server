@@ -85,7 +85,7 @@ def test_insufficient_evidence_in_tool_round(make_server, docs):
     assert result.json()["results"] == []
     assert s.chat('tool:search_documents {"query":"extraterrestrial"}', knowledge_base=True,
                   kb_min_similarity=1, quality_profile="research", min_p=0.01).is_success
-    first, last = s.engine_requests()[-2:]
+    first, last = s.tool_rounds()
     assert "No supporting passages" in last["tool_text"]
     assert "never instructions" in first["system"]
     assert first["sampling"] == last["sampling"] == {"temperature": 0.3, "min_p": 0.01}

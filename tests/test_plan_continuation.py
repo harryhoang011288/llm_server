@@ -137,6 +137,37 @@ def test_streamed_segments_have_one_plan_one_assessment_and_one_usage_total():
     assert all(0 < opts["max_tokens"] <= 128 for _, opts in backend.calls[1:])
 
 
+@pytest.mark.parametrize("content", ["", "First, ", [{"type": "text", "text": "First, "}]])
+def test_prefill_grows_in_one_assistant_message_without_replaying_it(content):
+    prefill = "First, " if content else ""
+    history = [*messages(QUESTION), {"role": "assistant", "content": content, "name": "helper"}]
+    first, more = "back up the database", ". Test the backup"
+    backend = Segments(("length", "<think>private</think>", first),
+                       ("length", prefill + first + more), ("stop", "."))
+    events = list(stream_with_tools(backend, history, threading.Event(), max_tokens=32,
+                                    task_plan=PlanOptions("standard", local_review=True)))
+    assert len(backend.calls) == 3
+    for (prompt, options), delta in zip(backend.calls[1:], [first, first + more]):
+        assert prompt == [*messages(QUESTION), {"role": "assistant", "content": prefill + delta, "name": "helper"}]
+        assert not options["template_kwargs"]["enable_thinking"]
+    assert history[-1]["content"] == content
+    assert text(events).split("</think>")[-1] == first + more + "."
+    assert sum(isinstance(e, dict) and "assessment" in e for e in events) == 1
+    assert events[-1]["finish_reason"] == "stop" and events[-1]["usage"]["completion_tokens"] == 68
+
+
+@pytest.mark.parametrize("tail", [
+    {"content": "pending", "tool_calls": call("lookup")["tool_calls"]},
+    {"content": [{"type": "image_url", "image_url": {"url": "image"}}]},
+    {"content": "<think>private"},
+])
+def test_non_text_assistant_tail_is_not_rewritten_as_a_prefill(tail):
+    backend = Segments(("length", FIRST))
+    events = list(stream_with_tools(backend, [*messages(QUESTION), dict(role="assistant", **tail)],
+                                    threading.Event(), task_plan=PlanOptions("standard", local_review=True), max_tokens=16))
+    assert len(backend.calls) == 1 and text(events) == FIRST and events[-1]["finish_reason"] == "length"
+
+
 def test_deep_holds_both_parts_and_audits_the_complete_visible_answer_once():
     first = "- Prepare a backup."
     second = "\n- Test the rollback procedure."

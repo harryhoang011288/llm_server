@@ -186,7 +186,7 @@ def test_scan(make_server):
     asyncio.run(workflow())
 
 
-def test_extended_routing_and_approval(make_server):
+def test_extended_routing_and_resume(make_server):
     from conftest import FAKE_ENGINE
     from llmserver.office_route import route
     from test_office_chat import PLANNED, done, operation, PUBLIC
@@ -203,12 +203,11 @@ def test_extended_routing_and_approval(make_server):
     prompt = ('Edit paragraph 2 to "Reviewed", add a comment on paragraph 1 saying "Check", '
               'export to PDF and zip the results. tool:edit_word {} '
               'tool:convert_file {} tool:package_files {}')
-    plan = server.chat(prompt, plan_preview=True, **opts).raise_for_status().json()
+    _, events = server.stream(prompt, **opts)
+    plan = next(e for e in events if e.get("plan_id"))
     actions = ["word_edit", "word_add_comments", "file_convert", "office_package_files"]
     assert plan["plan_tools"] == [PUBLIC[n] for n in actions] + ["answer"]
-    assert not server.engine_requests()
-    _, events = server.stream(prompt, **opts)
-    token = next(e["plan_id"] for e in events if e.get("plan_id"))
+    token = plan["plan_id"]
     assert [operation(ev) for ev in done(events)] == actions
     _, replay = server.stream(prompt, resume_plan={"id": token}, **opts)
     assert len(done(replay)) == 4 and all(e["reused"] for e in done(replay))

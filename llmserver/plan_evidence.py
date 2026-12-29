@@ -5,6 +5,7 @@ import re
 from zipfile import ZipFile, BadZipFile
 
 from . import state as shared
+from .plan_facts import single_word, stated_value
 from .plan_requirements import requirements
 
 
@@ -150,7 +151,7 @@ def _claim_context(evidence, terms, figures):
     return evidence
 
 
-def claims(text, sources):
+def claims(text, sources, question=""):
     """Check each cited statement separately, including conflicting key/value pairs."""
     if not sources:
         return []
@@ -169,12 +170,17 @@ def claims(text, sources):
                 rows.append({"claim": body[:180], "sources": [], "status": "uncited"})
             continue
         evidence = " ".join(sources.get(n, "") for n in ids)
+        # Matching the subject alone (for example the name of a city)
+        # cannot support an answer value absent from the cited passages.
+        value = question and (single_word(body) or stated_value(question, body))
         if set(ids) - sources.keys():
             status = "unknown citation"
         elif not evidence.strip():
             status = "unavailable"
         elif figures - numeric(evidence):
             status = "number missing"
+        elif value and not re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", evidence, re.I):
+            status = "weak match"
         elif len(terms) >= 3 and not (terms & words(evidence)):
             status = "weak match"
         elif len(terms) >= 2 and (terms & words(evidence)) and (
@@ -197,7 +203,7 @@ def evidence_report(check, text):
         # bare field can contain numbers that look like citation syntax.
         rows = [{"claim": text[:180], "sources": list(check.sources), "status": "matched"}]
     else:
-        rows = claims(text, check.sources)
+        rows = claims(text, check.sources, check.fact)
     parts = coverage(check.requirements, text)
     problems = {r["status"] for r in rows} - {"matched", "unassessed"}
     notes = []

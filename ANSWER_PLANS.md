@@ -1,23 +1,18 @@
 # Answer plans
 
-In **Settings → Answers → Answer plan**, choose **On** or **Off**. The choice applies to new answers and retries, including background replies.
+Answer Plan is always on in web chat, OpenAI Chat Completions and Responses, and Ollama `/api/chat` and `/api/generate`. The server creates and runs a read-only plan for each new user turn, including retries and background replies in chat. It ignores earlier Off and Fast preferences. A client cannot disable planning with a header, a continuation flag or a message role.
 
-- **On** is the default. Every answer gets a plan. For simple requests, the server builds the steps locally so it can start writing without an extra model call. More involved requests may need a draft review or one correction. Turn on **Edit and approve before running** to review the steps first.
-- **Off** skips planning, approval and checkpoints. You can still use permitted tools, local checks and background replies. Earlier plans stay in chat history. Turn planning back on to resume one.
+The server can continue a verified partial reply or a stored Responses function call without a second plan. An unverified transcript, including a stateless tool round trip, gets local steps and checks for the latest user question. Reconnecting to an active run reads its existing events. Web chat memory summaries use a separate server-built prompt over older saved turns.
 
-Your browser remembers this setting. On upgrade, a saved Fast preference becomes Off. Auto, Standard and Deep become On. Continuing an existing answer or reconnecting to an active run does not start a new plan.
+For simple requests, the server builds the steps locally so it can start writing without an extra model call. More involved requests may need a draft review or one correction.
 
 ## Checking the requested output
 
-The last step shows what the server will check. For example, a request for three bullet points gets a count check. The server chooses the depth of review automatically. Three or more listed questions normally receive a more detailed review. Automatic preparation and verification labels stay out of the writing prompt. Approved instructions and tool guidance still reach the writer.
-
-The editor shows how many of the eight steps are in use. At the limit, remove a tool to make room for another. **Undo** restores the last tool you removed, including its label and position, while there is room.
-
-Give each step a plain text description of up to 120 characters. Fix any highlighted labels before approving. The approval button stays in view while you scroll through the steps. If you close a changed plan, choose **Keep editing** to return to your changes or **Discard edits** to cancel the request.
-
-If you change an exact bullet count in the Answer or Check step, the approval button shows the new total. Approving applies it to writing, checking and recovery. API clients confirm the change by submitting the edited `approved_plan`. Use the same new total in both steps if you edit both. Descriptions never grant permission to use a tool.
+The last step shows what the server will check. For example, a request for three bullet points gets a count check. The server chooses the depth of review automatically. Three or more listed questions normally receive a more detailed review. Automatic preparation and verification labels stay out of the writing prompt. Tool guidance still reaches the writer. The server uses the original request for output requirements throughout writing, verification and recovery. To change the requirements, edit the message and resend it.
 
 Successful plans appear in **Reply details** under the answer. If a check flags a problem, a short explanation appears above the answer under **Needs review**, **Limited evidence** or **Conflicting sources**. Choose **Show checks** for the step count and remaining notes. Expand the last step to inspect the evidence. The report identifies missing sections, fields and parts by their position in the request. A correction that fixes one omission but drops a different part is rejected.
+
+For recognized short factual questions, the server flags **Limited evidence** when it has no source or tool result to check. A request such as `Give one word.` is kept out of the search query. If a standalone answer misses that format, the server can ask the underlying question once more and extract a single clear value. A second model response alone cannot verify a fact. The warning remains even when the format is corrected. Native OpenAI and Ollama clients keep their usual response formats.
 
 - For English or Vietnamese requests, specify bullet counts with digits. Ranges and minimum or maximum counts are not treated as exact totals. For named sections, list the headings after `Sections:` or `Các mục:`. The reviewer looks for headings or labels at the start of a line.
 - For structured data, try `Return JSON only with keys id (string), qty (integer).` or `Chỉ trả về JSON với khóa id (chuỗi), qty (số nguyên).` Keys are case-sensitive. Use `with only the keys` to exclude other fields. The check covers up to 12 simple top-level fields. More complex descriptions get a syntax check. The server flags duplicate keys and non-JSON numbers.
@@ -26,7 +21,7 @@ Successful plans appear in **Reply details** under the answer. If a check flags 
 
 ## What runs
 
-- Each planned action has a request-local ID. Lookups, web pages and input analysis precede calculations and conversions, which precede exports. A model call cannot use another result from the same turn as an input. The worker defers that call until the model can supply new arguments. An approved plan still limits the available tools.
+- Each planned action has a request-local ID. Lookups, web pages and input analysis precede calculations and conversions, which precede exports. A model call cannot use another result from the same turn as an input. The worker defers that call until the model can supply new arguments. The server checks tool permissions before execution.
 - Up to three independent, validated reads from the same turn can overlap. The allowlist covers web and document searches, the built-in calculator, unit converter and clock. Writes, unknown plugins and client tools stay out of the pool. Source numbers and tool messages follow request order. Setting `parallel_tool_calls=false` retains the single-call contract.
 - For a first request such as `Calculate (91 - 13) * 3` or `Đổi 3 km sang mét. Chỉ trả lời bằng chữ số.`, the server can send the exact inputs to an enabled built-in tool. The plan shows the calculation, result and check. A successful calculation or conversion can finish without a model call. Ambiguous units, exchange rates and requests for explanations still use the usual routing.
 - If you supply a short code and ask for an exact copy, the server can return it directly, preserving case and punctuation. For example, `Reply with exactly the code Sky-123 and nothing else.` returns `Sky-123`.
@@ -35,15 +30,16 @@ Successful plans appear in **Reply details** under the answer. If a check flags 
 - A narrow request for a numeric setting in your documents can return the values and source numbers directly. If you specify a fallback such as `UNKNOWN`, a search with no matching evidence can return it. A web lookup for regular hours can cite hours stated in the results. Check the location and dates, especially for holidays and venues with multiple branches.
 - For a self-contained request such as `Return JSON only with key ready set to false.`, the writer can answer without seeing unrelated tool definitions. Adding a lookup or using a custom assistant keeps the usual tool selection.
 - Explicit web exclusions in English and Vietnamese apply to planning, tools and review. You can still request citations from documents.
-- One web search can cover two steps in an automatic plan if the two queries distinguish their subjects and two different result URLs match them. Both steps share the evidence. When it expires, both lookups run again. Cancelling one runs the other again. Check the sources, since term matching can miss differences in meaning.
+- One web search can cover two steps in an automatic plan if the two queries distinguish their subjects and two different result URLs match them. Both steps share the evidence. When it expires, both lookups run again. Check the sources, since term matching can miss differences in meaning.
 - Search retries keep the step ID when the query terms match after removing common search instructions. A changed subject leaves the original lookup unresolved. Whole-document reads report covered part ranges and the next unread part. Partial reads and table previews keep dependent exports blocked. Choose **Resume plan** to continue a partial read using fresh coverage. A search whose results have expired keeps its subject when it runs again.
 - A missing lookup or export can receive one focused follow-up within the existing three-round tool budget. A failed or ambiguous file write cannot be automatically replayed. Missing results stay visible even if a revised plan omits the failed step.
 - Local checks cover simple arithmetic, JSON, requested headings, files, citation IDs, numeric evidence and conflicts in matching key/value lines. These are heuristics. A text correction gets one attempt without tool access. A revised draft must clear at least one finding without introducing new findings. Some drafts are held for these checks. Web chat shows them as drafts meanwhile; apps get the checked answer.
-- Web chat sends `task_plan: true`, `planning_mode: "on"` and `verify_answers: true` for planned replies. With Off, it sends `task_plan: false` and `planning_mode: "off"`. Existing `plan` and `plan_tools` fields remain available. Structured `steps` include IDs and dependencies. Tool events include step IDs, elapsed milliseconds and result counts. Expand a step in chat for evidence.
+- Web chat, Chat Completions and Ollama plan new answers even if a client omits the planning fields or sends `task_plan: false`, `planning_mode: "off"` or `verify_answers: false`. Responses plans new answers automatically using its standard request fields.
+- Standard OpenAI and Ollama clients receive the answer in the usual format. Include `planning_mode: "on"` in a streaming Chat Completions request to see `plan`, `plan_tools` and structured `steps` with IDs and dependencies. Tool events then include step IDs, elapsed milliseconds and result counts. In web chat, expand a step for evidence.
 
 ## Measure quality
 
-Open **Settings → Usage** as an admin for the live table. The table groups planned replies under On and direct replies under Off. Each column uses the latest 128 samples and resets on restart. Samples contain only numeric measurements and outcomes. An extra review still counts under On. Completion counts finished replies without outstanding checks. Corrections count accepted text repairs per attempt. Evidence flags are warnings per checked reply. First token measures the first visible draft or answer. First draft measures web drafts only. First final text measures the delivered answer on either interface. All three include queueing and exclude thinking text. The table shows medians and the 95th percentile (p95) for final text and total time. Planning time includes planner passes in the streamed request and excludes a separate interactive preview.
+Open **Settings → Usage** as an admin for the live table. The table covers the latest 128 streamed plans from web chat and Chat Completions and resets on restart. Samples contain only numeric measurements and outcomes. An extra review counts as part of the same reply. Completion counts finished replies without outstanding checks. Corrections count accepted text repairs per attempt. Evidence flags are warnings per checked reply. First token measures the first visible draft or answer. First draft measures web drafts only. First final text measures the delivered answer on either interface. All three include queueing and exclude thinking text. The table shows medians and the 95th percentile (p95) for final text and total time. Planning time includes planner passes in the streamed request.
 
 For a matched accuracy comparison, run this against an idle local server.
 
@@ -51,9 +47,9 @@ For a matched accuracy comparison, run this against an idle local server.
 python tools/benchmark_plans.py --output plans.json
 ```
 
-For comparison with earlier releases, the benchmark uses the four legacy API strategies. It sends 112 English and Vietnamese prompts per strategy (448 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, initial and final modes, escalation, review status, generated tokens, median and p95 timings. Use `--web-chat` to measure draft latency, `--json-cases` for the 18 JSON cases, or `--comparison-cases` for 14 short comparison and control prompts. Duplicate JSON keys fail scoring. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
+The benchmark compares Auto, Standard and Deep. It sends 112 English and Vietnamese prompts per strategy (336 requests), rotating the order. Use --quick for the original eight prompts or --modes auto to evaluate just Auto. It checks fixed targets across paired tasks including exact copying, arithmetic, unit conversion, JSON types, percentage changes, corrections, filtering, missing fields and Unicode. The JSON report includes each synthetic answer, initial and final modes, escalation, review status, generated tokens, median and p95 timings. Use `--web-chat` to measure draft latency, `--json-cases` for the 18 JSON cases, or `--comparison-cases` for 14 short comparison and control prompts. Duplicate JSON keys fail scoring. It uses normal inference capacity and usage counters. This small suite measures specific tasks and cannot estimate general model accuracy.
 
-### Answer plan On scenarios
+### Answer plan scenarios
 
 Run `python -m pytest -q tests/test_plan_scenarios.py` for deterministic checks. These use scripted model replies and search results, real local tool handlers, a temporary document index and a streaming HTTP test.
 
@@ -75,7 +71,7 @@ Score `passed: null` rows against their rubric and the recorded evidence. Check 
 
 For repeatable timing comparisons, add `--record-web search.json` to the live web command. Use `--replay-web search.json` with a different output file for each subsequent run. This replaces the search provider response for the same case and exact queries. Planning, dispatch, citation checks and other tools still run. A new query fails the replay. Keep the capture local since it contains search queries and page excerpts. Time fresh searches separately. To compare revisions, keep the model, seed, threads, time budget and input order fixed and alternate which revision runs first over at least three pairs.
 
-### 1,000 additional Answer Plan On scenarios
+### 1,000 additional Answer Plan scenarios
 
 `tools.plan_challenge` exercises new requests in English, Vietnamese and mixed language. Each case supplies an independent expected value or a review rubric. The inventory rejects duplicate names and prompts after normalizing Unicode, whitespace and case, including matches to the 200 earlier prompts. Related prompts can still share a task or dataset. This is a development benchmark.
 
@@ -138,7 +134,7 @@ The original 200 used a 1,200-second per-request budget throughout. One conversi
 
 ### Tool-free JSON requests
 
-With Answer plan On, the server builds plan labels locally for an explicit JSON request when it selects a standard review with verification enabled and no tools. The legacy Auto API strategy also uses this optimization. Previews, approvals and resumes keep their existing paths. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.
+The server builds plan labels locally for an explicit JSON request when it selects a standard review with verification enabled and no tools. The legacy Auto API strategy also uses this optimization. Resuming uses the saved plan. Set `LLM_LOCAL_JSON_PLANS=0` before starting the server to restore the model planner.
 
 For a direct final instruction that names the fields of one object, the local engine can constrain the answer as it writes. Give each field a simple scalar type to constrain both keys and types. With untyped or nested fields the engine uses JSON object mode. The reviewer still checks the result. It can escalate and attempt a correction if a check fails.
 
@@ -181,11 +177,15 @@ The web draft started a little later at the median. Avoiding a second model call
 
 ## Long answers
 
-With Answer plan On, the server automatically continues a reply that reaches the per-call output limit until the model signals that it has finished. There is no default limit on the number of continuations.
+In web chat, the server automatically continues a reply that reaches the per-call output limit until the model signals that it has finished. There is no default limit on the number of continuations.
 
-During a continuation the chat shows **Continuing the answer…**. The server sends the visible draft back to the writer, with tools and thinking disabled. If thinking used the whole first segment, the writer can start again with thinking off. When verification is enabled, it runs on the joined answer after the model finishes.
+During a continuation the chat shows **Continuing the answer…**. The server sends the visible draft back to the writer, with tools and thinking disabled. If thinking used the whole first segment, the writer can start again with thinking off. The server checks the joined answer after the model finishes.
 
-For streaming API requests, use `task_plan: true` with `planning_mode: "on"`. Omit `plan_continuations` or send `null` for automatic completion. A positive integer caps extra calls across the plan. Zero disables them. Each call respects `max_tokens` or `max_completion_tokens`. Use `plan_tokens` for a single limit across the entire plan. All calls count toward usage, time and quota limits.
+If the conversation already ends with an assistant text prefix, the writer receives that prefix and the growing draft in one assistant message. The response contains only the newly generated text. Supplying a prefix still requires an Answer Plan unless the server verifies a genuine continuation.
+
+Standard OpenAI and Ollama requests stop at the output limit. When the writer runs out of tokens, Chat Completions reports `finish_reason: "length"`, Responses reports `status: "incomplete"` and Ollama reports `done_reason: "length"`. All model calls, including planning and review, count toward usage, time and quota limits.
+
+For Chat Completions with `planning_mode: "on"`, omit `plan_continuations` or send `null` for automatic completion. A positive integer caps extra calls across the plan. Zero disables them. Each call respects `max_tokens` or `max_completion_tokens`. Use `plan_tokens` for a single limit across the entire plan.
 
 Direct replies, client tool calls and engine-enforced JSON formats skip automatic continuation. The server stops if the draft no longer fits the context, the model stalls or repeats a cycle, or a budget prevents further writing. An unfinished answer keeps its `length` finish reason. You can stop generation at any time.
 
@@ -197,19 +197,19 @@ Only the latest reply can resume. If you try to send a follow-up while a reply i
 
 Collapse the plan to see the current step and the number of finished steps. If you scroll past a running plan, its progress appears above the message box. Select the step to return to the plan. The down arrow takes you back to the latest text.
 
-When recovery is enabled, use **Pause plan** in the plan or **Pause** above the message box to stop generation and release the inference slot. Expand a step to see its completion criterion and actions. Use **Resume plan** on the latest reply after stopping or reopening a chat. If planning is off, choose **Turn on Answer plan** first. A restart never triggers an unattended tool call.
+When recovery is enabled, use **Pause plan** in the plan or **Pause** above the message box to stop generation and release the inference slot. Expand a step to see its completion criterion and results. Use **Resume plan** on the latest reply after stopping or reopening a chat. A restart never triggers an unattended tool call.
 
-- **Cancel step** skips a tool step that is running or waiting. It stays cancelled when the plan resumes, and steps that depend on it stay blocked. Resuming runs failed lookups and calculations again and regenerates the answer and its verification.
-- If the server reports an expired plan, changed inputs or an unavailable tool, chat keeps the partial reply and explains why recovery failed. Choose **Edit request** to revise the question or **Start new plan** to confirm a fresh request. Check any files already created first. A fresh request follows the current approval setting.
+- Pause, resume and stop apply to the whole reply. When you resume, the server reuses valid results, retries failed lookups and calculations, and regenerates the answer and its verification.
+- If the server reports an expired plan, changed inputs or an unavailable tool, chat keeps the partial reply and explains why recovery failed. Choose **Edit request** to revise the question or **Start new plan** to confirm a fresh request. Check any files already created first.
 - A tool already running may finish after a stop. File writes and unknown plugins are marked before dispatch. If interrupted they cannot be replayed by recovery. Check downloads before starting another request.
 - Web chat saves recovery checkpoints automatically unless you previously turned recovery off in this browser. The server stores step labels, tool events and bounded tool results in plan-checkpoints.db beside stats.db. It keeps the latest 32 checkpoints per account. Entries expire after 24 hours and are removed on the next database access. This is independent of chat history. The checkpoint excludes raw messages and private reasoning. An input fingerprint, account and current tool permissions guard reuse. Changed files, conversation, profile or access may require a fresh plan.
 - Search evidence older than five minutes refreshes on resume. The clock always refreshes. Completed exports are checked for availability. Deterministic calculator and unit results have a separate five-minute in-memory cache, scoped by account, model, task type and exact arguments. Resumed plans and repeated attempts bypass it.
-- Web chat ignores old per-plan time and token limits. Per-call limits still apply. API clients can set `plan_seconds` to limit worker time after queue admission and `plan_tokens` to cap generated tokens across planning, tool rounds, writing, continuations and review. Each resume has a fresh budget. The interactive preview is separate.
-- API clients can set plan_checkpoint to true on a streaming planned request. Save plan_id from the plan event. Resend the same input with its selected standard or deep mode and resume_plan containing id and action (resume or cancel). To cancel, include the step's id as step. Do not resubmit approved_plan with resume_plan.
+- Web chat ignores old per-plan time and token limits. Per-call limits still apply. API clients can set `plan_seconds` to limit worker time after queue admission and `plan_tokens` to cap generated tokens across planning, tool rounds, writing, continuations and review. Each resume has a fresh budget.
+- API clients can set `plan_checkpoint: true` on a streaming planned request. Save the `plan_id` from the plan event. To resume, send the same input with its selected Standard or Deep mode and `resume_plan: {"id": "<plan_id>"}`. The server restores the steps from the checkpoint.
 
 ## Feedback and evidence
 
-With planning enabled, the server uses the last 32 outcomes for the same account, model and task category. After at least five standard reviews, fewer than 70% clean completions can trigger a trial of deeper review. After three such trials, the deeper review must perform better for that escalation to continue. Comparable lookup histories prioritize the more reliable tool, breaking ties by time. An estimate appears after three successful runs in a category and mode. These local, bounded statistics reset when the process restarts.
+The server uses the last 32 outcomes for the same account, model and task category. After at least five standard reviews, fewer than 70% clean completions can trigger a trial of deeper review. After three such trials, the deeper review must perform better for that escalation to continue. Comparable lookup histories prioritize the more reliable tool, breaking ties by time. An estimate appears after three successful runs in a category and mode. These local, bounded statistics reset when the process restarts.
 
 Expand the check step to review individual citation matches, possible contradictions, conflicting values, missing requested parts and confidence in the available evidence. Matching words, numbers and units cannot establish truth. These checks can miss paraphrases, indirect claims and complex calculations. File checks confirm ownership, presence and size and look for expected Office package entries.
 

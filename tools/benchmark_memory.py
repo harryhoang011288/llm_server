@@ -1,9 +1,10 @@
 """Exercise the actual web client's long-chat compaction on an isolated local server.
 
 Run first against the reference version, then give its JSON to --baseline.
-Chat writes are intercepted. Model requests still count toward server usage.
+The benchmark creates temporary chats. Model requests count toward server usage.
 """
 import argparse
+from contextlib import ExitStack
 import json
 import os
 import re
@@ -65,29 +66,30 @@ def run(port):
 
     url = f"http://127.0.0.1:{port}"
     rows, durations, summaries = [], [], []
-    with httpx.Client(base_url=url, trust_env=False, timeout=300) as client, sync_playwright() as pw:
+    with httpx.Client(base_url=url, trust_env=False, timeout=300) as client, sync_playwright() as pw, ExitStack() as chats:
         health = client.get("/health").raise_for_status().json()
         if health["status"] != "ok" or health["model"] == "echo" or (health["ctx"] or 0) < 4096:
             raise ValueError("Use a ready instruction model with at least 4096 context tokens")
         browser = pw.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM") or None)
         page = browser.new_page(service_workers="block")
         page.set_default_timeout(300000)
-        page.route("**/api/chats**", lambda route: route.fulfill(json={"chats": [], "folders": []}))
 
         def count(response):
-            if response.request.headers.get("x-purpose") == "summary":
+            if response.url.endswith("/summary") or response.request.headers.get("x-purpose") == "summary":
                 summaries.append(response.status)
 
         page.on("response", count)
         page.goto(url)
         page.wait_for_function("!!current && !!info.ctx")
         for lang, fields, updates in SCENARIOS:
-            page.evaluate("() => { newChat(); info.ctx = 4096; }")
+            cid = page.evaluate("() => { newChat(); info.ctx = 4096; return current.id; }")
+            chats.callback(client.delete, "/app/v1/conversations/" + cid)
             for phase in range(2):
                 start = time.monotonic()
                 memory = page.evaluate("""async messages => {
                     if (current.messages.length) current.messages.pop();
                     current.messages.push(...messages, {role:'user', text:'OK'});
+                    await save(current);
                     const before = current.memory?.upto || 0;
                     await ensureMemory(current, new AbortController().signal);
                     if (!(current.memory?.upto > before)) throw Error('Missing compaction');

@@ -9,6 +9,7 @@ import httpx
 from .builtin_tools import calculate
 from .office_intent import action_text
 from .plan_choices import clean_label
+from .plan_facts import fact_question, one_word_request, single_word, stated_value
 from .plan_output import numbered_bullets
 from .plan_evidence import converted_answer, evidence_report
 from .plan_requirements import format_validator, requirements, strict_json, web_intent
@@ -86,11 +87,18 @@ def clarification(prompt):
                 else "Bạn muốn đổi sang đơn vị nào?")
 
 
+UNVERIFIED_FACT = "No sources were retrieved to verify this factual answer."
+_ONE_WORD = "The answer should contain exactly one word."
+
+
 class AnswerCheck:
     def __init__(self, prompt, calculator, response_format=None):
         self.response_format = response_format if (response_format or {}).get("type") != "text" else None
         self.validate = format_validator(self.response_format)
         self.prompt = prompt if isinstance(prompt, str) else ""
+        self.fact = fact_question(self.prompt)
+        self.one_word = bool(self.fact and not self.response_format and one_word_request(self.prompt))
+        self.retry_fact = False
         self.requirements = requirements(self.prompt)
         self.expected = arithmetic(prompt) if calculator else None
         self.percentage = percentage_target(self.prompt)
@@ -149,9 +157,14 @@ class AnswerCheck:
             self.looked = True
             for row in event.get("results") or []:
                 self.sources[row["n"]] = row.get("passage", "")
+            if self.one_word:
+                # A bare answer has no room for a citation. Only project it
+                # when every retrieved passage states the same exact value.
+                values = {stated_value(self.fact, passage) for passage in self.sources.values()}
+                self.projection = values.pop() if len(values) == 1 else None
 
     def format_requested(self):
-        return (self.response_format or self.choices or self.ranking is not None or self.percentage is not None
+        return (self.response_format or self.one_word or self.choices or self.ranking is not None or self.percentage is not None
                 or self.units or self.unit_number or self.requirements.parts
                 or re.search(r"\b(json|bullets?|gạch đầu dòng|sections?|mục|headings?|tiêu đề|"
                              r"cite|trích dẫn|sources?|nguồn|in vietnamese|in english|bằng tiếng)\b", self.prompt, re.I))
@@ -176,8 +189,16 @@ class AnswerCheck:
         if self.normalize_bullets and self.requirements.bullets and len(text) <= 12000:
             return numbered_bullets(visible_answer(text), self.requirements.bullets)
 
+    def sourced_word(self, budget):
+        if self.one_word and self.projection and len(self.projection.encode()) <= budget:
+            return single_word(self.projection)
+
     def needs_review(self, text):
-        return any(not n.startswith(("Calculator result:", "Calculation mismatch.", "Percentage mismatch.", "Ranking mismatch.")) for n in self.report(self.bullet_repair(text) or text))
+        # Another model audit cannot supply missing evidence. Handle a
+        # one-word correction separately, without escalating just for format.
+        return any(n not in (UNVERIFIED_FACT, _ONE_WORD) and not n.startswith(
+            ("Calculator result:", "Calculation mismatch.", "Percentage mismatch.", "Ranking mismatch."))
+            for n in self.report(self.bullet_repair(text) or text))
 
     def report(self, draft=None):
         if (draft is None and self.remaining < 0) or (draft is not None and len(draft) > 48000):
@@ -186,6 +207,8 @@ class AnswerCheck:
         if "<think>" in text:
             return []
         notes = []
+        if self.one_word and not single_word(text):
+            notes.append(_ONE_WORD)
         if self.choices and not clean_label(self.choices, text):
             notes.append("Use just one of the requested labels: " + ", ".join(self.choices) + ".")
         if not self.conforms(text):
@@ -230,9 +253,14 @@ class AnswerCheck:
         if not self.looked:
             if web_intent(prompt) == "required" or re.search(r"\b(?:cite (?:your |the )?sources|trích dẫn nguồn)\b", prompt):
                 notes.append("No sources were retrieved for the requested lookup.")
+            elif (self.fact and not self.completed_tools and self.expected is None
+                  and self.percentage is None and self.ranking is None and not self.choices):
+                notes.append(UNVERIFIED_FACT)
             return notes
         if not self.sources:
             return notes + ["No sources were retrieved. Check factual claims independently."]
+        if self.one_word and text.strip() != self.projection:
+            notes.append("Evidence flag for a claim (no unambiguous one-word answer in the sources).")
         for values in self.conflicts():
             if any(f"[{n}]" not in text or not re.search(r"(?<!\d)" + re.escape(v) + r"(?!\d)", text)
                    for n, v in values.items()):
@@ -351,7 +379,20 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
         repair = False
     if repair and visible and len(visible) <= 12000 and not cancel.is_set():
         clean = clean_label(check.choices, visible) or check.bullet_repair(visible) or visible
-        if check.expected is not None and any(n.startswith("Calculation mismatch.") for n in warnings):
+        if check.one_word:
+            if value := check.sourced_word(budget):
+                clean = value
+            elif (_ONE_WORD in warnings and check.retry_fact and not check.looked and not check.completed_tools
+                  and getattr(backend, "remaining", None) != 0):
+                # Ask the underlying question once without the answer or
+                # formatting cue. A second model output is never a source.
+                attempted = True
+                yield {"stage": "correcting"}
+                cue = "Trả lời bằng một câu ngắn." if re.search(r"[đăâêôơưạ-ỹ]", check.fact, re.I) else "Answer in one short sentence."
+                answer = _generate(backend, cancel, [{"role": "user", "content": check.fact + "?\n" + cue}],
+                                   min(budget, 64), charge)
+                clean = single_word(answer) or stated_value(check.fact, answer) or visible
+        elif check.expected is not None and any(n.startswith("Calculation mismatch.") for n in warnings):
             clean = check.expected
         elif check.ranking and any(n.startswith("Ranking mismatch.") for n in warnings):
             clean = check.ranking
@@ -362,7 +403,8 @@ def check_answer(check, backend, cancel, draft, deep, messages, budget, charge, 
             if fence:
                 clean = fence[1]
         if clean != visible and not check.needs_review(clean):
-            yield {"stage": "correcting"}
+            if not attempted:
+                yield {"stage": "correcting"}
             draft = visible = clean
             warnings = check.report(draft)
             attempted = corrected = True

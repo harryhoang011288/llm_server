@@ -75,7 +75,7 @@ def result_title(question, name):
 
 
 def describe(step, operation, tools):
-    """Only display metadata. Approval is still matched to the original ordered stages."""
+    """Expose display metadata for the server-selected operation."""
     if operation not in tools:
         return step
     tool = tools[operation]

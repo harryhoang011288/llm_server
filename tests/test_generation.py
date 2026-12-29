@@ -6,7 +6,7 @@ import time
 import httpx
 import pytest
 
-from conftest import FAKE_ENGINE
+from conftest import FAKE_ENGINE, saved_summary
 from llmserver.scheduler import QueueFull, Scheduler
 
 
@@ -199,6 +199,8 @@ def test_simultaneous_member_requests_share_the_last_message(make_server):
     user = s.post("/api/users", json={"username": "writer", "password": "writer-test-123",
                                       "limits": {"messages_per_day": 1}}).raise_for_status().json()
     key = s.post("/api/keys", json={"name": "writer", "user": user["id"]}).json()["key"]
+    with s.remote(headers={"X-API-Key": key}) as member:
+        summary_path, summary_body = saved_summary(member)
 
     async def run():
         async with httpx.AsyncClient(base_url=s.url, headers={"X-API-Key": key}) as client:
@@ -206,7 +208,7 @@ def test_simultaneous_member_requests_share_the_last_message(make_server):
             path = "/v1/chat/completions"
             assert (await client.post(path, json={**body, "tool_choice": "invalid"})).status_code == 400
             # Only two free summaries before the first message, even with a queued request.
-            summaries = await asyncio.gather(*(client.post(path, json=body, headers={"X-Purpose": "summary"})
+            summaries = await asyncio.gather(*(client.post(summary_path, json=summary_body)
                                                for _ in range(3)))
             assert sorted(r.status_code for r in summaries) == [200, 200, 429]
             results = await asyncio.gather(client.post(path, json=body), client.post("/api/chat", json=body))

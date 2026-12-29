@@ -1,11 +1,10 @@
-"""Planning policy, preview isolation, evidence handling and bounded repairs."""
+"""Planning policy, server-managed steps, evidence handling and bounded repairs."""
 import json
 import threading
 
 import pytest
 
-from llmserver.planning import PlanOptions, approved_steps, choose_mode, plan_frame
-from llmserver.tool_contract import ToolProtocolError
+from llmserver.planning import PlanOptions, choose_mode, plan_frame
 from llmserver.tool_loop import stream_with_tools
 from llmserver.tools import Tool
 from llmserver.verification import AnswerCheck
@@ -54,29 +53,17 @@ def test_auto(prompt, mode):
         assert choose_mode(messages(prompt), override) == override
 
 
-def test_preview_and_approval():
+def test_plan_is_filtered_before_execution():
     calls = []
     tool = Tool("sample-tool", "Example", None, lambda *args: calls.append(1))
     script = Script('["[prepare] Assess", "[sample-tool] Lookup", "[evil] Ignore", "[answer] Report"]')
-    events = list(stream_with_tools(script, messages("Compare"), threading.Event(), server_tools=[tool],
-                                   task_plan=PlanOptions("standard", preview=True)))
+    stream = stream_with_tools(script, messages("Compare"), threading.Event(), server_tools=[tool],
+                               task_plan=PlanOptions("standard"))
+    plan = next(stream)
     assert len(script.calls) == 1 and not calls and "tools" not in script.calls[0][1]
-    assert events[0]["available"] == ["sample-tool"]
-    assert plan_frame(events[0]["plan"])["plan_tools"] == ["prepare", "sample-tool", "answer", "verify"]
-    edited = approved_steps([{"label": "Write three lines", "tool": "answer"}, {"label":"Check", "tool":"verify"}])
-    script = Script("Answer")
-    events = list(stream_with_tools(script, messages("Compare"), threading.Event(), server_tools=[tool], web=True,
-                                   task_plan=PlanOptions("standard", approved=edited)))
-    assert not calls and len(script.calls) == 1 and "tools" not in script.calls[0][1]
-    assert "Write three lines" in script.calls[0][0][-1]["content"]
-    assert events[0]["plan"] == list(edited)
-    with pytest.raises(ToolProtocolError):
-        list(stream_with_tools(script, messages("Compare"), threading.Event(),
-                               task_plan=PlanOptions("standard", approved=("[bogus] Unavailable", *edited))))
-    for invalid in ([], [{"tool":"answer", "label":"<b>"}], [{"tool":"prepare","label":"only"}],
-                    [{"tool":"answer", "label":"X"}] * 2, [{"tool":"answer", "label":"a\nb"}]):
-        with pytest.raises(ValueError):
-            approved_steps(invalid)
+    assert "available" not in plan
+    assert plan_frame(plan["plan"])["plan_tools"] == ["prepare", "sample-tool", "answer", "verify"]
+    stream.close()
 
 
 def test_success_does_not_replan(monkeypatch):
@@ -216,7 +203,7 @@ def test_retry_after_incomplete_result():
     assert events[-2]["assessment"]["state"] == "done"
 
 
-def test_on_always_plans_and_off_never_plans(make_server):
+def test_plan_switches_cannot_disable_planning(make_server):
     from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     options = dict(verify_answers=True, plan_checkpoint=True)
@@ -233,17 +220,23 @@ def test_on_always_plans_and_off_never_plans(make_server):
     assert next(e["planning_mode"] for e in events if "planning_mode" in e) == "deep"
     assert any(e.get("plan") for e in events)
 
-    for mode, enabled in (("off", False), ("off", True), ("on", False)):
+    old_options = ({"planning_mode": "off"}, {"task_plan": False}, {"task_plan": True},
+                   {"planning_mode": "off", "task_plan": True}, {"planning_mode": "on", "task_plan": False},
+                   {"planning_mode": "fast", "task_plan": False}, {"planning_mode": "auto"})
+    for flags in old_options:
         previous = len(server.engine_requests())
-        answer, events = server.stream(prompt, planning_mode=mode, task_plan=enabled, **options)
+        answer, events = server.stream("Hello", verify_answers=False, **flags)
         assert answer and len(server.engine_requests()) == previous + 1
-        assert not any(set(e) & {"plan", "plan_id", "planning_mode", "specialist", "assessment"} for e in events)
-    assert server.chat(prompt, planning_mode="off", task_plan=True, plan_preview=True).status_code == 400
+        assert next(e["planning_mode"] for e in events if "planning_mode" in e) == "standard"
+        assert next(e["plan_tools"] for e in events if "plan" in e) == ["answer", "verify"]
+        assert any(e.get("assessment") for e in events)
+    assert server.chat(prompt, planning_mode="off", task_plan=True, plan_preview=True).status_code == 422
     stats = server.get("/api/monitor").json()["planning"]
-    assert stats["on"]["requests"] == stats["off"]["requests"] == 3
+    assert stats["on"]["requests"] == len(old_options) + 3
+    assert stats["off"]["requests"] == stats["fast"]["requests"] == 0
 
 
-def test_on_preserves_native_writer_and_off_preserves_web_exclusion(make_server):
+def test_automatic_planning_preserves_native_writer_and_web_exclusion(make_server):
     from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     server.stream("Return JSON only with key total (integer).", planning_mode="on", verify_answers=True)
@@ -252,21 +245,34 @@ def test_on_preserves_native_writer_and_off_preserves_web_exclusion(make_server)
     assert "web_search" not in server.engine_requests()[-1]["tools"]
 
 
-def test_preview_http(make_server):
+def test_server_managed_plan_http(make_server):
     from conftest import FAKE_ENGINE
+    from llmserver.api_app import AppRequest, TurnRequest
+    from llmserver.api_chat import OpenAIChatRequest
+
+    for model in (OpenAIChatRequest, AppRequest, TurnRequest):
+        fields = model.model_json_schema()["properties"]
+        assert not {"plan_preview", "approved_plan", "require_approval", "task_plan"} & fields.keys()
+
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
-    opts = dict(task_plan=True, planning_mode="auto", web_search=True)
-    assert server.chat("news", plan_preview=True, stream=True, **opts).status_code == 400
+    opts = dict(task_plan=True, planning_mode="on", server_tools=True, verify_answers=True)
+    prompt = "Calculate 6*7"
+    for url in ("/v1/chat/completions", "/app/v1/chat/completions", "/app/v1/runs", "/app/v1/conversations/one/runs"):
+        body = {"message": prompt} if "/conversations/" in url else {"messages": messages(prompt)}
+        for flag in (dict(plan_preview=True, stream=False), dict(require_approval=True),
+                     dict(approved_plan=[dict(tool="answer", label="Answer differently")])):
+            response = server.post(url, json={**opts, **body, "stream": True, **flag})
+            assert response.status_code == 422 and "server manages answer plans" in response.text
+    assert not server.engine_requests() and not server.get("/app/v1/runs").json()["runs"]
+    assert server.get("/app/v1/conversations/one").status_code == 404
+    assert server.get("/health").json()["served"] == 0
     assert server.chat("hello", planning_mode="invalid").status_code == 422
-    data = server.chat("news", plan_preview=True, **opts).raise_for_status().json()
-    assert data["mode"] == "standard" and "web_search" in data["available"]
-    assert len(server.engine_requests()) == 1
-    answer, events = server.stream("news", approved_plan=[dict(tool="answer", label="Answer briefly")], **opts)
-    assert "Hello" in answer and not any(e.get("search") for e in events)
-    assert len(server.engine_requests()) == 2
-    answer, events = server.stream("hello", **opts)
-    assert "Hello" in answer and not any("plan" in e for e in events)
-    assert len(server.engine_requests()) == 3
+
+    answer, events = server.stream(prompt, **opts, plan_preview=False, approved_plan=None, require_approval=False)
+    assert "42" in answer and any(e.get("plan_tools") == ["calculator", "answer", "verify"] for e in events)
+    assert all("approved" not in e for e in events)
+    answer, events = server.stream("hello", task_plan=True, planning_mode="auto")
+    assert "Hello" in answer and any(e.get("plan_tools") == ["answer", "verify"] for e in events)
 
 
 def test_old_specialist_flag_is_ignored(make_server):

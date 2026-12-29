@@ -28,13 +28,13 @@ from .plan_units import request as unit_request
 from .plan_updates import updated_value
 from . import plan_dialog_rules, plan_dialog_state
 from .plan_reply_format import reply_format
-from .plan_requirements import requirements, set_bullets
+from .plan_requirements import requirements
 from .plan_documents import document_request
 from .plan_facts import fact_question
 from .plan_sources import note_time, web_request
 from .plan_checks import completion_issue, limitation
 from .plan_contracts import output_issue, plain_conversation
-from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
+from .planning import LocalPlan, PlanOptions, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer
 from .plan_execution import LOCAL, ExecutionPlan, independent, level, paired_lookup, timed_call
 from .plan_runtime import Budget, LimitReached
@@ -365,17 +365,6 @@ class Reply:
         self.describe_tools()
         if self.resuming:
             self.steps = self.checkpoint.restore(self.graph, {s["function"]["name"] for s in self.own})
-            self.bullets = self.checkpoint.bullets
-        elif self.approved:
-            try:
-                self.bullets = approved_count(self.approved, requirements(self.question_text).bullets)
-            except ValueError as exc:
-                raise ToolProtocolError(str(exc)) from exc
-            if self.bullets:
-                self.approved = tuple(set_bullets(s, self.bullets) if s.startswith(("[answer]", "[verify]"))
-                                      else s for s in self.approved)
-        if self.checkpoint:
-            self.checkpoint.bullets = self.bullets
         self.choose_checks()
         self.brief_model()
         if self.checkpoint:
@@ -422,8 +411,7 @@ class Reply:
         self.opts = {**opts, "template_kwargs": {**(opts.get("template_kwargs") or {}), "enable_thinking": False}}
         try:
             self.stats = {}
-            prompt = with_plan(prompt[:last + 1], self.steps if self.guided else [],
-                               bool(self.approved or self.resuming), self.bullets)
+            prompt = with_plan(prompt[:last + 1], self.steps if self.guided else [])
             _, draft = yield from self.generate(prompt, {}, hold, True, False)
         finally:
             self.opts = opts
@@ -442,14 +430,11 @@ class Reply:
     def read_request(self):
         """The plan's options, and which kinds of tools the request leaves open."""
         policy = self.policy = self.task_plan if isinstance(self.task_plan, PlanOptions) else None
-        self.preview = policy and policy.preview
         self.checkpoint = policy.checkpoint if policy else None
         self.resuming = bool(self.checkpoint and self.checkpoint.resume)
-        self.approved = policy.approved if policy else ()
         self.deep = bool(policy and policy.mode == "deep")
         self.question_text = request_text(self.messages) if policy else ""
         self.graph = ExecutionPlan() if policy else None
-        self.bullets = 0
         if policy:
             # One counter for the whole plan, including any tool recovery rounds.
             cap = policy.continuations
@@ -485,11 +470,11 @@ class Reply:
         messages, plugins = self.messages, self.plugins
         if (self.free_choice and messages and messages[-1]["role"] == "user"
                 and "convert_units" in plugins and plugins["convert_units"].source == "built-in"
-                and not self.preview and not self.cancel.is_set() and all(m["role"] == "system" for m in messages[:-1])):
+                and not self.cancel.is_set() and all(m["role"] == "system" for m in messages[:-1])):
             question = clarification(messages[-1].get("content"))
             if question:
                 return question
-        if self.policy and not self.preview and not self.resuming and not self.approved:
+        if self.policy and not self.policy.local_review and not self.resuming:
             return missing_input(self.question_text, self.ctx, messages)
         return None
 
@@ -576,7 +561,7 @@ class Reply:
             self.routing_messages = clarification_context(messages)
         # The engine reads the whole chat again when the tool list changes. A long chat keeps the full list, with
         # a hint in the last message instead. Questions about attached tables still get definitions made for them.
-        self.steady = (self.free_choice and not getattr(ctx, "files", ()) and not self.approved
+        self.steady = (self.free_choice and not getattr(ctx, "files", ())
                        and estimate_tokens(messages[:-1], {}) >= LONG_CHAT)
         self.fitting, self.withheld, self.hint = self.plugins, {}, ""
         if self.free_choice and len(self.plugins) > 1 and not self.direct:
@@ -597,11 +582,11 @@ class Reply:
         self.scope = self.table = None
         if auto_analysis and "analyze_table" in self.plugins:
             self.scope = analysis_scope(self.routing_messages, ctx)
-            if self.scope and self.scope.question and not self.preview:
+            if self.scope and self.scope.question:
                 return self.scope.question
-            if (self.policy and self.policy.auto and self.policy.verify and not self.preview and not self.resuming
+            if (self.policy and self.policy.auto and self.policy.verify and not self.resuming
                     and self.policy.mode in ("standard", "deep") and getattr(ctx, "files", ())
-                    and not self.approved and not self.thinking
+                    and not self.thinking
                     and not self.office and not self.kb_collections
                     and not self.opts.get("response_format") and not self.opts.get("stop")
                     and not getattr(ctx, "database_only", False) and self.plugins["analyze_table"] is analyzer
@@ -621,7 +606,7 @@ class Reply:
         self.document = self.web_request = self.web_math = None
         self.web_results = []
         if (not self.lookups or self.direct or not self.policy or not self.policy.auto or not self.policy.verify
-                or self.policy.mode not in ("standard", "deep") or self.preview or self.approved or self.resuming
+                or self.policy.mode not in ("standard", "deep") or self.policy.local_review or self.resuming
                 or not self.free_choice or self.thinking or self.office
                 or self.opts.get("response_format") or self.opts.get("stop") or self.ctx.files
                 or getattr(self.ctx, "database_only", False)
@@ -694,13 +679,6 @@ class Reply:
         own = [t.definition() for t in self.lookups.values()] + \
             [server_spec(t, [] if self.steady and t.requires != "database" else self.routing_messages,
                          self.ctx, self.scope, read_rows=isinstance(self.table, RowPlan)) for t in offered]
-        if self.approved:
-            allowed = set(plan_frame(self.approved)["plan_tools"]) - set(LOCAL)
-            if allowed - {t["function"]["name"] for t in own}:
-                raise ToolProtocolError("A selected tool is no longer available. Review the plan again.")
-            own = [t for t in own if t["function"]["name"] in allowed]
-            self.lookups = {name: tool for name, tool in self.lookups.items() if name in allowed}
-            self.plugins = {name: tool for name, tool in self.plugins.items() if name in allowed}
         self.own = own
         self.calculator = "calculator" in self.plugins and self.plugins["calculator"].source == "built-in"
 
@@ -716,15 +694,18 @@ class Reply:
                 and not self.thinking and not self.office and not self.opts.get("response_format")
                 and (fmt := requirements(self.question_text).writer_format())):
             self.opts["response_format"] = fmt
-        check = self.check = (AnswerCheck(set_bullets(self.question_text, self.bullets),
-                                          self.calculator, self.opts.get("response_format"))
-                              if policy and policy.verify and not self.preview else None)
+        check = self.check = (AnswerCheck(self.question_text, self.calculator, self.opts.get("response_format"))
+                              if policy and policy.verify else None)
+        if check and check.one_word:
+            check.retry_fact = (plain_turn(self.messages) and not policy.local_review and not self.direct
+                                and not self.resuming and not self.ctx.files and not self.opts.get("stop")
+                                and self.messages[-1]["content"].strip() == self.question_text)
         if check and policy.automatic_output(self.own or self.client_tools) and not self.opts.get("response_format"):
             check.normalize_bullets = plain_turn(self.messages) and not self.thinking
             if check.normalize_bullets and not self.direct and self.local_input():
                 check.choices = label_options(self.question_text)
         self.writing = None
-        if (check and policy.auto and not (self.direct or self.approved or self.resuming)
+        if (check and policy.auto and not (self.direct or policy.local_review or self.resuming)
                 and policy.continuations is None and not check.choices and self.free_choice and not self.own
                 and not self.thinking and not getattr(self.ctx, "database_only", False)
                 and not self.opts.get("response_format") and not self.opts.get("stop") and not self.office
@@ -741,7 +722,7 @@ class Reply:
                 self.short = None
         if self.short or self.writing or self.opts.get("response_format"):
             self.reply_format = None
-        if (check and not self.direct and self.free_choice and not self.approved and not self.resuming
+        if (check and not self.direct and self.free_choice and not self.resuming
                 and not self.ctx.files and not check.response_format and plain_turn(self.messages)):
             check.ranking = label_target(self.question_text)
         if check and self.deep:
@@ -846,14 +827,14 @@ class Reply:
             if getattr(self.lookups.get(name), "whole", False) or getattr(self.plugins.get(name), "source", "") == "documents":
                 schemas[name] = any_name(schemas[name])
         if self.task_plan and not self.resuming and (
-                not self.policy or not rnd or (self.gap and not self.approved and not self.revised)):
+                not self.policy or not rnd or (self.gap and not self.revised)):
             if (yield from self.plan(rnd, offer)) == STOP:
                 return STOP
         if self.cancel.is_set():
             return STOP
         if not rnd and self.web_math:
             return (yield from self.compute_web(schemas))
-        if self.sql and not rnd and not self.resuming and not self.approved and sql_turn.TOOL in schemas:
+        if self.sql and not rnd and not self.resuming and sql_turn.TOOL in schemas:
             if follow := self.sql.followup():
                 yield from self.bound_calls(0, sql_turn.TOOL, schemas, follow)
                 return (yield from self.after_sql())
@@ -894,15 +875,20 @@ class Reply:
         # Hold only drafts that may need replacement. Ordinary Standard replies keep streaming.
         # {"draft": ...} shows a held draft as it's written. The checked answer follows as normal text.
         check = self.check
-        hold = bool(check and (self.short or self.deep or self.reply_format or self.table or self.web_math
-                               or self.graph.missing() or check.looked or check.expected is not None
-                               or check.format_requested()))
+        hold = bool(check and not self.policy.local_review and (
+            self.short or self.deep or self.reply_format or self.table or self.web_math
+            or self.graph.missing() or check.looked or check.expected is not None or check.format_requested()))
         if self.writing:
             # No tools or replacement passes. A visible prefix survives a deadline and is never replayed.
             hold = False
         if self.resuming:
             self.steps = [f"[{s.tool}] {s.label}" for s in self.graph.steps if s.state == "pending"]
-        prompt = with_plan(view, self.steps if self.guided else [], bool(self.approved or self.resuming), self.bullets)
+        prompt = with_plan(view, self.steps if self.guided else [])
+        # A bare empty prefill has no text to continue. Starting a fresh
+        # assistant turn also lets the engine apply its normal chat template.
+        if (self.policy and len(prompt) >= 2 and prompt[-2]["role"] == "user"
+                and prompt[-1] == {"role": "assistant", "content": ""}):
+            prompt = prompt[:-1]
         if self.writing:
             prompt = self.writing.guide(prompt)
             self.writing.start()
@@ -998,20 +984,18 @@ class Reply:
     def ready(self, offer):
         """The tools whose turn it is in the plan, the most promising first."""
         ready = [t for t in offer if self.graph.ready(t["function"]["name"])]
-        if not self.approved and not self.resuming and self.policy.scores:
+        if not self.resuming and self.policy.scores:
             priority = [s.tool for s in self.graph.steps if s.state == "pending"]
             ready.sort(key=lambda t: priority.index(t["function"]["name"]) if t["function"]["name"] in priority
                        else len(priority))
         return ready
 
     def plan(self, rnd, offer):
-        """Writes or revises the plan. A preview ends here."""
+        """Writes or revises the plan."""
         policy, start = self.policy, perf_counter()
         available = [n for n in (t["function"]["name"] for t in offer)
                      if n not in self.withheld and (n not in self.plugins or n in self.fitting)]
-        if self.approved:
-            proposed, cost = list(self.approved), {}
-        elif not rnd and self.web_math:
+        if not rnd and self.web_math:
             proposed, cost = self.web_math.plan(), {}
         elif not rnd and self.writing:
             proposed, cost = self.writing.plan(), {}
@@ -1023,7 +1007,8 @@ class Reply:
             labels = (("Đọc bảng đã chọn", "Đọc bảng thứ hai") if vi else
                       ("Read the selected table", "Read the second table"))
             proposed, cost = ["[analyze_table] " + label for label in labels[:len(self.table.calls)]], {}
-        elif policy and not rnd and (self.direct or policy.local_simple or policy.local_json_plan(self.question_text, offer)):
+        elif policy and (policy.local_review or not rnd and (
+                self.direct or policy.local_simple or policy.local_json_plan(self.question_text, offer))):
             # Local steps do not need model-generated labels or instructions for the writer.
             proposed, cost = [], {}
         elif policy and self.calculator and arithmetic(self.question_text) is not None:
@@ -1033,18 +1018,13 @@ class Reply:
                                              self.deep)
         # The server already selected these reads. Keep UI labels out of the evidence.
         self.guided = bool(proposed) and not (self.table or self.web_math)
-        if policy and not self.approved:
+        if policy:
             proposed = policy.normalize(proposed, available, self.question_text, self.calculator, self.gap, self.direct)
             self.revised = bool(rnd)
         self.charge(cost)
         if self.cancel.is_set():
             return STOP
         self.plan_ms += round(1000 * (perf_counter() - start), 1)
-        if self.preview:
-            yield {"plan": proposed, "available": available, "steps": self.graph.revise(proposed),
-                   "bullets": requirements(self.question_text).bullets}
-            yield {"finish_reason": "stop", "usage": self.total}
-            return STOP
         if proposed and (proposed != self.steps or (self.graph and self.gap)):
             self.steps = proposed
             metadata = {"steps": self.graph.revise(proposed), "planning_ms": self.plan_ms} if self.graph else {}
@@ -1179,7 +1159,7 @@ class Reply:
             # for a write, and never replay a dispatched writer or plugin.
             if (missing and not fallback and not self.targeted and rnd + 1 < TOOL_ROUNDS and self.made_calls < TOOL_CALLS
                     and not self.cancel.is_set()):
-                file_requested = self.approved or any(w.startswith("No generated") for w in self.check.report(text))
+                file_requested = any(w.startswith("No generated") for w in self.check.report(text))
                 self.focus = self.graph.recovery_target(schemas, file_requested)
             if self.focus:
                 self.targeted = True
@@ -1405,12 +1385,15 @@ class Reply:
             # The answer already missed the local contract. No model review can repair streamed text.
             deep = False
             unresolved = "insufficient"
+        budget = self.opts.get("max_tokens") or 4096
+        # Decide whether to escalate on the exact value a local correction
+        # can publish, before asking a model to audit a discarded draft.
         escalate = bool(not self.retried and not unresolved and self.policy.auto and hold and not deep and
-                        (missing or check.conflicts() or check.needs_review(text)))
+                        (missing or check.conflicts() or check.needs_review(check.sourced_word(budget) or text)))
         if escalate:
             yield {"stage": "escalating", "planning_mode": "deep"}
         text, report = yield from check_answer(
-            check, self.backend, self.cancel, text, deep or escalate, prompt, self.opts.get("max_tokens") or 4096,
+            check, self.backend, self.cancel, text, deep or escalate, prompt, budget,
             self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved and not self.retried)
         if hold and not local and self.guard_results() and (self.copied_results(text) or
                 self.web_math and self.web_math.unsupported_number(visible_answer(text), check)):
@@ -1453,7 +1436,7 @@ class Reply:
                                      self.ctx.files, check.sources, check.results)
             if self.reply_format and self.reply_format.render(visible_answer(text)) != visible_answer(text):
                 issue = "The answer does not match the requested output format."
-            if (not issue and not self.client_tools and not self.approved and not self.resuming
+            if (not issue and not self.client_tools and not self.resuming
                     and not self.opts.get("response_format") and not self.opts.get("stop") and not self.thinking
                     and plain_conversation(self.messages, self.question_text)):
                 issue = output_issue(self.question_text, visible_answer(text), check.actions)
@@ -1609,7 +1592,7 @@ class Reply:
             step.coverage = event["coverage"]
             if step.state == "partial":
                 content = content.rsplit("\n\nPart ", 1)[0]
-        if (self.policy.auto and self.free_choice and not (self.approved or self.resuming)
+        if (self.policy.auto and self.free_choice and not self.resuming
                 and event["kind"] == "web" and step.state == "done" and alone):
             # One web_search may run two independent queries. Keep a single source list.
             other = paired_lookup(self.graph, step, plan_queries(args, self.ctx.now(), self.ctx.user_text), event["results"])

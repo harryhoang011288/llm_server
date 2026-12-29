@@ -99,12 +99,11 @@ class Checkpoint:
         self.scope = fingerprint([messages, sorted(files), sorted(collections)])
         self.records = {}
         self.locked = set()
-        self.cancelled = set()
+        self.cancelled = set()  # Honor skipped actions from checkpoints saved by earlier versions.
         self.graph = None
-        self.bullets = 0
 
     def save(self):
-        self.store.save(self.token, self.owner, dict(scope=self.scope, bullets=self.bullets, dependency=self.graph.dependency,
+        self.store.save(self.token, self.owner, dict(scope=self.scope, dependency=self.graph.dependency,
                         steps=[asdict(s) for s in self.graph.steps], locked=sorted(self.locked),
                         cancelled=sorted(self.cancelled), records=self.records))
 
@@ -137,7 +136,6 @@ class Checkpoint:
         data = self.store.read(self.token, self.owner)
         if data["scope"] != self.scope:
             raise ToolProtocolError("The request, files or document access changed. Start a new plan.")
-        self.bullets = data.get("bullets", 0)
         self.records = data["records"]
         self.locked, self.cancelled = set(data["locked"]), set(data["cancelled"])
         graph.dependency = tuple(data["dependency"]) if data.get("dependency") else None
@@ -146,14 +144,6 @@ class Checkpoint:
         if any(s.tool not in LOCAL and s.tool not in offered for s in graph.steps):
             raise ToolProtocolError("A planned tool is no longer available. Check permissions.")
         invalid = set()
-        if self.resume.get("action") == "cancel":
-            selected = next((s for s in graph.steps if s.id == self.resume.get("step")), None)
-            if not selected:
-                raise ToolProtocolError("That step is no longer available.")
-            if selected.tool in LOCAL:
-                raise ToolProtocolError("Cancel the reply to stop the final answer or verification.")
-            self.cancelled.add(selected.id)
-            invalid.add(selected.id)
         for s in graph.steps:
             if s.id in self.records:
                 if s.tool in LOOKUPS and not s.subject:  # checkpoints saved before lookup keys
@@ -162,8 +152,8 @@ class Checkpoint:
                     invalid.add(s.id)
             if s.tool in ("answer", "verify"):
                 invalid.add(s.id)
-        # A two-query web lookup shares one evidence record. Expiration or
-        # cancelling either half invalidates both before checking dependents.
+        # A two-query web lookup shares one evidence record. Expiration of
+        # either half invalidates both before checking dependents.
         for key, record in self.records.items():
             sibling = record["event"].get("also_completed")
             if sibling and (key in invalid or sibling in invalid):

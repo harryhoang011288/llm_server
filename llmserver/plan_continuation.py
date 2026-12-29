@@ -5,6 +5,7 @@ import re
 import httpx
 
 from .admission import estimate_tokens
+from .backends import text_only
 from .plan_requirements import long_form
 from .plan_writing import stalled
 
@@ -119,6 +120,19 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
         return stats
     if not prefix.strip():
         prefix = ""  # The first pass spent its entire allowance on thinking.
+    # A client prefill and the writer's deltas belong to the same turn.
+    # Keep the prefill out of the returned deltas and never turn a tool call
+    # or a multimodal message into ordinary text.
+    history, assistant, prefill = prompt, {"role": "assistant"}, ""
+    if prompt and prompt[-1]["role"] == "assistant":
+        history, assistant = prompt[:-1], prompt[-1]
+        content = assistant.get("content")
+        if (assistant.get("tool_calls") or assistant.get("function_call")
+                or isinstance(content, list) and any(p.get("type") != "text" for p in content)):
+            return stats
+        prefill = _visible(text_only([assistant])[0]["content"] or "")
+        if prefill is None:
+            return stats
     options = {**opts, "template_kwargs": {**(opts.get("template_kwargs") or {}), "enable_thinking": False}}
     short = _short_prose(question)
     recent = []
@@ -128,7 +142,8 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
         if ((short and _stalled(prefix)) or _restarted_json(question, prefix)
                 or _numbered_loop(question, prefix)):
             break
-        messages = [*prompt, {"role": "assistant", "content": prefix}] if prefix else prompt
+        combined = prefill + prefix
+        messages = [*history, {**assistant, "content": combined}] if combined else prompt
         limit = _allowance(backend, messages, stats, opts.get("max_tokens") or 512, prefix)
         if writing:
             limit = writing.limit(prefix, backend, limit)
@@ -162,7 +177,7 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
         body = _visible(raw)
         if body is None:
             break
-        suffix = _suffix(prefix, body)
+        suffix = _suffix(combined if prefill and body.startswith(combined) else prefix, body)
         if not suffix.strip() or (writing and stalled(prefix + suffix)):
             break
         if result["finish_reason"] == "length":

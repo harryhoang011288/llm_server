@@ -20,8 +20,9 @@ EVERYBODY = {
     "/app/v1/models": "get", "/app/v1/chat/completions": "post",
     "/app/v1/conversations": "get patch", "/app/v1/conversations/{cid}": "get put delete",
     "/app/v1/conversations/{cid}/runs": "get post", "/app/v1/conversations/{cid}/messages/{rid}": "get",
+    "/app/v1/conversations/{cid}/summary": "post",
     "/app/v1/runs": "get post", "/app/v1/runs/{rid}": "get", "/app/v1/runs/{rid}/events": "get",
-    "/app/v1/runs/{rid}/approve": "post", "/app/v1/runs/{rid}/cancel": "post", "/app/v1/runs/{rid}/pause": "post",
+    "/app/v1/runs/{rid}/cancel": "post", "/app/v1/runs/{rid}/pause": "post",
     "/app/v1/runs/{rid}/resume": "post", "/app/v1/runs/{rid}/retry": "post",
     "/app/v1/files/extract": "post",
     # apps, like OpenAI

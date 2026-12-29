@@ -388,7 +388,7 @@ def phases(calls):
 
 def ask(client, messages, sql_mode=False, planning_mode="auto"):
     """Sends what the chat page sends, also in SQL mode. Returns the answer, its files, the tools it used and the seconds it took."""
-    body = {"messages": messages, "stream": True, "task_plan": planning_mode != "off", "planning_mode": planning_mode, "verify_answers": True, "quality_profile": "balanced",
+    body = {"messages": messages, "stream": True, "task_plan": True, "planning_mode": planning_mode, "verify_answers": True, "quality_profile": "balanced",
             "use_previews": True, "web_search": True, "server_tools": True, "office_tools": True, "timezone": "Asia/Ho_Chi_Minh", "max_tokens": 4096}
     if sql_mode:
         body |= {"database_only": True, "web_search": False, "office_tools": False}
@@ -424,7 +424,7 @@ def main():
     p.add_argument("--part", default="1/1", help="2/4: the second of four parts")
     p.add_argument("--only", default="", help="15,33: these chats, whatever the part. The same ones on several machines show how much answers vary")
     p.add_argument("--sql-mode", action="store_true", help="with the SQL button of the message box switched on")
-    p.add_argument("--planning-mode", choices=("auto", "on", "off"), default="auto")
+    p.add_argument("--planning-mode", choices=("auto", "on", "standard", "deep"), default="auto")
     p.add_argument("--repeat", type=int, default=1, help="Repeat the same selection on the running engine")
     p.add_argument("--strict", action="store_true", help="Exit unsuccessfully if a scored answer is wrong")
     p.add_argument("--ctx", default="16384")

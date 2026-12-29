@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import List, Literal, Optional, Union
 
 from typing import Callable
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import state as shared
 from .admission import estimate_tokens
@@ -14,7 +14,7 @@ from .generation import Generation, GenerationError
 from .plan_runtime import Strategies, task_type
 from .plan_requirements import web_intent
 from .plan_store import Checkpoint, PlanStore
-from .planning import PlanOptions, approved_steps, choose_mode, request_text
+from .planning import PlanOptions, choose_mode, request_text
 from .quality import PROFILES, Sampling, apply_profile
 from .scopes import check_features
 from .sql_tool import SQL_MODE_TOOLS
@@ -51,15 +51,12 @@ class ChatRequest(Sampling):
     n: Optional[int] = None  # only 1 is supported; more is refused rather than silently ignored
     logprobs: Optional[bool] = None  # not supported; true is refused
     stream: bool = False
-    task_plan: bool = False  # separate web chat plan events
-    planning_mode: Optional[Literal["on", "off", "auto", "fast", "standard", "deep"]] = None
-    plan_preview: bool = False
+    planning_mode: Optional[Literal["on", "auto", "standard", "deep"]] = None
     plan_checkpoint: bool = False
     resume_plan: Optional[dict[str, str]] = None
     plan_seconds: Optional[int] = Field(None, ge=1, le=1800, strict=True)
     plan_tokens: Optional[int] = Field(None, ge=32, le=65536, strict=True)
     plan_continuations: Optional[int] = Field(None, ge=0, strict=True)
-    approved_plan: Optional[List[dict[str, str]]] = Field(None, min_length=1, max_length=8)
     queue_updates: bool = False  # optional web chat SSE extension
     chat_template_kwargs: Optional[dict] = None  # e.g. {"enable_thinking": true}
     web_search: bool = False  # let the model search the web (our extension)
@@ -75,6 +72,22 @@ class ChatRequest(Sampling):
     timezone: Optional[str] = None  # our extension: the user's IANA time zone (for get_datetime)
     file_ids: Optional[List[str]] = None  # our extension: files kept by /v1/files/extract (keep=true)
                                           # that server tools may read (e.g. analyze_table)
+
+    @model_validator(mode="before")
+    @classmethod
+    def server_managed_plans(cls, data):
+        # Unknown extensions are normally ignored. An old client asking only for
+        # a preview or requiring approval must never start a tool run instead.
+        if not isinstance(data, dict):
+            return data
+        if (data.get("plan_preview", False) is not False or data.get("require_approval", False) is not False
+                or data.get("approved_plan") is not None):
+            raise ValueError("The server manages answer plans. Remove plan_preview, require_approval and approved_plan.")
+        # Old pages and saved runs may still send a switch. Either value selects
+        # the plan protocol on /v1. A disabled mode now means automatic depth.
+        if ("task_plan" in data or "planning_mode" in data) and data.get("planning_mode") in (None, "off", "fast"):
+            return {**data, "planning_mode": "on"}
+        return data
 
 
 ROLES = {"system", "developer", "user", "assistant", "tool", "function"}
@@ -172,6 +185,7 @@ class GenerationContext:
     usage_recorder: Callable
     way_in: str  # the page, an app key or an app without one
     expires: float | None = None
+    verified_continuation: bool = False
 
 
 def workload_limit(workload, suffix):
@@ -194,11 +208,10 @@ class GenerationService:
 
     async def prepare(self, req: ChatRequest, context: GenerationContext) -> Prepared:
         deps = self.deps
-        if req.planning_mode in ("on", "off"):
-            # An explicit opt-out wins even if the client sends conflicting flags.
-            req.task_plan = req.planning_mode == "on" and ("task_plan" not in req.model_fields_set or req.task_plan)
-            if not req.task_plan:
-                req.planning_mode = "off"
+        # Apply the policy before routing. Even an old saved request with no
+        # planning fields must stay off peers that accept plain text only.
+        if context.adapter == "web" or req.plan_checkpoint:
+            req.planning_mode = req.planning_mode or "on"
         if req.database_only:
             if req.tools or req.tool_choice not in (None, "auto", "required") or req.messages and req.messages[-1].role == "tool":
                 raise GenerationError(400, "SQL mode requires server tools and does not accept client tools or their results.")
@@ -207,26 +220,24 @@ class GenerationService:
         if req.quality_profile is not None and req.quality_profile not in PROFILES:
             raise GenerationError(status_code=400, detail="Unknown quality profile")
         ollama = context.adapter.startswith("ollama")
-        follow_up = bool(req.messages) and req.messages[-1].role == "tool"  # an app's tool results
-        summary = context.summary
+        summary = context.summary and context.adapter == "web"
         resume = req.resume_plan
         if resume is not None:
-            if (req.approved_plan or req.plan_preview or not req.stream or not req.plan_checkpoint
-                    or req.planning_mode not in ("on", "standard", "deep") or set(resume) - {"id", "action", "step"}
-                    or len(resume.get("id", "")) != 32 or resume.get("action", "resume") not in ("resume", "cancel")):
+            if (not req.stream or not req.plan_checkpoint or req.tools or summary
+                    or not req.messages or req.messages[-1].role != "user" or req.tool_choice not in (None, "auto", "none")
+                    or set(resume) - {"id", "action"}
+                    or len(resume.get("id", "")) != 32 or resume.get("action", "resume") != "resume"):
                 raise GenerationError(400, "Invalid plan recovery request")
-        review = req.plan_preview or req.approved_plan is not None or resume is not None
-        if review and (not req.task_plan or req.planning_mode in (None, "fast") or req.tools or summary
-                       or not req.messages or req.messages[-1].role != "user" or req.plan_preview == req.stream
-                       or (req.plan_preview and req.approved_plan) or req.tool_choice not in (None, "auto", "none")):
-            raise GenerationError(status_code=400, detail="Preview a plan separately, then stream the approved request")
-        try:
-            approved = approved_steps(req.approved_plan) if req.approved_plan else ()
-        except ValueError as exc:
-            raise GenerationError(status_code=400, detail=str(exc)) from exc
         msgs = [m.model_dump(exclude_none=True) for m in req.messages]
         check_request_shape(req, msgs)
-        kind = "extra" if summary or follow_up or req.plan_preview else "message"
+        # A tool result's accounting category is independent of plan eligibility.
+        last_role = msgs[-1]["role"]
+        follow_up = last_role == "tool"
+        user_turn = last_role == "user"
+        continuation = context.verified_continuation and (context.adapter, last_role) in (
+            ("web", "assistant"), ("responses", "tool"))
+        planned = not (summary or continuation)
+        kind = "extra" if summary or follow_up else "message"
         user, lim = await context.check_member(kind, msgs)
         if summary:  # the chat page condensing a long chat: plain text in, plain summary out
             req.web_search, req.knowledge_base, req.server_tools, req.tools = False, False, False, None
@@ -260,16 +271,14 @@ class GenerationService:
             names = await asyncio.to_thread(context.allowed_collections)
             kb_colls = names if req.knowledge_base is True else [c for c in req.knowledge_base if c in names]
         srv_tools = context.server_tools_for(req.server_tools)
-        if ((req.task_plan and req.planning_mode or req.planning_mode == "off") and not follow_up and not summary and msgs
-                and web_intent(request_text(msgs)) == "excluded"):
+        client_tools = deps.clean_client_tools(req.tools)
+        if planned and web_intent(request_text(msgs)) == "excluded":
             req.web_search = False
             srv_tools = [t for t in srv_tools or () if t.requires != "web"]
         if req.database_only and not summary and not any(t.name == "query_database" for t in srv_tools):
             raise GenerationError(403, "SQL mode needs the SQL Server tables, but they aren't connected or this account may not ask them. "
                                        "Switch SQL off to go on.")
-        client_tools = deps.clean_client_tools(req.tools)
-        verify = (req.verify_answers or review or (req.task_plan and req.planning_mode == "deep")) and not (
-            summary or follow_up or client_tools)
+        verify = req.verify_answers and not (planned or summary or follow_up or client_tools)
         checker = AnswerCheck(msgs[-1].get("content") if msgs else None,
                               req.tool_choice != "none" and any(t.name == "calculator" and t.source == "built-in"
                                                                for t in srv_tools or [])) if verify else None
@@ -309,7 +318,7 @@ class GenerationService:
                 # Keep questions about this chat's files off the web. Without a file, "Node.js" is only a name.
                 opts["web"] = False
                 opts["server_tools"] = [t for t in opts["server_tools"] or () if t.requires != "web"] or None
-        endpoint = ("plan preview" if req.plan_preview else "summary" if summary else "tool result" if follow_up
+        endpoint = ("summary" if summary else "tool result" if follow_up
                     else context.adapter if ollama else "documents chat" if req.knowledge_base
                     else "web search chat" if req.web_search else "tools chat" if srv_tools else "chat")
 
@@ -319,39 +328,47 @@ class GenerationService:
         if (follow_up and context.adapter == "openai" and not summary and shared.FILES
                 and (context.scopes is None or "files:read" in context.scopes)
                 and not (client_tools or srv_tools or kb_colls
-                or req.web_search or req.task_plan) and (not lim or lim.get("uploads"))):
+                or req.web_search or req.planning_mode) and (not lim or lim.get("uploads"))):
             from .office_mcp import completed_write
             receipt = await asyncio.to_thread(completed_write, msgs, shared.FILES, user["id"])
         mode = estimate = key = None
-        if ((req.stream or req.plan_preview) and req.task_plan and not summary and not client_tools
-                and msgs and msgs[-1]["role"] == "user"):
-            if req.planning_mode:
-                adaptive = req.planning_mode in ("on", "auto")
-                mode = choose_mode(msgs, "auto" if adaptive else req.planning_mode, bool(files), review)
-                # On keeps the adaptive depth, but even a greeting gets a real
-                # answer and verification plan without a separate planner call.
-                simple = req.planning_mode == "on" and mode == "fast"
-                if simple:
-                    mode = "standard"
-                key = (str(user["id"]), backend.name, task_type(request_text(msgs)))
-                mode, estimate, scores = self.strategies.recommend(key, mode, adaptive and not review)
-                if mode != "fast":
-                    checkpoint = None
-                    if req.plan_checkpoint and not req.plan_preview and req.tool_choice in (None, "auto", "none"):
-                        # Include ordered, account-validated Office inputs. A changed merge order or
-                        # an expired attachment must invalidate recovery, even with the same prompt.
-                        scope = [msgs, [f["id"] for f in opts["office"].files]] if "office" in opts else msgs
-                        checkpoint = Checkpoint(self.plans, user["id"], scope, [f["id"] for f in files], kb_colls or [], resume)
-                    opts["task_plan"] = PlanOptions(mode, req.plan_preview, approved, verify or mode == "deep",
-                                                    auto=adaptive, checkpoint=checkpoint, local_simple=simple and mode == "standard",
-                                                    strategies=self.strategies, key=key, scores=scores,
-                                                    seconds=req.plan_seconds, tokens=req.plan_tokens,
-                                                    continuations=req.plan_continuations,
-                                                    local_json=self.local_json,
-                                                    infer_json_object=route is router.local and req.response_format is None)
-                    checker = None  # Worker checks the draft against the actual tool outcomes.
-            else:
-                opts["task_plan"] = True
+        if planned:
+            # Native function calls and structured output have a caller-owned
+            # contract. Keep labels and checks local for those requests, and
+            # never send planning or review prompts to an explicit text peer.
+            native = req.planning_mode is None
+            # A stateless transcript cannot establish that we generated the
+            # assistant text or tool call. Plan and check the original question
+            # locally, preserving the writer's prefill or function protocol.
+            local_review = bool(not user_turn or client_tools or route is not router.local
+                                or native and "response_format" in opts)
+            depth = "standard" if local_review else req.planning_mode
+            adaptive = depth not in ("standard", "deep")
+            mode = choose_mode(msgs, "auto" if adaptive else depth, bool(files), resuming=resume is not None)
+            simple = mode == "fast"
+            if simple:
+                mode = "standard"
+            key = (str(user["id"]), backend.name, task_type(request_text(msgs)))
+            mode, estimate, scores = self.strategies.recommend(key, mode, adaptive and resume is None)
+            checkpoint = None
+            if user_turn and req.plan_checkpoint and not client_tools and req.tool_choice in (None, "auto", "none"):
+                # Include ordered, account-validated Office inputs. A changed merge order or
+                # an expired attachment must invalidate recovery, even with the same prompt.
+                scope = [msgs, [f["id"] for f in opts["office"].files]] if "office" in opts else msgs
+                checkpoint = Checkpoint(self.plans, user["id"], scope, [f["id"] for f in files], kb_colls or [], resume)
+            # Native OpenAI and Ollama requests stop at the output limit.
+            # The plan extension allows automatic continuation across calls.
+            continuations = req.plan_continuations
+            if native and "plan_continuations" not in req.model_fields_set:
+                continuations = 0
+            opts["task_plan"] = PlanOptions(mode, auto=adaptive, checkpoint=checkpoint,
+                                            local_simple=local_review or (simple and mode == "standard"),
+                                            local_review=local_review, bind_office=not native,
+                                            strategies=self.strategies, key=key, scores=scores,
+                                            seconds=req.plan_seconds, tokens=req.plan_tokens,
+                                            continuations=continuations,
+                                            local_json=self.local_json,
+                                            infer_json_object=route is router.local and req.response_format is None)
         workload = "summary" if summary else "background" if context.background else "interactive"
         prompt_limit, reply_limit = self.limits[workload]
         if prompt_limit and estimate_tokens(msgs, {**opts, "max_tokens": 0}) > prompt_limit:
@@ -362,8 +379,8 @@ class GenerationService:
         if opts.get("quota"):
             opts["quota"].endpoint = endpoint
         record = context.usage_recorder(endpoint, msgs, backend.name)
-        generation = Generation(route, msgs, opts, f"{user['id']} {context.way_in}", workload, record, req.plan_preview,
-                                context.scopes is None or "inference:remote" in context.scopes)
+        generation = Generation(route, msgs, opts, f"{user['id']} {context.way_in}", workload, record,
+                                remote=context.scopes is None or "inference:remote" in context.scopes)
         if context.expires is not None:
             generation.ticket.expires = context.expires
         if receipt:

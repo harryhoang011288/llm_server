@@ -35,6 +35,7 @@ def percentile(values, pct=95):
 def fixtures(server, count, chat_only=False):
     from docx import Document
     from llmserver.accounts import Accounts
+    from tools.benchmark import memory_chat
 
     # Only create accounts in this launcher's new temporary database.
     accounts = Accounts(str(server.dir / "accounts.db"))
@@ -46,6 +47,9 @@ def fixtures(server, count, chat_only=False):
                            [(f"u{i}", f"member{i}") for i in range(998)])
             if db.execute("SELECT count(*) FROM users").fetchone()[0] != 1000:
                 raise RuntimeError("Expected fresh account storage")
+        if not chat_only:
+            for i in range(count):
+                accounts.put_chat(f"u{i}", "memory", memory_chat())
     finally:
         accounts.db.close()
     keys = [server.post("/api/keys", json={"name": f"load{i}", "user": f"u{i}"}).raise_for_status().json()["key"]
@@ -91,6 +95,14 @@ def check_refusal(payload):
 
 
 def request(client, headers, kind, index, doc, row, turn=0, *, retry_office=True):
+    if kind == "summary":
+        path = "/app/v1/conversations/memory"
+        revision = client.get(path, headers=headers).raise_for_status().json()["revision"]
+        reply = client.post(path + "/summary", headers=headers, json={"revision": revision})
+        if reply.status_code == 503:
+            check_refusal(reply.json())
+        data = reply.raise_for_status().json()
+        return "moisture" in data["text"].lower() and data["upto"] == 2, time.perf_counter()
     if kind == "knowledge":
         r = client.post("/v1/kb/search", json={"query": "CT73921"}, headers=headers).raise_for_status()
         return bool(r.json()["results"]), None
@@ -120,14 +132,9 @@ def request(client, headers, kind, index, doc, row, turn=0, *, retry_office=True
                 row["history"] = len(saved["messages"])
     else:
         path = "/v1/chat/completions"
-        if kind == "summary":
-            headers = {**headers, "X-Purpose": "summary"}
-            prompt = "The field team measured soil moisture at dawn. " * 64 + "Summarize in one sentence."
-            expected = "moisture"
-        else:
-            prompt = f"Use the calculator tool for {1234 + index} * 5678. Return only the integer."
-            expected = str((1234 + index) * 5678)
-            body.update(server_tools=["calculator"], max_tokens=160)
+        prompt = f"Use the calculator tool for {1234 + index} * 5678. Return only the integer."
+        expected = str((1234 + index) * 5678)
+        body.update(server_tools=["calculator"], max_tokens=160)
         body["messages"] = [dict(role="user", content=prompt)]
     parts, first, tool, done, terminal = [], None, False, False, False
     with client.stream("POST", path, headers=headers, json=body) as response:

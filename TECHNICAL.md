@@ -436,7 +436,7 @@ endpoint then checks which collection or account it is.
 
 | Limit | Default for new members | Enforcement |
 |---|---|---|
-| `messages_per_day` | 100 | `429` when reached; counts chat endpoints (`chat`, `web search chat`, `documents chat`, `tools chat`, `ollama chat`, `ollama generate`); memory summaries (`X-Purpose: summary`) and requests whose last message is a tool result (`tool result`: an app sending back its tools' results for the same question) don't count, but a member gets at most 8 of these "extras" per message sent today, plus 2 (`EXTRAS_PER_MESSAGE`, `EXTRAS_FREE`), so they can't be used to get past the limit (`429` "Send a new message first"). |
+| `messages_per_day` | 100 | `429` when reached; counts chat endpoints (`chat`, `web search chat`, `documents chat`, `tools chat`, `ollama chat`, `ollama generate`); server-built memory summaries and requests whose last message is a tool result (`tool result`: an app sending back its tools' results for the same question) don't count, but a member gets at most 8 of these "extras" per message sent today, plus 2 (`EXTRAS_PER_MESSAGE`, `EXTRAS_FREE`), so they can't be used to get past the limit (`429` "Send a new message first"). |
 | `tokens_per_day` | 200,000 | `429` when today's prompt+completion tokens reach the limit. |
 | `chats_mb` | 500 | Total size of the member's saved chats (`chat_meta.bytes`, `chat_store.check_room`). A save or a new background turn that would grow past it is refused (`400` / `413`); shrinking, deleting and the end of a reply already being written always work. `null` = no limit. |
 | `web` | on | If off, `web_search` is silently disabled. |
@@ -747,7 +747,7 @@ even when deleting an entire account. Backups include this table in accounts.db.
 Data format 2 converts a legacy snapshot on its first write in the same transaction
 as the revision change. A layout row records message count and serialized message
 bytes excluding separators. New turns append a question and placeholder. Finalization
-reads and updates the last reply, with a full lookup for older approvals. All rows
+reads and updates the last reply, with a full lookup for older turns. All rows
 use the owner and chat ID. Deleting the chat removes the layout and messages.
 GET assembles a consistent snapshot. `chat_store.read()` drops half an emoji that an older page saved in a
 message, because UTF-8 can't hold it and the reply failed. Transcript construction still reads the history,
@@ -843,7 +843,7 @@ CREATE INDEX idx_key_ts ON requests(key_id, ts) WHERE key_id IS NOT NULL;
 ```
 
 `client` = API key name, `this PC` or `web chat`; `endpoint` ∈ `chat`, `web search chat`,
-`documents chat`, `tools chat`, `tool result`, `plan preview`, `summary`, `ollama chat`, `ollama generate`,
+`documents chat`, `tools chat`, `tool result`, `summary`, `ollama chat`, `ollama generate`,
 `embeddings`, `ollama embed`, `kb search`. Token counts come from the engine's usage report, else estimated as chars ÷ 4.
 
 Daily limit checks cache each account’s totals after its first lookup. A successful batch
@@ -998,7 +998,8 @@ failures return 503.
 | `tool_choice` | string \| object | — | `auto`, `none` (app tools not offered), `required`, or `{"type":"function","function":{"name":…}}` (only that tool offered, sent to the engine as `required`). Applies to the first round. |
 | `parallel_tool_calls` | bool | — | Passed to llama-server. |
 | `max_completion_tokens` | int | — | Newer OpenAI name; used when `max_tokens` is absent. |
-| `plan_continuations` | int or null | null | Streaming Standard and Deep answers (including planned Auto) continue until the model finishes. An optional positive integer caps extra writer calls across the plan. Zero disables continuation. |
+| `planning_mode` | string | automatic | Every new user turn gets a plan. Include `on` or `auto` for plan events in a stream, or `standard` or `deep` to select a review depth. |
+| `plan_continuations` | int or null | 0 for standard API requests, null with explicit planning mode | Zero stops at the output limit. A positive integer caps extra writer calls across the plan. Null enables automatic continuation. |
 | `plan_tokens` | int | — | Share 32–65,536 generated tokens across the plan, including extra writer calls and review. |
 | `plan_seconds` | int | — | Limit plan execution to 1–1,800 seconds after admission. |
 | `web_search` | bool | `false` | Extension: offer the `web_search` tool. |
@@ -1009,9 +1010,11 @@ failures return 503.
 | `file_ids` | [str] | — | Extension: ids of files kept by `/v1/files/extract` (`keep=true`) that server tools may read (`ctx.files`, e.g. `analyze_table`). Only the caller's own unexpired uploads count; at most 20; unknown ids are ignored. |
 | `model` | string | — | Any local alias uses the loaded model. An explicit `remote/{id}` selects the configured peer for plain text when permitted. |
 
-For [planned answers](ANSWER_PLANS.md#long-answers), the server emits `{"stage":"continuing","continuation":1}` before the first extension and increments the counter for later calls. Each extension uses the visible answer as an assistant prefix without tools. The server checks the remaining context before each call, using the default 16,384-token window if the engine supplies no context size. The per-call output limit and shared budgets still apply. Clients receive one final finish reason and aggregate usage. If generation stalls, repeats a short cycle or runs out of room, the incomplete answer retains `length`. Client tool calls and native JSON constraints skip this path.
+With [automatic continuation](ANSWER_PLANS.md#long-answers) and plan events enabled, the server emits `{"stage":"continuing","continuation":1}` before the first extension and increments the counter for later calls. Each extension uses the visible answer as an assistant prefix without tools. The server checks the remaining context before each call, using the default 16,384-token window if the engine supplies no context size. The per-call output limit and shared budgets still apply. Clients receive one final finish reason and aggregate usage. If generation stalls, repeats a short cycle or runs out of room, the incomplete answer retains `length`. Client tool calls and native JSON constraints skip this path.
 
-Optional header `X-Purpose: summary` marks memory-summary calls: not counted as messages (but capped as extras, §5.3), and always plain: no web, documents or tools, thinking off, `max_tokens` at most 900.
+Sending `X-Purpose: summary` on a chat completion has no effect on planning,
+limits or accounting. Web chat uses a dedicated saved-conversation operation for memory.
+
 Non-streaming responses add `usage` and `tokens_per_second`; `finish_reason` is `stop`,
 `length` or `tool_calls` (then `message.tool_calls` holds the app's tool calls and `content` is
 `null` unless the model wrote text first). `usage` covers every round of a request, server tool
@@ -1034,12 +1037,13 @@ engine applies the format. For example, the following requests a JSON object.
 {"model":"local","input":"Return the capital of Italy as JSON.","text":{"format":{"type":"json_object"}},"store":false}
 ```
 
-Read the assistant's text in `output[].content[].text` or the SDK's `output_text`.
+Each new user turn runs Answer Plan automatically. Responses keeps the plan
+internal and accepts the usual Responses request fields. Read the assistant's
+text in `output[].content[].text` or the SDK's `output_text`.
 A token limit yields `status: "incomplete"` and `incomplete_details.reason`
 of `max_output_tokens`. Check this before parsing structured output. Reported
 `usage` contains input, output and total token counts. Requests share the chat
-queue, key and member budgets and explicit peer permissions. The chat-specific
-summary header has no effect here.
+queue, key and member budgets and explicit peer permissions. The legacy summary header has no effect here.
 
 The server returns a fresh response ID and echoes optional string `metadata`.
 By default, send the full history on every turn. Background mode, images and
@@ -1158,11 +1162,18 @@ For both generation routes, `stream` must be a JSON boolean when supplied,
 A missing or null `stream` defaults to streaming. Non-positive `num_predict`
 uses the server's output limit. Malformed messages and options return HTTP 400.
 
+Both routes run Answer Plan internally for each new user turn. Clients cannot
+disable planning. JSON replies and NDJSON streams keep the Ollama format.
+`options.num_predict` limits the writer's output. The final `prompt_eval_count`
+and `eval_count` include all model calls for the turn, including planning and
+review. A load-only request to `/api/generate` skips generation and planning.
+
 For structured output on either route, send `"format": "json"` to request a JSON
 object, or put a JSON Schema directly in `format`. For example, the following
 request to `/api/generate` forwards the schema to llama.cpp as
 `response_format.json_schema.schema`. Schema support depends on the engine.
-An omitted, null or empty-string `format` leaves output unconstrained.
+If `format` is omitted, null or empty, Answer Plan can still infer a JSON
+format from an explicit request for a JSON object in the prompt.
 
 ```json
 {
@@ -1243,38 +1254,54 @@ An omitted, null or empty-string `format` leaves output unconstrained.
 
 ## 8. Streaming protocol
 
-#### Answer plan in web chat
+#### Answer Plan in web chat and API requests
 
-The browser stores `llm_planning_mode` as `on` (default) or `off`. A previous
-`fast` setting becomes `off`. The other previous choices become `on`.
-The same selection applies to foreground and background turns and retries.
+The server plans every new user turn in web chat, `/v1/chat/completions`,
+`/v1/responses`, `/api/chat` and `/api/generate`, with or without streaming
+or planning options. This includes background runs and retries in web chat.
+The browser ignores old
+`llm_planning_mode` preferences. Simple requests get local answer and check steps
+without a separate model call. The server chooses Standard or Deep review and
+keeps the initial depth for recovery when available. Checkpoint retention is
+independent of planning. A previous opt-out from saving checkpoints still applies.
 
-- On sends `task_plan: true`, `planning_mode: "on"`, `stream: true` and
-  `verify_answers: true`. The server chooses Standard or Deep internally.
-  Simple tasks receive local answer and check steps without a planner call.
-  Approval and recovery keep the selected review depth when available.
-- Off sends `task_plan: false` and `planning_mode: "off"`. No plan events,
-  approval or checkpoints run. Local checks, web exclusions
-  and permitted tools still work. Earlier plans remain visible in history.
-  The recovery control can switch planning back on. Only a separate resume
-  action sends the recovery request.
+Standard OpenAI and Ollama requests keep plan events internal and stop at the
+requested output limit. Usage includes the planner, writer and review calls. Chat Completions
+clients can include `planning_mode: "on"` to receive plan events in a stream.
+Legacy `off` and `fast` values and either value of `task_plan` alone select
+automatic planning. Setting `verify_answers: false` cannot remove the plan's
+verification step. With no mode specified, `verify_answers: true` exposes just
+the verification notes.
 
 The chat switch warning uses the accepted run ID on the current reply. The chat list
 refreshes active run labels from `GET /app/v1/runs?status=active` while work is pending.
 Moving a follow-up leaves the original conversation unchanged. The browser holds any
 existing new-chat draft separately in that tab’s session storage.
 
-API clients can opt in with `planning_mode: "on"`. An explicit `task_plan: false`
-or `planning_mode: "off"` takes precedence. The legacy strategies `auto`, `fast`,
-`standard` and `deep` remain available for API callers and saved runs. Sending
-`task_plan: true` alone preserves the original protocol. Clients that omit
-both fields keep direct generation. Summaries, client tool requests and
-continuations bypass the web planner.
+The server builds and checks a Standard plan locally for client-defined tools,
+native structured output and explicit text peers. This preserves the writer's
+tool selection and output schema and keeps planner prompts off the peer. The
+client still executes its own functions.
+
+The server also builds a local Standard plan when the last message has a
+non-user role and it cannot verify a continuation. Checks use the latest user
+question. A client-provided tool call and matching output alone do not establish
+that a previous plan ran. Tool-result accounting remains separate from planning.
+
+- For saved web chats, the server remembers a one-use fingerprint of a length-limited
+  reply, its input transcript, model, profile and attachment IDs. The account,
+  conversation, transcript and visible partial answer must match. A continuation
+  with new tools or instructions gets a plan. The in-memory cache holds up to
+  256 entries for 30 minutes. Missing or expired entries fall back to planning.
+- Responses can continue a credential-owned `previous_response_id` when the only
+  input is the complete set of matching pending function outputs, without new
+  instructions, tool definitions or a text format.
+- Internal tool rounds and automatic continuation keep the running plan.
 
 For verified, adaptive Standard plans, a single plain user message can supply all
 the inputs. The server recognizes its own default guidance and Balanced and Precise
 profiles. History, custom instructions, files, knowledge collections, plugins,
-SQL mode, mandatory calls, previews, approvals, resumes, explicit thinking,
+SQL mode, mandatory calls, resumes, explicit thinking,
 stop strings and response formats keep their normal paths.
 
 - For a literal arithmetic expression or a supported pair of measurement units,
@@ -1310,13 +1337,14 @@ validation. The local validator supports bounded structural JSON schemas
 (objects, arrays, types, enums and basic size and value bounds). For unsupported
 schemas, including references and patterns, or an unavailable validator, the
 server retains the constrained draft and flags the unverified format.
-For verified On and legacy Auto requests initially routed to Standard, an explicit JSON
+For automatic plans initially routed to Standard, an explicit JSON
 requirement and an empty tool offer allow local label generation. Set
-`LLM_LOCAL_JSON_PLANS=0` to disable this optimization. Preview, approved and
-resumed plans bypass it. Admin planning statistics include initial mode and
+`LLM_LOCAL_JSON_PLANS=0` to disable this optimization. Resumed plans
+bypass it. Admin planning statistics include initial mode and
 outcome counts, generated tokens and separate draft and final text timings
-with nearest-rank p95. The table combines individual observations into On and
-Off groups and the monitor API retains the legacy per-strategy samples. See [benchmark instructions](ANSWER_PLANS.md#measure-quality).
+with nearest-rank p95. The table shows the latest 128 streamed plans from web
+chat and Chat Completions. The monitor API
+retains the legacy per-strategy keys for compatibility. See [benchmark instructions](ANSWER_PLANS.md#measure-quality).
 
 The local writer can infer a native format for the same verified, tool-free
 requests, independently of the label switch. An explicit `response_format`
@@ -1361,7 +1389,7 @@ five-word sequences before asking the writer to continue. It preserves the
 partial text, usage and length finish reason. The existing segment-cycle,
 context, cancellation and budget checks still apply to long answers.
 
-The [1,000-case challenge](ANSWER_PLANS.md#1000-additional-answer-plan-on-scenarios)
+The [1,000-case challenge](ANSWER_PLANS.md#1000-additional-answer-plan-scenarios)
 in `tools/plan_challenge` uses the same first-turn On policy and dispatch counter
 as `tools/benchmark_plan_on.py`. It defers grading until after the timed request.
 The challenge compares input fingerprints and matches tool evidence, operand
@@ -1370,14 +1398,16 @@ The [four-domain holdout](tools/plan_holdout/README.md) supplies its own invento
 and scorer to the same runner. It checks for overlap with both previous suites,
 records live tool events and requires a separate review of open-ended answers.
 
-To review a plan, first send the same request with `stream: false` and `plan_preview: true`.
-This bounded generation runs no tools and counts against the extra request and token limits.
-It returns `plan`, `plan_tools`, `available`, `mode` and usage. Send a new streaming request
-with `approved_plan` containing up to eight objects with string `tool` and `label` fields.
-Keep one final `answer` action and an optional `verify` action after it. Server permissions
-and the tool shortlist are checked again. Tool names in the edited list narrow the
-offer. Labels guide the model and cannot directly invoke tools. Automatic revisions
-are disabled for edited plans.
+The server creates and revises the steps during the streaming request. Clients
+display the `plan`, `plan_tools` and `steps` fields as read-only progress. Use
+`plan_checkpoint: true` to receive a `plan_id`. To resume, send the same input
+and `resume_plan: {"id": "<plan_id>"}`. The optional `action` must be `"resume"`.
+The server rejects requests to change individual steps with HTTP 400.
+
+Clients upgrading from the former approval workflow should remove `plan_preview`,
+`approved_plan` and `require_approval`. Chat and run submissions that request
+a preview or approval or supply an edited plan return HTTP 422 before execution.
+Previously pending runs can only be cancelled or left to expire.
 
 #### Optional chat quality controls
 
@@ -1417,6 +1447,7 @@ Each event is `data: <json>\n\n`, ending with `data: [DONE]`.
 | Order | Event | Example |
 |---|---|---|
 | 1 | Role | `{"choices":[{"delta":{"role":"assistant"},"finish_reason":null}], …}` |
+| any | Plan progress (extension) | Include `planning_mode: "on"` to see `planning_mode`, `plan`, `steps`, `stage` and `assessment` in chunks with `"choices":[]`. |
 | n | Content | `{"choices":[{"delta":{"content":"<think>"}}]}` … text … |
 | any | Search / tool (extension) | `{"choices":[],"search":{"query":"…","status":"searching","kind":"web"}}` then `status":"done","results":[{"n":1,"title":"…","url":"…"}]` (or `"error"`). Server tools: `kind":"tool","tool":"calculator","query":"<main argument>"` |
 | n | App tool calls | `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"…","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Hanoi\"}"}}]}}]}` (each call complete in one delta) |
@@ -1669,7 +1700,7 @@ request with `office_tools`. `None` means that `stream_with_tools()` answers it 
   `analyze_table`. If so, and the request is a question about a whole file (`only_asks()`) or a step is
   switched off, the result is `None`. `WHOLE_FILE` lists the wording that keeps a read exact.
 - If a step fails and nothing was saved, `OfficeChat.stream()` returns the tokens spent and the
-  loop continues as normal chat. Approved and resumed plans never change to other tools.
+  loop continues as normal chat. Resumed plans never switch to other tools.
 - `prompt()` sends the conversation when the model writes content (`conversation()` fits it into the
   context). Other steps get the request, the facts before it and 4,000 characters of data.
 - `allow_writers()` hides tools with `office_file` (they save files) when the user refuses a file, asks how
@@ -2199,7 +2230,7 @@ another machine with its own storage. Do not share a SQLite folder across hosts.
 | `GET /app/v1/models` | Local and configured peer capabilities, including context size when known |
 | `GET, PATCH /app/v1/conversations` | Same list filters and batch organization as `/api/chats` |
 | `GET, PUT, DELETE /app/v1/conversations/{id}` | GET and PUT return a revision. Omit it for creation and include the last revision in each subsequent PUT. A stale save returns 409. Legacy `/api/chats` writes remain unconditional and invalidate existing revisions. |
-| `POST /app/v1/chat/completions` | Send messages or a conversation ID and revision. Foreground only. Non-streaming replies expose `text`, `finish_reason` and `usage`. Preview plans separately. |
+| `POST /app/v1/chat/completions` | Send messages or a conversation ID and revision. Foreground only. Non-streaming replies expose `text`, `finish_reason` and `usage`. |
 | `POST /app/v1/runs` | Submit a background run with the same input. Saved conversations gain an assistant reply automatically. Raw messages produce a standalone journal entry. |
 | `POST /app/v1/conversations/{cid}/runs` | Append a user message and start a turn. Returns HTTP 202 and a run ID. With `background: false`, stream the response and cancel on disconnect. |
 | `GET /app/v1/conversations/{cid}/messages/{rid}` | Retrieve the saved assistant message after journal pruning. |
@@ -2207,9 +2238,8 @@ another machine with its own storage. Do not share a SQLite folder across hosts.
 | `GET /app/v1/conversations/{cid}/runs` | Recent runs for this chat. |
 | `GET /app/v1/runs/{id}` | Owner-only status, phase, conversation revision and recovery links where available. |
 | `GET /app/v1/runs/{id}/events?after=12` | Replay events after a cursor and follow live output. Accepts `Last-Event-ID`. Reader disconnect leaves the task running. |
-| `POST /app/v1/runs/{id}/cancel` | Stop active work or decline a pending approval. |
+| `POST /app/v1/runs/{id}/cancel` | Stop active work. |
 | `POST /app/v1/runs/{id}/pause` | Stop a live task and preserve the latest safe checkpoint. |
-| `POST /app/v1/runs/{id}/approve` | Approve a run started with `require_approval: true`. Accepts an optional validated `approved_plan`. |
 | `POST /app/v1/runs/{id}/resume` | Recover a paused, interrupted or incomplete run. |
 | `POST /app/v1/runs/{id}/retry` | Retry a failed, interrupted or incomplete run. |
 
@@ -2218,7 +2248,7 @@ Include the current `expected_revision` on subsequent turns. Optional `attachmen
 refer to retained uploads belonging to the caller.
 
 ```json
-{"message":"Summarize the meeting","background":true,"task_plan":true,"planning_mode":"standard","plan_checkpoint":true}
+{"message":"Summarize the meeting","background":true,"plan_checkpoint":true}
 ```
 
 Persist an `Idempotency-Key` (1–128 characters) before submission. Concurrent
@@ -2242,6 +2272,7 @@ endpoints to verify completion. After a restart, use explicit recovery. Jobs wit
 a reservation and no dispatch can safely be resubmitted through the recovery
 endpoint. For older records or a dispatched tool, recovery requires a checkpoint.
 
+Resume and retry use the saved request and accept no overrides.
 A recovered run has a new ID linked to its parent. Admission rechecks permissions
 and budgets. Only one successor can claim the original. Safe plain text inference
 restarts from the submitted input. Server tools and Office work require a plan
@@ -2251,7 +2282,7 @@ A gateway restart marks open jobs interrupted and keeps journaled partial text.
 
 Each new SSE envelope has `version` 1, `type`, `run_id`, `sequence` and a Unix
 `timestamp`. Payload fields stay at the top level. Background jobs end with
-`run.completed`, `run.incomplete`, `run.waiting_input`, `run.waiting_approval`,
+`run.completed`, `run.incomplete`, `run.waiting_input`,
 `run.paused`, `run.failed`, `run.cancelled` or `run.interrupted`, followed by
 `[DONE]`. Journaled runs send the same sequence in the SSE `id` field for each
 event, including the terminal event. To reconnect, send `Last-Event-ID: 12` or
@@ -2609,7 +2640,7 @@ picker, voice and Send on one line. A container query shortens the assistant lab
 The source line names the selected document collections. SQL mode temporarily replaces it and leaves
 the selection intact. The Docs menu loads collections on demand and closes on Done, Escape or leaving it.
 Everything else opens in a *sheet*: Settings, Models, Knowledge base, Tools and web search, Users, Apps and devices,
-Usage, Self-check, Assistants, the second sign-in step, the password, the plan editor and Canvas.
+Usage, Self-check, Assistants, the second sign-in step, the password and Canvas.
 
 **Look and behaviour** follow Apple's Human Interface Guidelines, with this project's own name, logo and
 icons. Nothing of Apple's is included: no San Francisco font (`system-ui` picks each device's own), no
@@ -2675,8 +2706,14 @@ most 300 characters each and ranks them by query overlap, category and recency.
 Identical summary requests in the same chat share pending work in `app-memory.js`.
 Each caller can cancel independently. The browser removes the pending entry on completion.
 
-One plain `X-Purpose: summary` request (§7) combines previous notes with a bounded
-transcript including file previews and assistant answers. Thinking is off, temperature
+The page waits for the chat save, then posts the revision and optional
+`use_previews` flag to `/app/v1/conversations/{cid}/summary`. The server checks
+ownership and revision and selects the older exchanges itself. It keeps the latest
+question and preceding exchange out of the summary. The server supplies fixed
+instructions, prior notes and a bounded transcript including file previews and
+visible assistant answers. It returns the cutoff in `upto` for the page to check.
+This operation uses the summary workload and extra allowance (§5.3) without
+Answer Plan, web search, collections or tools. Thinking is off, temperature
 is 0.1 and output is limited to the smaller of 512 tokens and one sixth of context.
 An unavailable, empty or truncated summary falls back to prior notes and excerpts.
 Cancellation, chat changes and deletion discard late results. Matching superseded
@@ -2707,9 +2744,6 @@ notes and the recent unsummarized turns are unchanged.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
-- **Plan editor** checks all labels and any exact bullet count changes before enabling approval.
-  It holds the most recently removed tool row until Undo, another removal, reaching eight steps
-  or closing the editor. The server validates the submitted steps again.
 - **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
   the final redraw. A collapsed live plan shows the current step. The pause button sits outside
   the disclosure. When the plan scrolls behind the header, the footer shows the live step,
@@ -3427,7 +3461,7 @@ and token counts as an order of size. Speed without tools: §22.
 
 **Repeating the SQL benchmark.** On Windows with LocalDB, run
 `python tools/benchmark_database.py --llama-server llama-server.exe --model model.gguf --sql-mode --repeat 2 --planning-mode auto --strict --output answers.json`.
-Use the same engine, model and hardware with `--planning-mode off` to compare. SQL mode has 48 chats and 50 turns.
+To compare review depths, use `--planning-mode standard` and `--planning-mode deep` with the same engine, model and hardware. SQL mode has 48 chats and 50 turns.
 The first pass includes startup effects and later passes reuse the running engine. The JSON records admission wait, engine prompt
 and generation times when available, SQL tool time, and wall time. A client must measure its own rendering time.
 The summary gives nearest-rank p50 and p95 per pass. The scorer checks successful tool calls, signed and scaled quantities,
@@ -3654,7 +3688,7 @@ The user has seen these. Offer one when it fits, and build nothing without a yes
 - **For apps:** webhooks; `reasoning_content` as a field of its own (`<think>` is part of `content` today).
 - **For the PC:** giving the graphics card free while a game runs, keeping the PC awake.
 
-### Answer Plan On constraint handling
+### Answer Plan constraint handling
 
 For automatic plans an explicit no-tools instruction in the current user text clears
 the discretionary tool offer before Office and chat dispatch, including withheld

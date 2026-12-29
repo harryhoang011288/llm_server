@@ -76,8 +76,6 @@ def plan_summary(result, event):
     if mode := event.get("planning_mode"):
         result.setdefault("runMode", mode)
         result["planningMode"] = mode
-    if event.get("approved"):
-        result["approved"] = True
     if labels := event.get("plan"):
         result["plan"] = [s[:120] for s in labels[:8]]
         result["plans"] = [*result.get("plans", [])[-7:], result["plan"]]
@@ -96,6 +94,16 @@ def plan_summary(result, event):
             result["steps"] = summary["steps"]
         result["verification"] = summary.get("notes", [])
         result.pop("stage", None)
+
+
+def split_think(text):
+    """Match splitThink in the browser, including indentation and literal tags."""
+    visible, thoughts = text, []
+    while visible.lstrip().startswith("<think>"):
+        thought, _, rest = visible.lstrip()[7:].partition("</think>")
+        thoughts.append(thought.strip())
+        visible = rest.lstrip()
+    return visible, "\n\n".join(thoughts) or None
 
 
 def answer(events, status, current):
@@ -128,15 +136,8 @@ def answer(events, status, current):
         text = draft
         result.pop("assessment", None)
         result["verification"] = [UNCHECKED]
-    # Match splitThink in the browser. Preserve indentation and literal tags
-    # inside the answer, and never send private reasoning on the next turn.
-    visible, thoughts = "".join(text), []
-    while visible.lstrip().startswith("<think>"):
-        thought, _, rest = visible.lstrip()[7:].partition("</think>")
-        thoughts.append(thought.strip())
-        visible = rest.lstrip()
+    visible, result["reasoning"] = split_think("".join(text))
     result["answer"] = result.get("answer", "") + visible
-    result["reasoning"] = "\n\n".join(thoughts) or None
     result["status"] = status
     if status in ("failed", "cancelled", "interrupted", "paused"):
         result["finish"] = {"cancelled": "stopped", "paused": "paused"}.get(status, "error")

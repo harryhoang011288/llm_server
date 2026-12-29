@@ -111,7 +111,7 @@ def test_saved_plan_keeps_final_steps_and_references_only():
     assert row["steps"] == final and len(row["plans"]) == 2
     assert row["assessment"]["claims"][0]["sources"] == [row["searches"][0]["results"][0]["n"]]
     assert "private" not in row["assessment"] and "specialists" not in row and "useSpecialists" not in row
-    assert row["runMode"] == "standard" and row["planningMode"] == "deep" and row["approved"]
+    assert row["runMode"] == "standard" and row["planningMode"] == "deep" and "approved" not in row
 
 
 def test_saved_plan_retains_resume_identity_on_pause_and_interruption():

@@ -1,4 +1,4 @@
-"""Consent, goal identity and evidence coverage across plan edits and recovery."""
+"""Goal identity and evidence coverage across automatic revisions and recovery."""
 import threading
 
 import pytest
@@ -7,8 +7,7 @@ from llmserver import state
 from llmserver.lookups import coverage
 from llmserver.plan_execution import ExecutionPlan, paired_lookup
 from llmserver.plan_runtime import task_type
-from llmserver.planning import PlanOptions, approved_steps, choose_mode
-from llmserver.tool_contract import ToolProtocolError
+from llmserver.planning import PlanOptions, choose_mode
 from llmserver.tool_loop import stream_with_tools
 from test_adaptive_plans import Script, call, messages, run
 from test_plan_execution import assessment, batch, result
@@ -30,17 +29,17 @@ def test_no_web_is_not_a_lookup_requirement(prompt):
     assert all("tools" not in opts for _, opts in backend.calls)
 
 
-@pytest.mark.parametrize("prompt,edited", [("Give 2 bullets", "Give 3 bullets instead"),
-                                           ("Viết 2 gạch đầu dòng", "Viết 3 gạch đầu dòng")])
-def test_approved_count_replaces_old_check_even_after_resume(tmp_path, prompt, edited):
-    steps = approved_steps([dict(tool="answer", label=edited), dict(tool="verify", label="Check for exactly 2 bullet points")])
+@pytest.mark.parametrize("prompt", ["Give 2 bullets", "Viết 2 gạch đầu dòng"])
+def test_planner_cannot_change_requested_count_even_after_resume(tmp_path, prompt):
     cp = session(tmp_path, text=prompt)
-    backend = Script("- A\n- B", "- A\n- B\n- C")
-    events = planned(backend, prompt, approved=steps, checkpoint=cp)
-    assert assessment(events)["corrected"] and "3 bullet points" in backend.calls[1][0][-1]["content"]
-    assert "3 bullet points" in events[0]["plan"][-1] and "supersedes" in backend.calls[0][0][-1]["content"]
+    backend = Script('["[answer] Write 3 bullet points"]', "- A\n- B")
+    events = planned(backend, prompt, checkpoint=cp)
+    assert assessment(events)["state"] == "done"
+    assert "3 bullet" not in str(events[0]["plan"]) and "2" in events[0]["plan"][-1]
     again = session(tmp_path, cp.token, text=prompt)
-    assert assessment(planned(Script("- A\n- B\n- C"), prompt, checkpoint=again))["state"] == "done"
+    resumed = Script("- A\n- B")
+    assert assessment(planned(resumed, prompt, checkpoint=again))["state"] == "done"
+    assert "3 bullet" not in str(resumed.calls[0][0])
 
 
 @pytest.mark.parametrize("prompt", ["Find apple and pear prices.", "Tìm giá táo và lê."])
@@ -56,7 +55,7 @@ def test_changed_goal_does_not_resolve_failed_lookup(monkeypatch, prompt):
         ("1", "insufficient"), ("4", "done")]
 
 
-def test_reordered_queries_retry_and_cancel(monkeypatch, tmp_path):
+def test_reordered_queries_retry_and_resume(monkeypatch, tmp_path):
     monkeypatch.setattr("llmserver.lookups.web_search", lambda plan: [result("A price")])
     cp = session(tmp_path)
     backend = Script('["[web_search] Find apples","[web_search] Find pears","[answer] Compare"]',
@@ -64,10 +63,8 @@ def test_reordered_queries_retry_and_cancel(monkeypatch, tmp_path):
     events = planned(backend, "Compare prices", checkpoint=cp)
     assert [e["search"]["step_id"] for e in events if "search" in e] == ["2", "1", "2", "1"]
     graph = ExecutionPlan()
-    session(tmp_path, cp.token, action="cancel", step="2").restore(graph, {"web_search"})
-    assert not graph.ready("make_file")
-    with pytest.raises(ToolProtocolError):
-        graph.bind("web_search", "pears")
+    session(tmp_path, cp.token).restore(graph, {"web_search"})
+    assert graph.ready("make_file")
     graph = ExecutionPlan()
     graph.revise(["[web_search] Find apple prices"])
     step = graph.bind("web_search", "apple prices")
@@ -164,12 +161,11 @@ def test_two_queries_share_one_fresh_record_and_invalidate_together(tmp_path, mo
     assert len(requests) == 1 and len(requests[0]) == 2
     assert len(cp.records) == 1 and cp.records["1"]["event"]["also_completed"] == "2"
     assert events[-2]["assessment"]["state"] == "done"
-    for cmd, states in (({}, ["done", "done"]), (dict(action="cancel", step="2"), ["pending", "skipped"])):
-        restored = session(tmp_path, cp.token, text=q, **cmd)
-        graph = ExecutionPlan()
-        restored.restore(graph, {"web_search"})
-        assert [s.state for s in graph.steps if s.tool == "web_search"] == states
-        assert len(restored.records) == (0 if cmd else 1)
+    restored = session(tmp_path, cp.token, text=q)
+    graph = ExecutionPlan()
+    restored.restore(graph, {"web_search"})
+    assert [s.state for s in graph.steps if s.tool == "web_search"] == ["done", "done"]
+    assert len(restored.records) == 1
     cp.records["1"]["ts"] -= 301
     cp.save()
     graph = ExecutionPlan()

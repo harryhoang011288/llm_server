@@ -91,7 +91,7 @@ def test_fresh_background_work_briefly_yields_to_interactive_peak():
 
 
 def test_workload_limits_apply_before_reservation(make_server):
-    from conftest import FAKE_ENGINE
+    from conftest import FAKE_ENGINE, saved_summary
 
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                     env={"LLM_BACKGROUND_PROMPT_TOKENS": "80", "LLM_BACKGROUND_MAX_TOKENS": "2",
@@ -107,8 +107,11 @@ def test_workload_limits_apply_before_reservation(make_server):
     assert created.status_code == 202
     events = s.get(path + "/" + created.json()["run_id"] + "/events").text
     assert "run.incomplete" in events and '"finish_reason": "length"' in events
-    assert s.post("/v1/chat/completions", json=body, headers={"X-Purpose": "summary"}).status_code == 200
-    assert [r["max_tokens"] for r in s.engine_requests()] == [35, 2, 3]
+    path, summary = saved_summary(s.client)
+    assert s.post(path, json=summary).status_code == 200
+    # The background plan tries to continue the short reply under the same cap.
+    assert [(r["role"], r["max_tokens"]) for r in s.engine_requests()] == [
+        ("user", 35), ("user", 2), ("assistant", 2), ("user", 3)]
 
 
 def test_engine_timings():

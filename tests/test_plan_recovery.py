@@ -17,9 +17,9 @@ from llmserver.verification import AnswerCheck
 from test_adaptive_plans import Script, call, messages
 
 
-def session(path, token=None, action="resume", user="ann", text="Compare prices", **kwargs):
+def session(path, token=None, user="ann", text="Compare prices"):
     return Checkpoint(PlanStore(str(path / "stats.db")), user, messages(text), [], [],
-                      {"id": token, "action": action, **kwargs} if token else None)
+                      {"id": token, "action": "resume"} if token else None)
 
 
 def run(cp, backend, **options):
@@ -55,7 +55,7 @@ def test_checkpoint_resume_after_restart_repeats_only_expired_work(tmp_path, mon
     assert "tools" not in reply.calls[0][1]
 
 
-def test_cancelled_action_and_revoked_access(tmp_path):
+def test_legacy_skipped_action_and_revoked_access(tmp_path):
     cp = session(tmp_path)
     cp.graph = ExecutionPlan()
     cp.graph.revise(["[web_search] Find apples", "[calculator] Calculate totals", "[answer] Report"])
@@ -65,10 +65,10 @@ def test_cancelled_action_and_revoked_access(tmp_path):
             other.restore(ExecutionPlan(), {"web_search", "calculator"})
     with pytest.raises(ToolProtocolError):
         session(tmp_path, cp.token).restore(ExecutionPlan(), {"calculator"})
-    for step in ("3", "9"):         # the answer, and a step that doesn't exist
-        with pytest.raises(ToolProtocolError):
-            session(tmp_path, cp.token, "cancel", step=step).restore(ExecutionPlan(), {"web_search", "calculator"})
-    restored = session(tmp_path, cp.token, "cancel", step="1")
+    # Old checkpoints must not regain actions that were previously cancelled.
+    data = cp.store.read(cp.token, cp.owner)
+    cp.store.save(cp.token, cp.owner, {**data, "cancelled": ["1"]})
+    restored = session(tmp_path, cp.token)
     graph = ExecutionPlan()
     restored.restore(graph, {"web_search", "calculator"})
     assert graph.steps[0].state == "skipped" and not graph.ready("calculator")
@@ -178,7 +178,8 @@ def test_recover_http(make_server):
     assert any(p.get("resumed") for p in events)
     assert len(server.engine_requests()) == 3
     assert server.chat(prompt, stream=True, **opts, plan_seconds=0).status_code == 422
-    for refused in ({"action": "bad"}, {"action": "edit", "step": "1"}, {"action": "retry", "step": "1"}, {"label": "Blue"}):
+    for refused in ({"action": "bad"}, {"action": "edit", "step": "1"}, {"action": "retry", "step": "1"},
+                    {"action": "cancel", "step": "1"}, {"action": "resume", "step": "1"}, {"label": "Blue"}):
         assert server.chat(prompt, stream=True, **opts, resume_plan={"id": token, **refused}).status_code == 400
     assert len(server.engine_requests()) == 3
 
@@ -217,8 +218,7 @@ def test_exact_output_does_not_receive_advisory_headings(prompt):
     assert stream[0]["steps"] and len(script.calls) == 3
     assert script.calls[1][0] == messages(prompt)
     assert stream[-2] == "MK"
-    edited = with_plan(original, ["[answer] Use lowercase letters"], approved=True)
-    assert "Use lowercase letters" in edited[0]["content"]
+    assert with_plan(original, ["[answer] Use lowercase letters"]) == original
     lookup = with_plan(original, ["[web_search] Find the author", "[answer] Give initials"])
     assert "Find the author" in lookup[0]["content"]
 

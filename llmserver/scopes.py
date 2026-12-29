@@ -37,7 +37,7 @@ def allowed(request):
             return "generation:create" in scopes
         if path.count("/") == 4 and path.endswith("/input_items") and request.method == "GET":
             return "generation:create" in scopes
-    if path.startswith("/app/v1/conversations/") and path.count("/") == 5 and path.endswith("/runs"):
+    if path.startswith("/app/v1/conversations/") and path.count("/") == 5 and path.endswith(("/runs", "/summary")):
         return False
     if path == "/mcp":
         # Either is enough to connect. OfficeEndpoint offers only the tools these scopes cover.

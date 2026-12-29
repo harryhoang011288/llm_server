@@ -19,7 +19,7 @@ def planned(prompt, files, tools=None):
     return OfficeChat.from_inputs([{"role": "user", "content": prompt}], tools or operations(), files, False)
 
 
-def run_steps(chat, store, policy=None, backend=None):
+def run_steps(chat, store, backend=None):
     calls = {}
 
     def dispatch(name, args):
@@ -29,7 +29,7 @@ def run_steps(chat, store, policy=None, backend=None):
 
     chat.dispatch = dispatch
     messages = [{"role": "user", "content": chat.question}]
-    events = list(chat.stream(backend, messages, Event(), policy or PlanOptions("standard"), {}, lambda *_: None))
+    events = list(chat.stream(backend, messages, Event(), PlanOptions("standard"), {}, lambda *_: None))
     assert not any(isinstance(e, dict) and e.get("stage") == "waiting" for e in events), events
     return calls
 
@@ -75,17 +75,24 @@ def test_zip_requires_its_own_permission_and_completed_prerequisite():
         planned(text, files).spec("office_package_files")
 
 
-def test_approval_can_stop_after_edit(tmp_path):
-    store = Store(FileStore(str(tmp_path)), "owner")
-    buf = BytesIO()
-    Workbook().save(buf)
-    source = store.files.save("owner", "Book.xlsx", buf.getvalue(), kind="upload")
-    chat = planned("Set E9 to 8 and zip it.", [source])
-    _, frame = chat.prepare(PlanOptions("standard", preview=True))
-    policy = PlanOptions("standard", approved=(frame["plan"][0], frame["plan"][-1]))
-    assert list(run_steps(chat, store, policy)) == ["excel_write"]
-    changed = store.read(chat.results["excel_write"]["file_id"], {"xlsx"})
-    assert load_workbook(BytesIO(changed)).active["E9"].value == 8
+def test_resume_rejects_a_shortened_office_plan(tmp_path):
+    from llmserver.plan_store import Checkpoint, PlanStore
+    from llmserver.tool_contract import ToolProtocolError
+
+    prompt = "Set E9 to 8 and zip it."
+    chat = planned(prompt, [dict(name="Book.xlsx", id="input123")])
+    store = PlanStore(str(tmp_path / "stats.db"))
+    cp = Checkpoint(store, "owner", [prompt], ["input123"], [])
+    try:
+        chat.prepare(PlanOptions("standard", checkpoint=cp))
+        # An older client could have dropped the second operation before approval.
+        cp.graph.steps = [step for step in cp.graph.steps if step.tool != "office_package_files"]
+        cp.save()
+        resume = Checkpoint(store, "owner", [prompt], ["input123"], [], {"id": cp.token})
+        with pytest.raises(ToolProtocolError, match="saved Office steps"):
+            chat.prepare(PlanOptions("standard", checkpoint=resume))
+    finally:
+        store.close()
 
 
 @pytest.mark.parametrize("text", [

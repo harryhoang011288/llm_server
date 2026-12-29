@@ -86,10 +86,12 @@ class Ticket:
 
     @classmethod
     def for_request(cls, messages, options, owner="", workload="interactive", cost=None):
-        # The worker may narrow schemas, add instructions or avoid inference
-        # altogether. Only its actual backend invocation has a known cost.
-        prepare = any(options.get(key) for key in (
-            "task_plan", "web", "kb_collections", "server_tools", "client_tools", "office"))
+        # A local, tool-free plan leaves the first writer prompt intact. Queue
+        # it before dispatch so its initial wait still has a deadline. Other
+        # workflows need to prepare the prompt before its cost is known.
+        plan = options.get("task_plan")
+        prepare = bool(plan and not getattr(plan, "local_simple", False)) or any(
+            options.get(key) for key in ("web", "kb_collections", "server_tools", "client_tools", "office"))
         if not prepare and options.get("quota"):
             options = {**options, "max_tokens": options["quota"].initial_output}
         ticket = cls(owner, workload, prepare=prepare, size=request_size(messages), pictures=has_picture(messages))

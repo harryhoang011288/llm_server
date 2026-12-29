@@ -10,6 +10,34 @@ def frames(response):
     return [json.loads(line[6:]) for line in response.raise_for_status().text.splitlines() if line.startswith("data: {")]
 
 
+def test_every_app_answer_is_planned_even_with_old_switches(make_server):
+    from conftest import FAKE_ENGINE
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    chat = "/app/v1/chat/completions"
+    prompt = "Calculate 6*7"
+    messages = [{"role": "user", "content": prompt}]
+    old = dict(task_plan=False, planning_mode="off", verify_answers=False, plan_checkpoint=False)
+
+    def checked(events):
+        assert next(e["planning_mode"] for e in events if e["type"] == "plan.mode") == "standard"
+        assert next(e["plan_tools"] for e in events if e["type"] == "plan.updated") == ["calculator", "answer", "verify"]
+        assert next(e["assessment"]["state"] for e in events if e["type"] == "answer.checked") == "done"
+        assert not any(e.get("plan_id") for e in events)
+
+    for flags in ({}, old, {"planning_mode": "fast", "task_plan": False}):
+        body = dict(messages=messages, server_tools=True, **flags)
+        checked(frames(s.post(chat, json={**body, "stream": True})))
+        result = s.post(chat, json=body).raise_for_status().json()
+        assert result["text"] == "42" and result["verification"] == ["Calculator result: 42"]
+    rid = s.post("/app/v1/runs", json=dict(messages=messages, server_tools=True, **old)).raise_for_status().json()["run_id"]
+    checked(frames(s.get(f"/app/v1/runs/{rid}/events")))
+    path = "/app/v1/conversations/new"
+    checked(frames(s.post(path + "/runs", json=dict(message=prompt, server_tools=True, background=False, **old))))
+    answer = s.get(path).json()["messages"][-1]
+    assert answer["answer"] == "42" and answer["plan_tools"] == ["calculator", "answer", "verify"]
+    assert not s.engine_requests()  # Local planning and permitted calculator for every turn.
+
+
 def test_app_transcript_and_revision(make_server):
     s = make_server("--model", "echo")
     url = "/app/v1/conversations/one"
@@ -21,6 +49,7 @@ def test_app_transcript_and_revision(make_server):
     events = frames(s.post("/app/v1/chat/completions", json=request))
     assert all("choices" not in e for e in events)
     assert "".join(e.get("text", "") for e in events) == "You said: saved"
+    assert any(e["type"] == "plan.updated" for e in events)
     assert s.client.put(url, json=before).is_success
     assert s.client.put(url, json=before).status_code == 409
     assert s.post("/app/v1/chat/completions", json=request).status_code == 409
@@ -93,6 +122,33 @@ def test_interrupted_runs_never_restart(tmp_path):
     log.db.close()
 
 
+def test_legacy_pending_run_can_only_be_cancelled(tmp_path):
+    import pytest
+    from fastapi import HTTPException
+    from llmserver.accounts import Accounts
+
+    accounts = Accounts(str(tmp_path / "accounts.db"))
+    owner = accounts.admin()["id"]
+    path = tmp_path / "runs.db"
+    journal = Journal(path, accounts)
+    rid, _ = journal.create(owner, "old", "sig", {"conversation_id": "old"}, {"role": "user", "text": "hi"})
+    journal.append(rid, "waiting_approval")
+    journal.db.close()
+    journal = Journal(path, accounts)
+    try:
+        assert not journal.dispatch(rid)
+        for action in ("approve", "resume", "retry"):
+            with pytest.raises(HTTPException) as exc:
+                journal.recovery(owner, rid, action)
+            assert exc.value.status_code == 409
+        journal.decline(owner, rid)
+        assert journal.read(owner, rid)["status"] == "cancelled"
+        assert accounts.get_chat(owner, "old")["messages"][-1]["status"] == "cancelled"
+    finally:
+        journal.db.close()
+        accounts.db.close()
+
+
 def test_key_scopes_apply_to_remote_and_local(make_server):
     s = make_server("--model", "echo")
     assert s.post("/api/keys", json={"name": "bad", "scopes": ["wrong"]}).status_code == 400
@@ -118,6 +174,9 @@ def test_explicit_peer_and_capability_limits(make_server):
     assert models[1]["tools"] is False
     assert primary.chat(model="remote/fallback").status_code == 404
     assert primary.chat(model="remote/echo", server_tools=True).status_code == 400
+    for flags in ({}, {"task_plan": False, "planning_mode": "off"}):
+        body = dict(model="remote/echo", messages=[{"role": "user", "content": "hello"}], **flags)
+        assert primary.post("/app/v1/chat/completions", json=body).status_code == 400
     assert primary.chat().json()["model"] == "echo"
     assert peer.get("/health").json()["served"] == 0
     reply = primary.chat("test", model="remote/echo").raise_for_status().json()
@@ -184,25 +243,26 @@ def test_existing_conversation_waiting_and_limited_answers(make_server):
     assert frames(s.get(path + "?after=" + str(len(events)))) == []
 
 
-def test_approve_pause_resume_and_conflict(make_server):
+def test_pause_resume_and_conflict(make_server):
     s = make_server("--model", "echo")
-    url = "/app/v1/conversations/approval"
-    rid = s.post(url + "/runs", json={"message": "work " * 20, "require_approval": True}).json()["run_id"]
+    url = "/app/v1/conversations/work"
+    rid = s.post(url + "/runs", json={"message": "work " * 20}).raise_for_status().json()["run_id"]
     path = "/app/v1/runs/" + rid
-    assert s.get(path).json()["status"] == "waiting_approval"
-    assert s.get("/health").json()["served"] == 0
-    headers = {"Idempotency-Key": "approve"}
-    child = s.post(path + "/approve", headers=headers).raise_for_status().json()["run_id"]
-    assert s.post(path + "/approve", headers=headers).json()["run_id"] == child
-    assert s.post(path + "/approve").status_code == 409
-    path = "/app/v1/runs/" + child
     current = s.get(url).json()
     assert s.client.put(url, json={**current, "messages": []}).status_code == 409
-    assert s.get("/app/v1/runs?status=active").json()["runs"][0]["run_id"] == child
+    assert s.get("/app/v1/runs?status=active").json()["runs"][0]["run_id"] == rid
     assert s.post(path + "/pause").json()["status"] == "paused"
-    retry = s.post(path + "/resume").raise_for_status().json()
-    assert retry["parent_run_id"] == child
+    assert s.post(path + "/approve").status_code == 404
+    for action in ("/retry", "/resume"):
+        assert s.post(path + action, json={"approved_plan": [{"tool": "answer", "label": "Override"}]}).status_code == 400
+    assert s.get(path).json()["status"] == "paused"
+    headers = {"Idempotency-Key": "resume"}
+    retry = s.post(path + "/resume", headers=headers).raise_for_status().json()
+    assert retry["parent_run_id"] == rid
+    assert s.post(path + "/resume", headers=headers).json()["run_id"] == retry["run_id"]
+    assert s.post(path + "/resume").status_code == 409
     assert wait_for_result(s, retry["run_id"])["status"] == "completed"
+    assert s.get(url).json()["messages"][-1]["plan_tools"] == ["answer", "verify"]
     assert len(s.get(url).json()["messages"]) == 2
     assert not s.get("/app/v1/runs?status=active").json()["runs"]
 
@@ -273,20 +333,32 @@ def test_app_events_queued_and_foreground_contract(make_server):
     assert "choices" in s.post("/v1/chat/completions", json=req).json()
 
 
-def test_foreground_turn_and_declined_approval(make_server):
+def test_foreground_turn_and_rejected_approval(make_server):
     s = make_server("--model", "echo")
     url = "/app/v1/conversations/instant"
     events = frames(s.post(url + "/runs", json={"message": "hello", "background": False}))
     assert events[-1]["status"] == "completed"
     chat = s.get(url).json()
     assert chat["messages"][-1]["answer"] == "You said: hello"
-    run = s.post(url + "/runs", json={"message": "do this", "expected_revision": chat["revision"],
-                                      "require_approval": True}).json()
-    path = "/app/v1/runs/" + run["run_id"]
-    assert s.post(path + "/cancel").json()["status"] == "cancelled"
-    assert s.post(path + "/approve").status_code == 409
-    assert s.get(url).json()["messages"][-1]["status"] == "cancelled"
+    rejected = s.post(url + "/runs", json={"message": "do this", "expected_revision": chat["revision"],
+                                           "require_approval": True})
+    assert rejected.status_code == 422
+    assert s.get(url).json() == chat
     assert s.get("/health").json()["served"] == 1
+
+
+def test_retry_of_legacy_off_request_still_plans(make_server):
+    s = make_server("--model", "echo")
+    url = "/app/v1/runs"
+    body = dict(messages=[{"role": "user", "content": "write a short story"}],
+                task_plan=False, planning_mode="off", max_tokens=1, plan_continuations=0)
+    rid = s.post(url, json=body).raise_for_status().json()["run_id"]
+    assert wait_for_result(s, rid)["status"] == "incomplete"
+    retry = s.post(f"{url}/{rid}/retry").raise_for_status().json()
+    assert retry["parent_run_id"] == rid
+    for run in (rid, retry["run_id"]):
+        events = frames(s.get(f"{url}/{run}/events"))
+        assert next(e["plan_tools"] for e in events if e["type"] == "plan.updated") == ["answer", "verify"]
 
 
 def test_retry_requires_safe_tool_checkpoint(make_server):

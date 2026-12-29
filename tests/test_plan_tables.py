@@ -99,8 +99,6 @@ def test_ignore_preview_and_preserve_decimal_result(analyzer):
     ("Sum Rate on Sales in May.xlsx where Tax > 5 and Rate < 100.", {}),
     ("Sum Rate on Sales in May.xlsx.", {"history": [dict(role="system", content="Do not read any files.")]}),
     ("Sum Rate on Sales in May.xlsx.", {"tool_choice": "none"}),
-    ("Sum Rate on Sales in May.xlsx.", {"policy": PlanOptions("standard", auto=True, preview=True)}),
-    ("Sum Rate on Sales in May.xlsx.", {"policy": PlanOptions("standard", auto=True, approved=("[answer] Explain",))}),
     ("Sum Rate on Sales in May.xlsx.", {"policy": False}),
 ])
 def test_no_literal_calls_for_ambiguous_or_disallowed_scope(analyzer, sheets, prompt, flags):

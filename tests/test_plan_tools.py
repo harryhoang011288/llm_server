@@ -131,7 +131,7 @@ def test_context_and_explicit_options_keep_writer(bundled):
         assert len(script.calls) == 1
 
 
-def test_cancel_before_dispatch_and_do_not_execute_previews(bundled):
+def test_cancel_before_dispatch(bundled):
     cancel = threading.Event()
     stream = stream_with_tools(Script(), messages("Calculate 6*7"), cancel, server_tools=bundled,
                                task_plan=PlanOptions("standard", auto=True))
@@ -139,12 +139,6 @@ def test_cancel_before_dispatch_and_do_not_execute_previews(bundled):
     assert next(stream)["search"]["status"] == "searching"
     cancel.set()
     assert not list(stream)
-    preview = automatic(Script(), "Calculate 6*7", bundled, PlanOptions("standard", auto=True, preview=True))
-    assert preview[0]["available"] and not any("search" in p for p in preview)
-    approved = PlanOptions("standard", auto=True, approved=("[answer] Explain only",))
-    script = Script("Use multiplication.")
-    automatic(script, "Calculate 6*7", bundled, approved)
-    assert "tools" not in script.calls[0][1] and "Explain only" in script.calls[0][0][-1]["content"]
 
 
 def test_cache_and_checkpoint_resume_do_not_repeat_a_call(tmp_path, bundled):
@@ -180,7 +174,7 @@ def test_short_output_budget_uses_writer_without_repeating_computation(bundled):
     assert sum("search" in p for p in events) == 2 and events[-1]["usage"]["total_tokens"] == 10
 
 
-def test_plain_profile_and_off_over_http(make_server):
+def test_plain_profile_ignores_legacy_off_over_http(make_server):
     from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     opts = dict(server_tools=True, office_tools=True, web_search=True, quality_profile="balanced",
@@ -189,5 +183,9 @@ def test_plain_profile_and_off_over_http(make_server):
     assert text == "132" and not server.engine_requests()
     assert next(p["plan_tools"] for p in events if "plan" in p) == ["calculator", "answer", "verify"]
     assert next(p["assessment"] for p in events if "assessment" in p)["state"] == "done"
-    _, events = server.stream("Calculate (70 - 4) * 2", planning_mode="off", **opts)
-    assert len(server.engine_requests()) == 1 and not any("plan" in p for p in events)
+    result = server.chat("Calculate (70 - 4) * 2", planning_mode="off", task_plan=False, **opts).raise_for_status().json()
+    assert result["choices"][0]["message"]["content"] == "132" and result["verification"] == ["Calculator result: 132"]
+    text, events = server.stream("Calculate (70 - 4) * 2", planning_mode="off", task_plan=False, **opts)
+    assert text == "132" and not server.engine_requests()
+    assert next(p["plan_tools"] for p in events if "plan" in p) == ["calculator", "answer", "verify"]
+    assert next(p["assessment"] for p in events if "assessment" in p)["state"] == "done"

@@ -1,4 +1,4 @@
-"""Short, tool-free planning passes for web chat."""
+"""Short, tool-free planning passes for web chat, OpenAI and Ollama requests."""
 
 import json
 import re
@@ -104,16 +104,18 @@ def draft_task_plan(backend, messages, cancel, tools, previous, outcomes, deep=F
 
 
 def request_text(messages):
-    body = str(text_only(messages[-1:])[0].get("content") or "")
+    # A client may supply a prefill or a tool result after the question.
+    question = next((m for m in reversed(messages) if m.get("role") == "user"), messages[-1])
+    body = str(text_only([question])[0].get("content") or "")
     return body.rsplit("\nCurrent conversation:\n", 1)[-1].rsplit("</file>", 1)[-1].strip()
 
 
-def choose_mode(messages, mode, files=False, review=False):
+def choose_mode(messages, mode, files=False, resuming=False):
     """Auto is a local decision. Do not spend a generation deciding whether to plan."""
     if mode != "auto":
         return mode
     text = routing_text(request_text(messages))
-    simple = "standard" if review else "fast"
+    simple = "standard" if resuming else "fast"
     if long_form(text):
         simple = "standard"
     if re.match(r"^(?:please |hãy )?(?:translate|rewrite|rephrase|paraphrase|dịch|viết lại)\b", text):
@@ -234,8 +236,6 @@ class LocalPlan:
 @dataclass
 class PlanOptions:
     mode: str
-    preview: bool = False
-    approved: tuple = ()
     verify: bool = True
     auto: bool = False
     checkpoint: object = None
@@ -248,10 +248,12 @@ class PlanOptions:
     local_json: bool = True
     infer_json_object: bool = True
     local_simple: bool = False
+    local_review: bool = False  # Keep the caller's original writer output, with local checks only.
+    bind_office: bool = True  # Allow a fully specified Office step to run without model selection.
 
     def automatic(self):
         return (self.auto and self.mode == "standard" and self.verify
-                and not (self.preview or self.approved or self.checkpoint and self.checkpoint.resume))
+                and not (self.checkpoint and self.checkpoint.resume))
 
     def automatic_output(self, offer):
         return not offer and self.automatic()
@@ -308,6 +310,10 @@ class PlanOptions:
         else:
             prepare, answer = fallback_labels(text, vi)
             verify = "Kiểm tra câu trả lời" if vi else "Check the answer"
+        if self.local_review:
+            # The caller owns function selection and output formatting. Never
+            # infer a missing action that could trigger an extra tool round.
+            return ["[answer] " + answer, "[verify] " + verify]
         actions = []
         frame = plan_frame(steps)
         for label, tool in zip(frame["plan"], frame["plan_tools"]):
@@ -405,55 +411,20 @@ class PlanOptions:
         return steps
 
 
-def approved_steps(rows):
-    """Validate an edited plan before admission. Recheck tool availability inside the worker."""
-    if not 1 <= len(rows) <= 8:
-        raise ValueError("A plan must contain 1–8 steps")
-    names = [r.get("tool", "") for r in rows]
-    if (names.count("answer") != 1 or names.count("verify") > 1 or names.count("prepare") > 1
-            or ("prepare" in names and names[0] != "prepare")
-            or names[names.index("answer"):] not in (["answer"], ["answer", "verify"])):
-        raise ValueError("Keep a single answer followed by an optional check")
-    steps = []
-    for row, name in zip(rows, names):
-        label = row.get("label", "").strip()
-        if (not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", name) or not label or len(label) > 120
-                or not label.isprintable() or "<" in label):
-            raise ValueError("Use a plain, single-line label of up to 120 characters")
-        steps.append(f"[{name}] {label}")
-    return tuple(steps)
-
-
-def approved_count(steps, original):
-    """Only explicitly approved output steps may override the user's exact total."""
-    if not steps or not original:
-        return 0
-    counts = {requirements(step).bullets for step in steps if step.startswith(("[answer]", "[verify]"))}
-    changed = counts - {0, original}
-    if len(changed) > 1:
-        raise ValueError("Use one bullet count for the answer and its check.")
-    return next(iter(changed), 0)
-
-
-def with_plan(messages, steps, approved=False, bullets=0):
+def with_plan(messages, steps):
     """Keep suggestions out of saved history, tool routing and privileged instructions."""
     if not steps:
         return messages
     frame = plan_frame(steps)
     last = messages[-1]
-    steps = frame["plan"]
     # The writer can copy public progress labels as headings. The audit still
-    # receives the full plan. Keep tool guidance, legacy untagged steps and edits.
-    if not approved:
-        if set(frame["plan_tools"]) <= {"prepare", "answer", "verify"}:
-            return messages
-        steps = [label for label, tool in zip(steps, frame["plan_tools"]) if tool not in ("prepare", "verify")]
-    note = (("User-approved scope. Follow these edits, report blocked work. " if approved else
-             "Suggested task steps. Adapt to the original request and results. ") +
+    # receives the full plan. Keep tool guidance and legacy untagged steps.
+    if set(frame["plan_tools"]) <= {"prepare", "answer", "verify"}:
+        return messages
+    labels = [label for label, tool in zip(frame["plan"], frame["plan_tools"]) if tool not in ("prepare", "verify")]
+    note = ("Suggested task steps. Adapt to the original request and results. "
             "Do not repeat the plan. Never claim a tool ran or a file exists without a result. "
-            "Use the requested language and format. Steps: " + json.dumps(steps, ensure_ascii=False))
-    if approved and bullets:
-        note += f" The approved total of {bullets} bullet points supersedes the original count."
+            "Use the requested language and format. Steps: " + json.dumps(labels, ensure_ascii=False))
     content = last["content"]
     if isinstance(content, list):
         content = [{"type": "text", "text": note}, *content]
