@@ -168,7 +168,7 @@ def _column_fields(props, columns):
         _enum(props["columns"]["items"], columns)
 
 
-def server_spec(tool, messages, ctx, scope=None):
+def server_spec(tool, messages, ctx, scope=None, *, read_rows=False):
     spec = tool.spec()
     if tool.source != "built-in":
         return spec
@@ -194,7 +194,7 @@ def server_spec(tool, messages, ctx, scope=None):
     names = (scope and scope.choices.get("file")) or [f.name for f in files]
     _enum(props["file"], names)
     text = _latest(messages)
-    op = _operation(text)
+    op = "rows" if read_rows else _operation(text)
     if scope:
         required = set(schema.get("required", [])) | scope.required
         schema["additionalProperties"] = False

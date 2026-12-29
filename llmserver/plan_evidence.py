@@ -194,7 +194,11 @@ def claims(text, sources, question=""):
 
 
 def evidence_report(check, text):
-    if check.projection is not None and text.strip() == check.projection and check.sources:
+    calc = check.web_calculation
+    if calc and text.strip() == calc.answer:
+        rows = [{"claim": value, "sources": [n], "status": "matched" if check.sources.get(n) else "unavailable"}
+                for value, n in ((calc.left, calc.first), (calc.right, calc.second))]
+    elif check.projection is not None and text.strip() == check.projection and check.sources:
         # All returned passages were consumed by the document resolver. A
         # bare field can contain numbers that look like citation syntax.
         rows = [{"claim": text[:180], "sources": list(check.sources), "status": "matched"}]

@@ -193,7 +193,7 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def assess(raw, reviews, suites):
+def assess(raw, reviews, suites, *, factory=None, grader=None):
     """Reject missing, duplicate or stale observations before aggregating any results."""
     by_name = {}
     config = None
@@ -206,7 +206,7 @@ def assess(raw, reviews, suites):
             require(config == r["profile"] and config["planning_mode"] == "on", "Mixed engine or planning settings")
             by_name[r["name"]] = r
     rows = []
-    for suite, case in generate(suites):
+    for suite, case in (factory or generate)(suites):
         r = by_name.pop(case.name, None)
         require(r and r["suite"] == suite and r["input_hash"] == fingerprint(suite, case),
                 "Missing or stale input " + case.name)
@@ -214,7 +214,7 @@ def assess(raw, reviews, suites):
                       "history", "web"):
             require(json.dumps(r[field], sort_keys=True) == json.dumps(getattr(case, field), sort_keys=True),
                     "Changed " + field + " for " + case.name)
-        label, reason = automatic(r)
+        label, reason = (grader or automatic)(r)
         signature = digest(r)
         review = reviews.get(case.name)
         if review:

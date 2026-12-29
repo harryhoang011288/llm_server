@@ -717,7 +717,7 @@ class Computed(str):
 
 
 def analyze(args, ctx):
-    computed = None
+    computed = records = None
     op = str(args.get("operation") or "describe").lower().strip()
     t = load_table(ctx, args.get("file"), args.get("sheet"),args.get("range"),int(args.get("header_rows",1)))
     if t.note.startswith("INCOMPLETE"):
@@ -858,6 +858,14 @@ def analyze(args, ctx):
                 and desc and (len(sel) <= limit or _num(sel[limit][col]) != _num(sel[limit - 1][col]))):
             computed = [str(row[cols[1]]).strip() if isinstance(row[cols[1]], str) else _text(row[cols[1]])
                         for row in shown]
+        if op == "rows" and conds and not rows:
+            notes.append("No matching record was found. The file row count is not a matching value")
+        # Bind complete typed rows separately from scalar lookups. Do not parse rounded Markdown.
+        if (op == "rows" and not args.get("column") and len(t.header) > 1 and args.get("columns") == t.header
+                and len(shown) == len(rows) and rows and all(op_ in ("=", "!=") for _, op_, _ in conds)
+                and all(isinstance(row[c], str) and (row[c].strip().casefold() == val.casefold()) == (op_ == "=")
+                        for c, op_, val in conds for row in rows)):
+            records = [dict(zip(t.header, row)) for row in shown]
         if len(sel) > len(shown):
             notes.append(f"showing {len(shown)} of {len(sel):,} rows")
         if len(t.header) > len(cols) and not args.get("columns"):
@@ -876,6 +884,11 @@ def analyze(args, ctx):
         text+="\nServer computed over the selected rows. Check exact scope before reporting."
     if notes:
         text += "\nNote: " + "; ".join(notes) + "."
+    if (records and not t.note and not unclear and not notes and t.file == args.get("file")
+            and t.sheet == (args.get("sheet") or "")):
+        result = Computed(text)
+        result.arguments, result.records = args, records
+        return result
     if (computed is not None and not t.note and not unclear and (not notes or op == "top")
             and all(op_ == "=" and all(str(row[c]).strip().casefold() == str(val).casefold() for row in rows)
                     for c, op_, val in conds)

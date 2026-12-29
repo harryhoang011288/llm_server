@@ -11,8 +11,8 @@ from tools import benchmark_plan_on as bench
 from .inventory import SUITES, fingerprint, generate, pack
 
 
-def run(args):
-    cases = list(generate(args.suites))
+def run(args, *, factory=None):
+    cases = list((factory or generate)(args.suites))
     if args.export:
         with args.export.open("x", encoding="utf-8") as stream:
             for suite, case in cases:
@@ -65,14 +65,14 @@ def run(args):
                 kb.db.close()
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
+def main(*, suites=SUITES, factory=None, description=__doc__):
+    p = argparse.ArgumentParser(description=description)
     p.add_argument("--engine")
     p.add_argument("--model")
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--seconds", type=int, default=90, help="Time limit per request including retries")
-    p.add_argument("--suites", nargs="+", choices=list(SUITES), default=list(SUITES))
+    p.add_argument("--suites", nargs="+", choices=list(suites), default=list(suites))
     p.add_argument("--live-web", action="store_true", help="Permit public searches for the web suite")
     p.add_argument("--resume", action="store_true")
     mode = p.add_mutually_exclusive_group(required=True)
@@ -85,7 +85,7 @@ def main():
         p.error("Specify --live-web for public searches or select other suites")
     if not 1 <= args.seconds <= 1800 or args.threads < 1:
         p.error("Use a positive thread count and 1–1800 seconds")
-    run(args)
+    run(args, factory=factory)
 
 
 if __name__ == "__main__":

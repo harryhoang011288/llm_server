@@ -212,3 +212,7 @@ When recovery is enabled, use **Pause plan** in the plan or **Pause** above the 
 The server uses the last 32 outcomes for the same account, model and task category. After at least five standard reviews, fewer than 70% clean completions can trigger a trial of deeper review. After three such trials, the deeper review must perform better for that escalation to continue. Comparable lookup histories prioritize the more reliable tool, breaking ties by time. An estimate appears after three successful runs in a category and mode. These local, bounded statistics reset when the process restarts.
 
 Expand the check step to review individual citation matches, possible contradictions, conflicting values, missing requested parts and confidence in the available evidence. Matching words, numbers and units cannot establish truth. These checks can miss paraphrases, indirect claims and complex calculations. File checks confirm ownership, presence and size and look for expected Office package entries.
+
+## Four-domain holdout
+
+The [separate holdout](tools/plan_holdout/README.md) exercises 250 advanced spreadsheet tasks, 250 conversations, 250 live two-fact web calculations and 250 long-form writing tasks. It uses the same On runner. Run `python -m tools.plan_holdout --export inputs.jsonl` for the prompts, histories, attachments, keys and rubrics. Keep this evaluation separate from the earlier challenge because task difficulty, tool requirements and grading differ.

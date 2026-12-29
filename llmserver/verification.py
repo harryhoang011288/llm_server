@@ -111,6 +111,8 @@ class AnswerCheck:
         self.files = []
         self.normalize_bullets = False
         self.completed_tools = set()
+        self.actions = []
+        self.web_calculation = None
         self.failed = set()
         self.missing = set()
         self.results = []
@@ -135,6 +137,9 @@ class AnswerCheck:
         elif event.get("status") == "done":
             if event.get("outcome") == "done":
                 self.completed_tools.add(name)
+                if (not event.get("reused") and (name != "web" or any(
+                        (r.get("passage") or "").strip() for r in event.get("results", [])))):
+                    self.actions.append(name)
             self.failed.discard(goal)
             if event.get("outcome") == "insufficient":
                 self.missing.add(goal)
@@ -261,6 +266,9 @@ class AnswerCheck:
                    for n, v in values.items()):
                 notes.append("Sources disagree. Report each conflicting value with its own citation.")
                 break
+        if self.web_calculation and text.strip() == self.web_calculation.answer:
+            # The bound resolver validates units and attribution, including grouped or rounded numbers.
+            return notes
         cited = False
         for line in text.splitlines():
             ids = {int(i) for i in re.findall(r"\[(\d{1,6})\]", line)}

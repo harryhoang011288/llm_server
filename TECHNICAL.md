@@ -1394,6 +1394,9 @@ in `tools/plan_challenge` uses the same first-turn On policy and dispatch counte
 as `tools/benchmark_plan_on.py`. It defers grading until after the timed request.
 The challenge compares input fingerprints and matches tool evidence, operand
 order for dependent calculations, typed output and numbered passages.
+The [four-domain holdout](tools/plan_holdout/README.md) supplies its own inventory
+and scorer to the same runner. It checks for overlap with both previous suites,
+records live tool events and requires a separate review of open-ended answers.
 
 The server creates and revises the steps during the streaming request. Clients
 display the `plan`, `plan_tools` and `steps` fields as read-only progress. Use
@@ -3763,3 +3766,105 @@ stop. Plain requests can also ask for a missing choice, or explain an
 unavailable action when no tools are enabled.
 For numbered long-form prose with an explicit word count, a loop of four
 identical long items after the target is exceeded also stops as incomplete.
+
+### Final instruction checks
+
+Automatic plans check the visible result after any writer repair. For ordinary text
+requests, `plan_contracts.py` checks explicit scalar, time, array and choice
+requirements, whole-answer word ranges, ordered headings and requested figures.
+A requested web calculation with an explicit final number needs a successful search
+with passages, followed by a successful calculator action if that order was requested.
+A ranking cannot be verified from an empty selection alone. These checks can lower a
+completion to insufficient without changing the answer or issuing additional calls.
+They do not establish that a well-formed decision is correct.
+
+### Bounded long-form writing
+
+On a single tool-free writing turn with one explicit overall word range,
+automatic planning can divide the target among the requested headings.
+The writer receives the brief and length guidance together at user priority.
+The first segment streams immediately, including on automatically selected
+Deep turns. Later segments are checked for stalled progress before publication.
+Each continuation respects the caller limit, estimates remaining time from
+observed throughput, and accounts for the word ceiling and outstanding headings.
+
+A stalled, truncated or interrupted draft remains incomplete. Verification
+can flag a missing heading, length violation, missing figure or abrupt ending.
+It cannot replace prose that already streamed. Caller-selected continuation
+counts, explicit modes, custom formats, deliberate repetition, thinking and
+turns with tools or files retain their existing handling.
+
+### Spreadsheet row selection and calculation
+
+An automatic spreadsheet plan can separate a named source, simple filters,
+the requested calculation and the output format. For example, “In orders.csv,
+sum Units * Price where Region = West. Number only.” uses a real
+`analyze_table` read. The result retains typed cells internally only for
+complete reads with exact headers and no ambiguity warnings. The same tool
+dispatch, cancellation, schema and authorization rules apply as for a
+model-selected read. Filters stay on the read or follow an exact inner join.
+
+`plan_row_scope.py` binds the source and projection. `plan_rows.py` checks the
+arguments and combines complete results, including signed worksheet
+differences, one-to-one joins, ranking by group and single-row exclusions.
+The local path is bounded to 100 selected rows per read and 16 columns.
+Duplicate keys, unresolved ties, missing data, ambiguous numeric formats and
+truncated selections cannot certify a computed result. The row math, time
+and statistics modules support a limited set of explicit English and
+Vietnamese expressions, time windows and statistical operations. They never
+execute text from a question or a cell. An unfamiliar metric can still
+reach the writer with the selected rows and an unverified outcome.
+
+### Calculations with two web inputs
+
+For a plain automatic request to look up both inputs, cite each, and end with
+a numeric result, the server can search before invoking the writer. It sends
+up to two queries in one normal web call. The calendar, measurement and score
+resolvers accept only specific relations in numbered passages from this turn.
+They check the subject, event or attribute, relevant period and applicable unit.
+If one of two targeted queries lacks evidence the plan may retry that input once.
+
+For recognized relations the server preserves operand order, distinguishes
+a positive gap from signed subtraction, and requires an exact finite decimal.
+An explicit calculator request also requires a successful dispatch after
+search and a result matching the expression. The final answer cites each
+input separately. Missing or conflicting support yields an insufficient
+assessment. With an unfamiliar relationship the writer can use the search
+results and an explicitly requested calculator, but the plan cannot certify
+the attribution. Since no missing operand could be isolated in that case,
+the server closes search after the first successful lookup.
+For an unfamiliar calculation the writer can request one binary expression
+with two numbers present in the retrieved passages. Batches, malformed
+arguments and unsupported inputs receive an insufficient assessment without
+repeating the calculator call. A numeric match alone cannot verify a subject
+or unit.
+A numeric final line without the required citations or calculator is withheld.
+Custom instructions, application tools and external data contexts keep their
+existing paths.
+
+### Conversation rules and short replies
+
+On an automatic standard plan without tools or external context the server
+can replay a small set of explicit statements. Examples include restoring a
+checkpoint, passing an item, applying a queue rotation, finding the overlap
+of named groups and checking the direction of an implication. Every user
+clause must be recognized. Assistant text never supplies a fact. The
+server keeps the original order, rejects conflicting deductions and uses
+the writer for incomplete, ambiguous or unsupported requests. The local
+answer uses the usual plan, size limit and final checks.
+
+For a plain request ending in an explicit output instruction, a completed
+draft may be rendered as an exact label, scalar or JSON value. The check
+rejects conflicting labels, duplicate JSON keys and incorrect field types.
+A boolean cannot stand in for a number. For an invalid finite choice the
+writer can try once more with the original question and allowed labels.
+This retry uses the same request budget and is counted as a model call.
+Validating the format alone cannot establish that the decision is right.
+
+Automatic spreadsheet and web calculations keep their progress labels
+out of retrieved passages. The writer can inspect the tool response, but
+these drafts stay private until checked. A copy of a tool envelope or plan
+instruction is withheld, including across continuation boundaries. The
+assessment reports insufficient support. A second opinion from the same
+writer cannot verify which evidence belongs to an unrecognized web
+calculation, so the server skips that review.

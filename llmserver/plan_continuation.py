@@ -7,6 +7,7 @@ import httpx
 from .admission import estimate_tokens
 from .backends import text_only
 from .plan_requirements import long_form
+from .plan_writing import stalled
 
 
 def _visible(text):
@@ -106,7 +107,8 @@ def _restarted_json(question, prefix):
     return text[end:].lstrip().startswith(text[:end])
 
 
-def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, attempts, question):
+def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, attempts, question, writing=None,
+                  reject=None):
     """Keep the original tool transcript and just one growing assistant prefix.
 
     Each call goes through the same scheduler, quota and plan budget. Validate
@@ -143,6 +145,8 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
         combined = prefill + prefix
         messages = [*history, {**assistant, "content": combined}] if combined else prompt
         limit = _allowance(backend, messages, stats, opts.get("max_tokens") or 512, prefix)
+        if writing:
+            limit = writing.limit(prefix, backend, limit)
         if limit <= 0:
             break
         options["max_tokens"] = limit
@@ -174,7 +178,7 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
         if body is None:
             break
         suffix = _suffix(combined if prefill and body.startswith(combined) else prefix, body)
-        if not suffix.strip():
+        if not suffix.strip() or (writing and stalled(prefix + suffix)):
             break
         if result["finish_reason"] == "length":
             recent = [*recent[-11:], suffix]
@@ -183,7 +187,11 @@ def extend_answer(backend, cancel, prompt, opts, draft, stats, hold, charge, att
         draft.append(suffix)
         prefix += suffix
         stats = result
-        yield {"draft": suffix} if hold else suffix
+        if reject:
+            if reject(prefix):
+                break
+        else:
+            yield {"draft": suffix} if hold else suffix
         if stats["finish_reason"] == "stop":
             break
     return stats
