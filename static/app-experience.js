@@ -68,10 +68,31 @@ function saveDraft() {
     else sessionStorage.removeItem(key);
   } catch {} // Storage may be disabled.
 }
+// Put an existing new-chat draft aside while a moved follow-up is being
+// reviewed. Restore it on the next empty new chat without mixing prompts.
+function holdNewDraft() {
+  const key = draftKey("new");
+  if (!key || !$("input").value) return;
+  try {
+    const held = JSON.parse(sessionStorage.getItem(key + ":held") || "[]");
+    held.push($("input").value);
+    sessionStorage.setItem(key + ":held", JSON.stringify(held));
+  } catch {} // Storage may be disabled.
+}
 function restoreDraft() {
   const key = draftKey(current && (current.messages.length ? current.id : "new"));
   let text = "";
-  try { if (key) text = sessionStorage.getItem(key) || ""; } catch {}
+  try {
+    if (key) text = sessionStorage.getItem(key) || "";
+    if (key && !text && !current.messages.length) {
+      const held = JSON.parse(sessionStorage.getItem(key + ":held") || "[]");
+      if (held.length) {
+        text = held.pop();
+        sessionStorage.setItem(key, text);
+        sessionStorage.setItem(key + ":held", JSON.stringify(held));
+      }
+    }
+  } catch {}
   $("input").value = text;
   autoGrow();
 }

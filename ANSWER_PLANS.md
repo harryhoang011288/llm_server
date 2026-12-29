@@ -191,6 +191,8 @@ For short prose, a repeated passage can also stop generation when recent phrases
 
 ## Recovery and limits
 
+Only the latest reply can resume. If you try to send a follow-up while a reply is paused, **Move draft to new chat** keeps the previous chat resumable. **Send here** adds the follow-up to this chat instead. When switching chats, a foreground reply asks before stopping. Background replies appear in the chat list once the server accepts them.
+
 Collapse the plan to see the current step and the number of finished steps. **Pause plan** stays available in both views when recovery is enabled. It stops generation and releases the inference slot. Expand a step to see its completion criterion and actions. Use **Resume plan** on the latest reply after stopping or reopening a chat. If planning is off, choose **Turn on Answer plan** first. A restart never triggers an unattended tool call.
 
 - **Cancel step** skips a tool step that is running or waiting. It stays cancelled when the plan resumes, and steps that depend on it stay blocked. Resuming runs failed lookups and calculations again and regenerates the answer and its verification.

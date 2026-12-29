@@ -107,6 +107,11 @@ from a partial answer.
 - Unsent text survives a reload in the same tab when session storage is available.
   Drafts are separate by account and chat, with one shared new-chat draft per
   account in the tab. Sending clears the draft. Attachments are excluded.
+- Before switching chats during a foreground reply, choose **Stay** or **Stop and leave**.
+  Accepted background replies continue when you switch. The chat list shows which ones are queued or running.
+- Sending a follow-up in a paused chat removes Resume from the earlier reply.
+  **Move draft to new chat** carries the unsent message and its attachments to a fresh chat.
+  Review it there before sending. **Send here** continues the original conversation.
 
 ### Keeping details in a long chat
 
