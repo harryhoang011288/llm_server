@@ -19,7 +19,7 @@ from llmserver.tool_registry import ToolRegistry
 from llmserver.tools import ToolContext
 from llmserver.verification import visible_answer
 from tools import benchmark_grounding as grounding, benchmark_workflows as workflows
-from tools.benchmark_plans import CASES, ROLE_CASES, correct
+from tools.benchmark_plans import CASES, COMPARISON_CASES, correct
 from tools.compare_json_plans import CountCalls
 
 
@@ -39,7 +39,7 @@ class Case:
 
 
 def reference():
-    for name, text, target in (*CASES, *ROLE_CASES):
+    for name, text, target in (*CASES, *COMPARISON_CASES):
         lang, kind, *_ = name.split("-")
         tools = {"math": ("calculator",), "units": ("convert_units",)}.get(kind, ())
         yield Case(name, kind, lang, text, expected=target, tools=tools)

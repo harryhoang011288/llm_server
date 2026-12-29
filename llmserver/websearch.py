@@ -1,17 +1,15 @@
-"""Web search and safe page fetching (public addresses only).
-
-The server's own index (web_answers.py) answers first. Only when it finds too little is somebody else asked: Brave if a key
-is saved, else DuckDuckGo. Admins can turn that backup off."""
+"""Web search (DuckDuckGo, or Brave if a key is saved) and safe page fetching (public addresses only)."""
 
 import os
 import re
 import socket
 import threading
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from . import state as shared
 from .grounding import identifiers, normalize, patterns
+from .web_text import FULL_PAGE, html_to_text, page_text
 
 
 BRAVE_ENDPOINT = os.environ.get("BRAVE_ENDPOINT", "https://api.search.brave.com/res/v1/web/search")
@@ -19,11 +17,12 @@ DDG_ENDPOINT = os.environ.get("DDG_ENDPOINT", "https://html.duckduckgo.com/html/
 
 MAX_QUERIES = 2       # searches per web_search call
 MAX_RESULTS = 6       # results given to the model per call (both queries together)
-READ_PAGES = 3        # how many of them come with text from their page
-PAGES_TEXT = 4500     # characters of that text in all: when fewer pages open, the model gets more of each
-FULL_PAGE = 200       # characters; a page with less didn't really open ("turn on JavaScript"): used if nothing better is there
+READ_PAGES = 3        # so many pages with text are waited for
+PAGES_TEXT = 4500     # characters that the model gets of all pages together: the pieces that say most (web_parts.py)
 PAGES_WAIT = 6        # seconds to wait for the pages at most
 PAGES_GRACE = 2       # seconds that better results still get once READ_PAGES pages are in
+FULL_TEXT = 100_000   # characters of a page that are looked through
+PDF, PDF_BYTES = re.compile(r"\.pdf(?:$|[?#])", re.I), 10_000_000     # a longer one isn't read
 DDG_RETRY_PAUSE = float(os.environ.get("LLM_DDG_RETRY_PAUSE", 1.5))  # seconds before asking again after a bot check
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) llm-server/1.0"}
 _certificates = None
@@ -38,51 +37,6 @@ def certificates():
     return _certificates
 
 
-_TAG_NAME = re.compile(r"/?[a-z][a-z0-9]*", re.I)
-_SKIPPED = {name: re.compile(f"</{name}\\s*>", re.I) for name in
-            ("script", "style", "noscript", "svg", "head", "nav", "footer", "form")}
-_NEW_LINE = re.compile(r"br|/(?:p|div|li|h\d)", re.I)
-_ROLE_MAIN = re.compile(r"\srole\s*=\s*[\"']?main\b", re.I)
-
-
-def html_to_text(html: str, main: bool = False) -> str:
-    """The readable text of a page; with main, only from where its content starts: at the title (<h1>), or
-    else at the marked main part (menus come before them).
-    One pass, never searching the same part twice: a regex such as <form.*?</form> takes minutes on a
-    page of unclosed tags, and stops every other request meanwhile."""
-    import html as htmllib
-
-    def tidy(parts):
-        text = re.sub(r"[ \t\r\f\v]+", " ", htmllib.unescape("".join(parts)))
-        return re.sub(r"\n\s*\n+", "\n", text).strip()
-
-    out, pos, unclosed, begin, title = [], 0, set(), 0, 0
-    while (start := html.find("<", pos)) >= 0:
-        end = html.find(">", start)
-        if end < 0:
-            break
-        out.append(html[pos:start])
-        m = _TAG_NAME.match(html, start + 1, end)
-        name = m.group().lower() if m else ""
-        pos = end + 1
-        if main and not begin and (name in ("main", "article") or _ROLE_MAIN.search(html, start, end)):
-            begin, title = len(out), 0  # a heading further up is the site's name
-        elif main and not title and name == "h1":
-            title = len(out)
-        if name in _SKIPPED and name not in unclosed:
-            close = _SKIPPED[name].search(html, pos)
-            if close:
-                pos = close.end()
-            else:
-                unclosed.add(name)
-        out.append("\n" if _NEW_LINE.fullmatch(name) else " ")
-    out.append(html[pos:])
-    for start, least in ((title, PAGES_TEXT // READ_PAGES), (begin, FULL_PAGE)):
-        if start and len(text := tidy(out[start:])) >= least:
-            return text
-    return tidy(out)
-
-
 # Words that ask for something recent. Such a query gets the month and year added when it has no
 # year, so the engine prefers recent pages (small models often leave the date out).
 _RECENT = re.compile(
@@ -90,12 +44,15 @@ _RECENT = re.compile(
     r"breaking|currently|current|recent|recently|upcoming|this weekend)\b"
     r"|tin tức|mới nhất|hôm nay|hôm qua|tuần này|hiện nay|gần đây", re.I)
 _YEAR = re.compile(r"\b(?:19|20)\d\d\b")
-# Request words around a query ("search the web for ...", "can you look up ..."), not search terms. "Google"
-# and "search" alone are such words only after "please" or "can you": not in "Google CEO", "search engine history".
+# Request words around a query ("search the web for ...", "can you look up ..."), not search terms. "Google" with a
+# capital and "search" alone are such words only after "please" or "can you": not in "Google CEO", "search engine history".
+_GOOGLES = (r"(?! (?:maps?|translate|dịch|drive|docs|sheets|slides|forms|photos|flights|calendar|chrome|play|earth|meet|scholar|"
+            r"classroom|cloud|home|pay|ads|pixel)\b)")
 _FILLER = re.compile(
     r"^(?P<asked>(?:(?:please|hey|ok|okay)[, ]+)?(?:(?:can|could|would) you (?:please )?)?(?<=[, ]))?"
     r"(?:(?:do a |run a )?(?:web )?search(?: (?:the web|online|the internet)(?: for| about)?| for| about)|look up|"
-    r"find(?: me| out)|tell me|show me|(?(asked)(?:google|search|find)|(?!)))\s+", re.I)
+    r"find(?: me| out)|tell me|show me|(?-i:google)" + _GOOGLES + r"|"
+    r"(?(asked)(?:google" + _GOOGLES + r"|search|find)|(?!)))\s+", re.I)
 _SPACES = re.compile(r"\s+")
 MAX_QUERY_CHARS = 150
 
@@ -154,12 +111,23 @@ def plan_queries(args: dict, now=None, user_text: str = "") -> List[dict]:
     return out
 
 
-class NothingToSearch(Exception):
-    """The own index is empty or broken, and nobody else may be asked."""
-
-
 class SearchBlocked(Exception):
     """The search engine answered with a bot check, not results (usually passes on a retry)."""
+
+
+class Found(list):
+    """Results. `missing` says why one of two searches has none."""
+    missing = ""
+
+
+def why(error) -> str:
+    return "DuckDuckGo turned this search away, because it takes the server for a program" if isinstance(error, SearchBlocked) else "the search engine couldn't be asked"
+
+
+def count(engine, outcome):
+    """For Settings and the self-check: how often a search engine answers, turns this server away or fails."""
+    if shared.SEARCHES:
+        shared.SEARCHES.count(engine, outcome)
 
 
 def search_brave(query: str, key: str, n: int = 5, *, country="", language="") -> List[dict]:
@@ -293,7 +261,7 @@ def page_encoding(data: bytes, cut: bool = False) -> str:
 
 
 def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_redirects: int = 5,
-             max_bytes: int = 5_000_000, allow: Optional[Callable[[str], bool]] = None):
+             max_bytes: int = 5_000_000):
     """GET for addresses found on the web (search results, links read by a tool). Only public
     addresses are fetched: the name is resolved and checked, then the connection goes to that
     checked address (with the original Host header and TLS name), so DNS can't switch to a
@@ -301,7 +269,7 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
     checked the same way. Connects directly (no system proxy): a proxy would connect to the
     address itself. Reads at most max_bytes of the body (the rest is dropped); the response's
     final address is in .url_final. timeout is per read; all of it together may take twice as long,
-    so a site that sends a few bytes at a time can't hold a chat's slot. allow: asked before each redirect whether to follow it."""
+    so a site that sends a few bytes at a time can't hold a chat's slot."""
     import httpx
     deadline = time.monotonic() + 2 * timeout
     with httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False, verify=certificates()) as client:
@@ -319,8 +287,6 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
             try:
                 if r.is_redirect and r.headers.get("location"):
                     url = str(u.join(r.headers["location"]))
-                    if allow and not allow(url):
-                        raise BlockedAddress(f"it leads to {url[:200]}")
                     continue
                 body = bytearray()
                 for part in r.iter_bytes():
@@ -346,26 +312,27 @@ def safe_get(url: str, headers: Optional[dict] = None, timeout: float = 6, max_r
 
 def fetch_page_text(url: str) -> str:
     try:
-        r = safe_get(url, headers=UA, timeout=6, max_bytes=2_000_000)
+        r = safe_get(url, headers=UA, timeout=6, max_bytes=PDF_BYTES if PDF.search(url) else 2_000_000)
+        if r.status_code == 200 and r.content[:5] == b"%PDF-" and not r.truncated:
+            from .workers import web_pdf
+            return web_pdf(r.content, 5)[1]
         if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
             return ""
-        return html_to_text(r.text, main=True)
+        return page_text(r.text)
     except Exception:
         return ""
 
 
-def read_pages(results: list, recent: bool = False) -> Dict[int, str]:
-    """`results`: search results, or just addresses. Reads all pages side by side; returns the text of READ_PAGES of them by position, the first ones that
-    have text. Many sites refuse programs or need JavaScript: the next results stand in for them. Once enough
-    pages are in, only better-ranked ones are waited for, and only for PAGES_GRACE. They share PAGES_TEXT
-    equally; what a short page doesn't need goes to the longer ones."""
-    results = [{"url": r} if isinstance(r, str) else r for r in results]
-    pages, news, own = {}, threading.Condition(), shared.OWN_SEARCH
+def read_pages(urls: List[str]) -> Dict[int, str]:
+    """Reads all pages side by side; returns the texts that came in, by position.
+    Many sites refuse programs or need JavaScript: the next results stand in for them. Once READ_PAGES pages are in, only
+    better-ranked ones are waited for, and only for PAGES_GRACE. A page that didn't really open only counts if there are fewer."""
+    pages, news = {}, threading.Condition()
 
     def read(i):
         text = ""
         try:
-            text = own.text(results[i], recent) if results[i].get("source") == "index" else fetch_page_text(results[i]["url"])
+            text = fetch_page_text(urls[i])
         finally:
             with news:
                 pages[i] = text
@@ -375,98 +342,76 @@ def read_pages(results: list, recent: bool = False) -> Dict[int, str]:
         return [i for i in sorted(pages) if len(pages[i]) >= FULL_PAGE][:READ_PAGES]
 
     def enough():
-        return len(pages) == len(results) or len(full()) == READ_PAGES
+        return len(pages) == len(urls) or len(full()) == READ_PAGES
 
     def settled():
-        return len(pages) == len(results) or all(i in pages for i in range(full()[-1]))
+        return len(pages) == len(urls) or all(i in pages for i in range(full()[-1]))
 
-    for i in range(len(results)):  # daemon: a page that is still loading must not hold up a server stop
+    for i in range(len(urls)):  # daemon: a page that is still loading must not hold up a server stop
         threading.Thread(target=read, args=(i,), daemon=True, name="web-page").start()
     with news:
         if news.wait_for(enough, PAGES_WAIT):
             news.wait_for(settled, PAGES_GRACE)
-        for i, r in enumerate(results):     # a slow website: its stored text is better than nothing
-            if i not in pages and r.get("page"):
-                pages[i] = r["page"]
-        best = full()
-        best += [i for i in sorted(pages) if pages[i] and i not in best][:READ_PAGES - len(best)]
-        texts, left = {i: pages[i] for i in sorted(best)}, PAGES_TEXT
-    for n, i in enumerate(sorted(texts, key=lambda i: len(texts[i]))):
-        room = left // (len(texts) - n)
-        left -= min(room, len(texts[i]))
-        if len(texts[i]) > room:
-            if results[i].get("source") == "index":
-                texts[i] = own.parts(results[i], texts[i], room)
-            texts[i] = texts[i][:room].rstrip("0123456789.,")  # half a number would be a wrong one
-    return texts
+        best = [i for i in sorted(pages) if len(pages[i]) >= FULL_PAGE]
+        best += [i for i in sorted(pages) if pages[i] and i not in best][:max(0, READ_PAGES - len(best))]
+        return {i: pages[i][:FULL_TEXT] for i in sorted(best)}
 
 
-def search_backup(query: str, **region) -> List[dict]:
+def best_parts(questions: List[str], results: List[dict], texts: Dict[int, str]) -> Dict[int, str]:
+    """What the model gets of these pages."""
+    from . import web_parts
+    parts = web_parts.choose(questions, {i: {"title": results[i]["title"], "text": text} for i, text in texts.items()},
+                             PAGES_TEXT, web_parts.model())
+    return {i: text if len(text) == len(texts[i]) else text.rstrip("0123456789.,") for i, text in parts.items()}     # half a number would be a wrong one
+
+
+def search_one(query: str, **region) -> List[dict]:
     """Brave if a key is set (DuckDuckGo if Brave fails), else DuckDuckGo."""
     results, key = [], shared.SETTINGS.get("brave_api_key")
     if key:
         try:
             results = [dict(r, source="brave") for r in search_brave(query, key, **region)]
+            count("brave", "answered")
         except Exception as e:
+            count("brave", "failed")
             print("Brave search failed, using DuckDuckGo:", e)
     if not results:
         import httpx
         try:
-            results = search_ddg(query, **region)
-        except (SearchBlocked, httpx.ConnectError, httpx.ConnectTimeout):
-            # A bot check, or a connection that didn't open (about 1 in 7 in testing), usually works
-            # a moment later; anything else (a timeout mid-answer, an HTTP error) is reported as is.
-            time.sleep(DDG_RETRY_PAUSE)
-            results = search_ddg(query, **region)
+            try:
+                results = search_ddg(query, **region)
+            except (SearchBlocked, httpx.ConnectError, httpx.ConnectTimeout):
+                # A bot check, or a connection that didn't open (about 1 in 7 in testing), usually works
+                # a moment later; anything else (a timeout mid-answer, an HTTP error) is reported as is.
+                time.sleep(DDG_RETRY_PAUSE)
+                results = search_ddg(query, **region)
+        except Exception as e:
+            count("duckduckgo", "refused" if isinstance(e, SearchBlocked) else "failed")
+            raise
+        count("duckduckgo", "answered")
         results = [dict(r, source="duckduckgo") for r in results]
     return results
-
-
-def search_dated(query: str, plain: str = "", **region) -> List[dict]:
-    """The backup, and once more without the added month and year if nothing has them."""
-    return search_backup(query, **region) or (search_backup(plain, **region) if plain and plain != query else [])
-
-
-def search_one(query: str, plain: str = "", **region) -> List[dict]:
-    """[{title, url, snippet, source}]: from the own index, or from the backup too if that finds too little.
-    `plain`: the query without an added month and year, for the own index, which knows the dates of its pages."""
-    plain, own, found = plain or query, shared.OWN_SEARCH, None
-    if own:
-        found = own.find(plain, MAX_RESULTS, recent=plain != query)
-        if found.enough:
-            return found.results
-    if not shared.SETTINGS.get("search_backup", True):
-        if not found or found.problem:
-            raise NothingToSearch(found.problem if found else "there is no web index, and the backup search engine is turned off")
-        return found.results
-    try:
-        others = search_dated(query, plain, **region)
-    except Exception as e:
-        if not (found and found.results):
-            raise
-        print("The backup search failed:", e)
-        others = []
-    # What the own index found wasn't enough, so it comes after.
-    there = {r["url"].rstrip("/") for r in others}
-    return others + [r for r in found.results if r["url"].rstrip("/") not in there] if found else others
 
 
 def web_search(queries) -> List[dict]:
     """Runs one or two searches side by side, merges them (first result of each query, then the
     second of each ..., no address twice, at most MAX_RESULTS) and reads their pages.
-    `queries`: a string, or plan_queries() output. Raises if every search failed."""
+    `queries`: a string, or plan_queries() output. A dated query that finds nothing is tried
+    again without the date. Raises if every search failed."""
     from concurrent.futures import ThreadPoolExecutor
     plan = [{"q": queries, "plain": queries}] if isinstance(queries, str) else list(queries)
     plan = [p for p in plan if p.get("q")]
     if not plan:
         return []
 
-    def run(i_p, search=search_one):
+    def run(i_p):
         i, p = i_p
         if i:
             time.sleep(0.3 * i)  # two requests at the same instant look more like a bot
         try:
-            found = search(p["q"], **({"plain": p["plain"]} if p["plain"] != p["q"] else {}))
+            found = search_one(p["q"])
+            if not found and p["plain"] != p["q"]:
+                found = search_one(p["plain"])
             # Stable within each query. No extra requests or historical context.
             exact = patterns(identifiers(normalize(p.get("plain") or p["q"])))
             if exact:
@@ -479,36 +424,19 @@ def web_search(queries) -> List[dict]:
         except Exception as e:
             return [], e
 
-    def together(search):
-        with ThreadPoolExecutor(len(plan)) as pool:
-            done = list(pool.map(lambda i_p: run(i_p, search), enumerate(plan)))
-        errors = [e for _, e in done if e is not None]
-        if len(errors) == len(done):
-            raise errors[0]
-        results, seen = [], set()
-        for i in range(max(len(f) for f, _ in done)):
-            for f, _ in done:
-                if i < len(f) and f[i]["url"] not in seen and len(results) < MAX_RESULTS:
-                    seen.add(f[i]["url"])
-                    results.append(f[i])
-        return results
-    results, recent = together(search_one), any(p["q"] != p["plain"] for p in plan)
-    texts = read_pages(results, recent)
-    if results and 0 not in texts and results[0].get("source") == "index" and shared.SETTINGS.get("search_backup", True):
-        # The index knew its best page only by a link, and the page can't be opened: it wasn't enough after all.
-        for i, text in texts.items():
-            results[i].update(page=text, fetched=time.time())
-        try:
-            others = together(search_dated)
-            there = {r["url"].rstrip("/") for r in others}
-            results = (others + [results[i] for i in texts if results[i]["url"].rstrip("/") not in there])[:MAX_RESULTS]
-            texts = read_pages(results, recent)
-        except Exception as e:
-            print("The backup search failed:", e)
-    for i, text in texts.items():
+    with ThreadPoolExecutor(len(plan)) as pool:
+        done = list(pool.map(run, enumerate(plan)))
+    errors = [e for _, e in done if e is not None]
+    if len(errors) == len(done):
+        raise errors[0]
+    results, seen = Found(), set()
+    results.missing = why(errors[0]) if errors else ""
+    for i in range(max(len(f) for f, _ in done)):
+        for f, _ in done:
+            if i < len(f) and f[i]["url"] not in seen and len(results) < MAX_RESULTS:
+                seen.add(f[i]["url"])
+                results.append(f[i])
+    texts = read_pages([r["url"] for r in results])
+    for i, text in best_parts([p["plain"] for p in plan], results, texts).items():
         results[i]["text"] = text
-        if results[i].get("source") == "index":
-            results[i]["snippet"] = ""      # these are parts of the text
-    if shared.OWN_SEARCH:
-        shared.OWN_SEARCH.remember(results)
     return results

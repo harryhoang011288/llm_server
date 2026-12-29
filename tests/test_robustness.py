@@ -38,6 +38,10 @@ def test_page_text():
     page = ("<head><title>x</title></head><HEADER>Top</HEADER><script>if (a < b) {}</script >"
             "<p>One &amp; two</p><ul><li>3</li></ul><form>never closed 1 < 2")
     assert html_to_text(page) == "Top One & two\n 3\n never closed 1 < 2"
+    table = "<table>\n<tr>\n<th>Pos\n</th><th>Team</th></tr>\n<tr><td>1</td>\n<td><a>City</a><br>\n(C)</td><td>\n</td><td>89</td></tr></table>\nAfter"
+    assert [line.strip() for line in html_to_text(table).splitlines()] == ["Pos | Team", "1 | City (C) | | 89", "After"]
+    layout = "<table><tr><td><p>First.</p><p>" + "Long. " * 1000 + "</p><p>Last.</p></td></tr></table>"      # a whole page in one cell
+    assert html_to_text(layout).startswith("First.\n") and "|" not in html_to_text(layout)
 
 
 def test_text_from_the_main_part_on():

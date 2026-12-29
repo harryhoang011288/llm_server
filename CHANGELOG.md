@@ -2,7 +2,26 @@
 
 ## Unreleased
 
-- Search the web with an index of your own. **Settings → Tools and web search → Web search → Build your own web index** has the server visit the most visited websites and those that you add, and answers from their pages first. DuckDuckGo, or Brave with a key, is asked when the index finds too little, and you can switch that off. Each result says who found it. Nothing changes until you start it.
+- SQL mode checks for a fresh query before answering and can show totals, row counts and requested workbooks directly. A follow-up such as “What about October?” can reuse a recent monthly filter and run it again. Invalid filters and conflicting aggregates raise errors. Excel exports respect the requested row limit.
+
+- See the specific problem above an answer that needs review. Open **Show checks** for the step count and remaining notes.
+- Read and edit long step labels on a phone, keep the approval button in view and confirm before discarding edits. Paused plans offer a way to turn planning back on before you resume.
+- Answer plan now marks finished steps with a gray check, the current step with a rotating ring and upcoming steps with dashed circles. The ring stays still when you prefer reduced motion. Collapsing the plan keeps the active step, progress count and **Pause plan** in view.
+- Removed Specialist mode and its extra analysis call. **Reply details** still shows plan steps, sources and answer checks. Older clients can still send `plan_specialists`, which the server ignores.
+- Read full sheet titles and starter prompts with larger text on small phones. Keyboard focus and selected sources are easier to see in both themes.
+- Search Settings by feature, including OCR, Voice and Brave, and return to the same results with Back.
+- See the selected document collections or SQL-only mode before sending. The assistant picker and Send stay within reach on small phones.
+- **Reply details** collects completed plans, token counts, context and timing below each answer. The header shows the ready model and warns when context is over 80% full.
+- Find tools by name or ID in **Settings → Tools and web search**, browse by task and tap a name for details. If search settings fail to load, you can retry and still manage tools.
+- Web search uses DuckDuckGo, or Brave with a key, as in the last release. The web index of your own that recent test builds offered is gone. If you had started one, its files are deleted when the server starts, and searches use DuckDuckGo again even if **Ask DuckDuckGo** was off.
+- Read websites that put their whole page into a form, as those made with ASP.NET do. A web search got no text from them. Among them are tradingeconomics.com, qdnd.vn and vanban.chinhphu.vn.
+- See how often DuckDuckGo turns your server away, under **Settings → Tools and web search → Web search**. It takes some servers for a program and gives them nothing. The self-check warns when that is half of the searches, and an answer says so when one of its two searches is missing. A Brave key helps.
+- Lose no request when an update takes over at the very moment in which an app sends its next one on an open connection. It could end with “connection reset”.
+- Read PDFs in a web search, and pages whose text only JavaScript shows, as far as they carry it as data.
+- Find answers in other words, or in another language, on the pages of a web search. The model used to get the start of three pages. Now the server reads all pages found and picks the pieces that say most about the question, by their words and, with the embedding model of the knowledge base, by their meaning. Tables keep their rows, and a list that you ask for isn't cut up.
+- Look up facts on the web instead of answering from the model's memory: “Who painted the Mona Lisa?”, “dân số Đà Nẵng”, “minimum wage 2026”. With web search on, the server searches such a question itself, before the model writes.
+- Search the web for “google translate” when somebody asks for it, instead of “translate”.
+- Show no source numbers that don't exist. A small model wrote “[1]” behind facts that it hadn't looked up.
 - Find Settings by task under Chat, Tools and data, Server, and Activity and support. Empty groups and unavailable voice and image controls stay hidden.
 - **Apps and devices** brings together network sharing, the phone QR code, app addresses and API keys. Settings checks Tailscale only when you open this panel.
 - **General** now holds Voice, local OCR for attachments and keyboard shortcuts. Expand **Other shortcuts** to see the fixed keys.

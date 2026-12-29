@@ -1,0 +1,4 @@
+interface:
+  display_name: "LLM Server Development"
+  short_description: "Trace, improve and test the llm_server gateway"
+  default_prompt: "Use $llm-server-dev to investigate this llm_server request, recommend a change and verify the approved work."

@@ -170,6 +170,11 @@ def test_from_the_settings_to_an_answer(make_server, tmp_path):
     assert looked[0]["sql"][0].startswith("SELECT SUM(v)") and "\nFROM [dbo].[Orders]" in looked[0]["sql"][0]
     asked = [r for r in s.engine_requests() if "SQL mode is on" in json.dumps(r)]
     assert asked and all(set(r["tools"]) <= {"query_database", "calculator"} for r in asked if r.get("tools"))
+    helper = {"type": "function", "function": {"name": "helper", "parameters": {"type": "object"}}}
+    for extra in (dict(tools=[helper]), dict(tool_choice="none")):
+        response = s.chat("How many orders?", database_only=True, **extra)
+        assert response.status_code == 400 and "SQL mode" in response.text
+    assert "999" not in s.chat("repeat:There are 999 orders.", database_only=True).raise_for_status().json()["choices"][0]["message"]["content"]
     listed = next(t for t in s.get("/api/tools").json()["tools"] if t["name"] == "query_database")
     assert listed["tables"][1] == {"name": "Orders", "columns": ["OrderId", "OrderDate", "Total", "Status"]}
 
@@ -850,3 +855,301 @@ def test_the_benchmark_knows_a_right_answer():
     assert benchmark_database.holds("7,000,000 in Huế on 2026-12-01", [7_722_006_000, "Hà Nội", day]) == ["7722006000", "Hà Nội", "2026-12-11"]
     assert benchmark_database.holds("16,096,809,000 in all", [("not", 16_096_809_000)]) and not benchmark_database.holds("7,722,006,000", [("not", 16_096_809_000)])
     assert len(benchmark_database.questions()) == 44 and len(benchmark_database.questions(sql_mode=True)) == 48
+
+
+def sql_chat(registry, script, prompt, *, history=(), user="reader", policy=False):
+    messages = [*history, {"role": "user", "content": prompt}]
+    account = dict(role="admin", id=user)
+    tools = [t for t in registry.for_user(account) if t.name in sql_tool.SQL_MODE_TOOLS]
+    ctx = ToolContext(account, user_text=prompt, database_only=True)
+    events = list(stream_with_tools(script, messages, threading.Event(), tool_ctx=ctx, server_tools=tools, task_plan=policy))
+    return "".join(e for e in events if isinstance(e, str)), [e for e in events if isinstance(e, dict)]
+
+
+@pytest.mark.parametrize("policy", [False, PlanOptions("standard", auto=True)])
+def test_sql_grounding_before_streaming(database, policy):
+    tools = ToolRegistry(None, None)
+    for script in (Script("There are 999 orders."),
+                   Script(call("query_database", operation="total", table="Missing"), "Revenue is 456,250,000."),
+                   Script(*[call("query_database", operation="total", table="Missing")] * 2, "There are 999 orders.")):
+        text, events = sql_chat(tools, script, "How many orders do we have?", policy=policy)
+        assert text and "SQL" in text and not any(n in text for n in ("999", "456"))
+        assert not any("draft" in e for e in events)
+        assert all(e["assessment"]["state"] != "done" for e in events if "assessment" in e)
+
+
+@pytest.mark.parametrize("prompt,expected", [
+    ("Delete order 1005", "read-only"),
+    ("What is the phone number of our employee Phạm Quốc Bảo?", "read-only"),
+    ("Xóa đơn hàng 1005", "chỉ đọc"),
+])
+def test_sql_no_read_explains_scope_in_question_language(database, prompt, expected):
+    text, events = sql_chat(ToolRegistry(None, None), Script("Done. 999"), prompt)
+    assert expected in text and "999" not in text and not any("search" in e for e in events)
+
+
+def test_sql_closed_schema(database, monkeypatch):
+    tools, runs = ToolRegistry(None, None), []
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: runs.append(a) or "done")
+    for extras in (dict(filter="Paid = no"), dict(excel=True)):
+        script = Script(call("query_database", operation="rows", table="Orders", **extras), "Done")
+        _, events = sql_chat(tools, script, "Show me ten orders")
+        assert not runs and any(e.get("search", {}).get("status") == "error" for e in events)
+
+
+@pytest.mark.parametrize("fn,sql", [("AVG", "AVG(v)"), ("MIN", "MIN(v)"), ("MAX", "MAX(v)"), ("COUNT", "COUNT_BIG(v)")])
+def test_sql_preserves_aggregate(fn, sql):
+    args = dict(operation="total", table="Orders", column=f"{fn}(Total)")
+    assert looked_up(**args)[2][0].startswith("SELECT " + sql + ",")
+    with pytest.raises(ValueError):
+        looked_up(**args, function="sum")
+
+
+def test_sql_rejects_unrelated_equalities():
+    for where in ("Orders.OrderDate = Orders.Total", "Orders.OrderId = Customers.CustomerId", "Orders.Total = Orders.Total"):
+        with pytest.raises(ValueError):
+            looked_up(operation="total", table="Orders", where=where)
+
+
+def test_sql_verified_total_and_month_followup(database, monkeypatch):
+    tools, runs = ToolRegistry(None, None), []
+
+    class Invoices(Sent):
+        def rows(self, sql, params=()):
+            runs.append((sql, params))
+            return [(Decimal("510751000.00") if len(runs) == 1 else Decimal("778786000.00"), 16, 16)]
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Invoices(), [CUSTOMERS, ORDERS], a, ctx).run())
+    prompt = "Tổng doanh thu tháng 11 năm 2026 là bao nhiêu?"
+    first = call("query_database", operation="total", table="Orders", function="sum", where="Paid = no and OrderDate >= '2026-11-01' and OrderDate < '2026-12-01'")
+    text, _ = sql_chat(tools, Script(first), prompt)
+    assert "510.751.000" in text
+    history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": text}]
+    follow = "Còn tháng 10 thì sao?"
+    second, events = sql_chat(tools, Script(), follow, history=history)
+    assert "778.786.000" in second and len(runs) == 2 and "SUM(v)" in runs[1][0]
+    assert "2026-10" in str(runs[1][1]) and "Paid" in runs[1][0]
+    assert any(e.get("search", {}).get("sql") for e in events)
+    sql_chat(tools, Script("I don't know"), follow, history=history, user="different")
+    database._keep(database.settings, database.known)
+    sql_chat(tools, Script("I don't know"), follow, history=history)
+    assert len(runs) == 2
+
+
+def test_sql_reuse_sum_row_count(database, monkeypatch):
+    tools = ToolRegistry(None, None)
+    seen = []
+
+    class Amounts(Sent):
+        def rows(self, sql, params=()):
+            seen.append(sql)
+            return [(1578052000, 40, 39)]
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Amounts(), [CUSTOMERS, ORDERS], a, ctx).run())
+    calls = [call("query_database", operation="total", table="Orders", function=f, where="Paid = no")["tool_calls"][0] for f in ("count", "sum")]
+    text, _ = sql_chat(tools, Script({"tool_calls": calls}), "How many orders are unpaid and how much is that?")
+    assert len(seen) == 1 and "SUM(v)" in seen[0] and "40" in text and "1,578,052,000" in text
+    for extra in ({}, {"function": "count"}):
+        seen.clear()
+        query = call("query_database", operation="total", table="Orders", where="Paid = no", **extra)
+        text, _ = sql_chat(tools, Script(query), "How many orders are still unpaid, and how much money is that?")
+        assert len(seen) == 1 and "SUM(v)" in seen[0] and "40" in text and "1,578,052,000" in text
+
+
+def test_sql_review_scoring():
+    for answer in ("37 million", "37K", "37%", "-37", "−37", "37.000.000", "37,000,000", "37 triệu", "37.0 billion"):
+        assert benchmark_database.holds(answer, [37]), answer
+    assert benchmark_database.holds("38,325,000", [38325736])
+    assert not benchmark_database.holds("-37", [-37])
+    assert not benchmark_database.holds("-37%", [("percent", -37)])
+    assert benchmark_database.holds("37 percent", [("percent", -37)])
+    assert not benchmark_database.holds("Sales decreased by approximately **7.79%**", [("percent", -7.79477)])
+    assert benchmark_database.holds("Sales increased by 7.79%", [("percent", -7.79477)])
+    assert benchmark_database.holds("Sales decreased by 7.79%", [("percent", 7.79477)])
+
+
+def test_sql_review_file_and_evidence():
+    import io
+    import openpyxl
+
+    def book(rows):
+        wb = openpyxl.Workbook()
+        for row in [("OrderId", "Total"), *rows]:
+            wb.active.append(row)
+        data = io.BytesIO()
+        wb.save(data)
+        return data.getvalue()
+
+    expected = ("OrderId", "Total", {1: 200, 2: 100})
+    good = book([(2, 100), (1, 200)])
+    tools, calls = ["query_database"], [{"result": "2 rows"}]
+    assert not benchmark_database.score("Ready", [], tools, calls, [good], expected)
+    for wrong in ([(1, 200), (1, 200)], [(1, 100), (2, 200)], [(1, 200), (3, 100)]):
+        assert benchmark_database.score("Ready", [], tools, calls, [book(wrong)], expected)
+    assert benchmark_database.score("37", [37], tools, [{"error": "unavailable"}], [])
+    assert benchmark_database.score("37", [37], [], [], [])
+    assert benchmark_database.score("37 [error: timeout]", [37], tools, calls, [])
+    assert benchmark_database.score("37", [37], [*tools, "helper"], calls, [], sql_mode=True)
+    assert not benchmark_database.score("Unknown", ["?"], [], [], [])
+    assert benchmark_database.holds("Alex | 10\nBa | 20", [{"Alex": 20, "Ba": 10}])
+    assert benchmark_database.timings([{"seconds": n} for n in range(1, 21)]) == {"n": 20, "p50": 10, "p95": 19}
+
+
+def test_sql_timeout_and_empty_are_different(database, monkeypatch):
+    tools = ToolRegistry(None, None)
+    query = call("query_database", operation="total", table="Orders", column="Total")
+    prompt = "How much did the orders cost?"
+
+    class Report(Sent):
+        rows_returned = None
+
+        def rows(self, sql, params=()):
+            if self.rows_returned is None:
+                raise sql_server.QueryTimeout("the database needed longer than 20 seconds")
+            return self.rows_returned
+
+    db = Report()
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(db, [CUSTOMERS, ORDERS], a, ctx).run())
+    text, events = sql_chat(tools, Script(query, "It cost 999"), prompt)
+    assert "timed out" in text and "999" not in text
+    assert not any(e.get("search", {}).get("sql") for e in events)
+    db.rows_returned = [(None, 0, 0)]
+    text, events = sql_chat(tools, Script(query), prompt)
+    assert text == "No matching rows." and any(e.get("search", {}).get("sql") for e in events)
+
+
+def test_sql_review_phase_totals():
+    assert benchmark_database.phases([{"queue_ms": 1.1}, {"queue_ms": .9}, {"seconds": .2},
+                                      {"prompt_ms": 25, "generation_ms": 0}]) == {
+        "queue_ms": 2, "prompt_ms": 25, "generation_ms": 0, "sql_tool_ms": 200}
+    assert benchmark_database.phases([])["prompt_ms"] is None
+
+
+def test_sql_review_scope_keeps_separate_counts(database):
+    from llmserver.sql_turn import combined
+
+    query = sql_tool.tool().spec()["function"]["parameters"]
+    pair = [call("query_database", operation="total", table="Orders", function=f, where="Paid = yes")["tool_calls"][0]
+            for f in ("sum", "count")]
+    for count in [dict(where="Paid = no"), dict(where="Paid = yes", column="Total")]:
+        separate = [pair[0], call("query_database", operation="total", table="Orders", function="count", **count)["tool_calls"][0]]
+        assert combined(separate, query) == separate
+
+
+def test_sql_export_once_for_an_explicit_request(database):
+    from llmserver.sql_turn import requested
+
+    tool = sql_tool.tool()
+    schema = tool.spec()["function"]["parameters"]
+    prompt = "export all unpaid orders to excel"
+
+    def rows(**options):
+        return call("query_database", operation="rows", table="Orders", **options)["tool_calls"]
+
+    for text in (prompt, "xuất danh sách khách hàng ở hà nội ra excel"):
+        original = rows(where="Paid = no")
+        planned = requested(original, schema, text)
+        assert json.loads(planned[0]["function"]["arguments"]) == dict(operation="rows", table="Orders", where="Paid = no", excel=True)
+        assert "excel" not in json.loads(original[0]["function"]["arguments"])
+    for text in ("how do i export unpaid orders to excel?", "show the unpaid orders", "do not export to excel",
+                 "preview unpaid orders in excel", "export the names and then the orders to excel", "export if approved to excel"):
+        assert requested(original, schema, text) == original
+    hidden = server_spec(tool, [{"role": "user", "content": "Show the orders"}], None)["function"]["parameters"]
+    assert requested(original, hidden, prompt) == original
+    for calls in (rows(), rows(excel=False, where="Paid = no"), rows(filter="Paid = no"), original * 2):
+        assert requested(calls, schema, prompt) == calls
+
+
+def test_sql_complete_groups_do_not_need_a_second_model_call(database, monkeypatch):
+    tools = ToolRegistry(None, None)
+
+    class Groups(Sent):
+        def rows(self, sql, params=()):
+            return [("Hà Nội", 2500, 4, 2, 7, 3100), ("Huế", 600, 3, 2, 7, 3100)]
+
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Groups(), [CUSTOMERS, ORDERS], a, ctx).run())
+    query = call("query_database", operation="group", table="Orders", function="sum", by="Customers.City", column="Total")
+    script = Script(query, query)
+    answer, _ = sql_chat(tools, script, "Total sales for each city", policy=PlanOptions("standard", auto=True))
+    assert len(script.calls) == 1
+    assert not benchmark_database.holds(answer, [{"Hà Nội": 2500, "Huế": 600}])
+
+
+def test_sql_single_month_group_followup(database, monkeypatch):
+    tools = ToolRegistry(None, None)
+    queries = []
+
+    class Months(Sent):
+        def rows(self, sql, params=()):
+            queries.append((sql, params))
+            if "GROUP BY" in sql:
+                return [("2026-11", 510751000, 16, 1, 16, 510751000)]
+            return [(778786000, 16, 16)]
+
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Months(), [CUSTOMERS, ORDERS], a, ctx).run())
+    query = call("query_database", operation="group", table="Orders", column="Total", function="sum",
+                 by="OrderDate", period="month", where="OrderDate = 2026-11")
+    prompt = "Tổng doanh thu tháng 11 năm 2026 là bao nhiêu?"
+    text, _ = sql_chat(tools, Script(query), prompt)
+    assert "510.751.000" in text
+    history = [{"role": "user", "content": prompt}, {"role": "assistant", "content": text}]
+    answer, _ = sql_chat(tools, Script(), "Còn tháng 10 thì sao?", history=history)
+    assert "778.786.000" in answer and len(queries) == 2 and "2026-10" in str(queries[-1][1])
+
+
+def test_sql_top_groups_by_the_customer_instead_of_the_measure():
+    result, _, sql = looked_up("Who are our top 3 customers by total sales?", operation="top", table="Orders",
+                               by="Total", columns=["CustomerId", "Total", "CustomerName"], limit=3)
+    assert result.args["by"] == "Customers.TenKH" and result.args["column"] == "Total"
+    assert "SUM(v)" in sql[0] and "GROUP BY k" in sql[0]
+
+
+def test_sql_year_before_a_range_keeps_both_conditions():
+    scope = dict(operation="group", table="Orders", column="Total", function="sum", by="OrderDate", period="month")
+    where = "2026 and OrderDate >= 2026-01-01 and OrderDate <= 2026-11-30"
+    found = looked_up(where=where, **scope)[2]
+    assert found == looked_up(where="OrderDate = " + where, **scope)[2]
+    with pytest.raises(ValueError):
+        looked_up(where="2026 and Total >= 2026", **scope)
+
+
+def test_sql_customer_count_uses_the_foreign_key_once_per_customer():
+    args = dict(operation="total", table="Orders", column="CustomerId")
+    count = "How many different customers bought something in November?"
+    assert "COUNT_BIG(DISTINCT v)" in looked_up(count, **args)[2][0]
+    assert "COUNT_BIG(v)" in looked_up(count, function="count", **args)[2][0]
+    assert "SUM(v)" in looked_up("Sum the IDs", **args)[2][0]
+    clients = Table("dbo", "KhachHang", (Column("MaKH", "int", key=True),), ())
+    bills = Table("dbo", "HoaDon", (Column("MaKH", "int", key=True), Column("NgayLap", "date")),
+                  (Link("MaKH", "dbo.KhachHang", "MaKH"),))
+    prompt = "Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm 2026?"
+    found = looked_up(prompt, [clients, bills], operation="group", table="HoaDon", column="MaKH", by="NgayLap",
+                      period="month", where="NgayLap = 2026-11", columns=["MaKH", "TenKH"])
+    assert "COUNT_BIG(DISTINCT v)" in found[2][0] and "GROUP BY k" in found[2][0]
+
+
+@pytest.mark.parametrize("options", [
+    dict(by="CustomerId", function="count_distinct", where="OrderDate = 2026-11"),
+    dict(by="OrderDate", where="2026-11", columns=["CustomerId"]),
+])
+def test_sql_distinct_buyers_in_a_month(database, monkeypatch, options):
+    tools, queries = ToolRegistry(None, None), []
+
+    class Buyers(Sent):
+        def rows(self, sql, params=()):
+            queries.append((sql, params))
+            return [("2026-11", 13, 16, 1, 16, None)]
+
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Buyers(), [CUSTOMERS, ORDERS], a, ctx).run())
+    query = call("query_database", operation="group", table="Orders", period="month", **options)
+    answer, _ = sql_chat(tools, Script(query, "Unknown"), "How many different customers bought something in November 2026?")
+    assert len(queries) == 1 and "COUNT_BIG(DISTINCT v)" in queries[0][0] and "[CustomerId] AS v" in queries[0][0]
+    assert "[OrderDate]" in queries[0][0] and "2026-11" in str(queries[0][1])
+    assert "13" in answer and "16 rows" in answer
+
+
+def test_sql_distinct_buyers_never_invent_the_month_or_change_other_counts():
+    query = dict(operation="group", table="Orders", period="month")
+    with pytest.raises(ValueError):
+        looked_up("How many customers ordered in November?", by="CustomerId", function="count_distinct", **query)
+    for prompt, extra in [("How many orders?", {}), ("How many customers?", {"function": "count"})]:
+        sql = looked_up(prompt, by="OrderDate", where="2026-11", columns=["CustomerId"], **extra, **query)[2][0]
+        assert "COUNT_BIG(DISTINCT v)" not in sql

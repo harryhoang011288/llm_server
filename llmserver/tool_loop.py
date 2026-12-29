@@ -12,12 +12,13 @@ from dataclasses import replace
 import uuid
 from typing import List, Optional
 
-from . import state as shared
+from . import sql_turn, state as shared
 from .admission import estimate_tokens
 from .backends import Backend, ContextOverflow, text_only
-from .chat_tools import LOOKUPS, TOOLS, about, exact, lookup_name, reads
+from .chat_tools import TOOLS, about, exact, lookup_name, reads
 from .library import Library, any_name, is_table
 from .lookups import LOOKUP_CLASSES
+from .citations import RealSources, real_sources
 from .plan_calendar import clock_date
 from .plan_clarify import clarify
 from .plan_choices import compact_value, label_options, retry_prompt, short_limit
@@ -27,22 +28,23 @@ from .plan_units import request as unit_request
 from .plan_updates import updated_value
 from .plan_requirements import requirements, set_bullets
 from .plan_documents import document_request
+from .plan_facts import fact_question
 from .plan_sources import note_time, web_request
 from .plan_checks import completion_issue, limitation
 from .planning import LocalPlan, PlanOptions, approved_count, draft_task_plan, plan_frame, request_text, with_plan
 from .plan_continuation import extend_answer, more_room
-from .plan_execution import LOCAL, ExecutionPlan, independent, level, timed_call
+from .plan_execution import LOCAL, ExecutionPlan, independent, level, paired_lookup, timed_call
 from .plan_runtime import Budget, LimitReached
 from .plan_tables import table_plan
-from .plan_roles import guide, paired_lookup, select_roles
+from .plan_values import label_target
 from .plan_evidence import converted_answer, missing_input, valid_output, valid_measurement
 from .quality import compact_model, plain_turn
-from .sql_tool import SQL_MODE
+from .sql_tool import SQL_MODE, SQL_MODE_TOOLS
 from .tool_contract import CutOff, ToolProtocolError, arguments, check_choice
 from .tool_recovery import Recovery
 from .verification import AnswerCheck, arithmetic, check_answer, clarification, visible_answer, _generate
 from .tool_registry import ToolRegistry
-from .tool_routing import shortlist
+from .tool_routing import _latest, shortlist
 from .tool_schema import analysis_scope, server_spec, tool_hint
 from .table_scope import clarification_context
 from .tokens import count_tokens, cut_to
@@ -141,6 +143,20 @@ def _without_tool_text(pieces, cancel):
         yield rest
     if hide.hidden and not cancel.is_set() and not hide.shown.rsplit("</think>", 1)[-1].strip():
         yield NO_ANSWER_TEXT
+
+
+def _with_real_sources(pieces, highest):
+    """A stream without the numbers of sources that the model wasn't given."""
+    clean = RealSources(highest)
+    for piece in pieces:
+        if isinstance(piece, dict):
+            if rest := clean.end():
+                yield rest
+            yield piece
+        elif text := clean.feed(piece):
+            yield text
+    if rest := clean.end():
+        yield rest
 
 
 def _fit(content, ctx, messages, tools, max_tokens, waiting):
@@ -349,12 +365,17 @@ class Reply:
         self.gap, self.revised, self.guided = False, False, True
         self.targeted, self.focus = False, None  # the one skipped step the model is asked for again
         self.sources = self.made_calls = self.event_count = self.plan_ms = 0
-        self.facts = {}
         self.sent = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}  # results from the app
         self.recovery = Recovery()
         self.said, self.handed_back = [], False
+        self.sql = sql_turn.SqlTurn(self.ctx, messages) if getattr(self.ctx, "database_only", False) else None
 
     def run(self):
+        if self.sql:
+            if self.client_tools or self.tool_choice not in (None, "auto", "required"):
+                raise ToolProtocolError("SQL mode requires server tools only")
+            self.office, self.web, self.kb_collections, self.withheld_tools = None, False, None, []
+            self.server_tools = [t for t in self.server_tools or () if t.source == "built-in" and t.name in SQL_MODE_TOOLS]
         # Remove a forbidden offer at the source, including withheld tools from long histories.
         if (isinstance(self.task_plan, PlanOptions) and self.task_plan.auto
                 and self.tool_choice in (None, "auto") and self.messages[-1]["role"] == "user"
@@ -531,17 +552,16 @@ class Reply:
         if (not plain_turn(self.messages[:start] + self.messages[-1:])
                 or self.messages[-1]["content"].strip() != self.question_text):
             return None
-        if not self.policy.specialists:
-            allow_json = self.policy.local_json and self.policy.infer_json_object
-            if value := updated_value(self.question_text, prior, allow_json):
-                return LocalPlan(answer=value)
+        allow_json = self.policy.local_json and self.policy.infer_json_object
+        if value := updated_value(self.question_text, prior, allow_json):
+            return LocalPlan(answer=value)
         if prior:
             return None
         if value := copy_target(self.question_text):
             return LocalPlan(answer=value, copy_code=True)
         if masked := redact(self.question_text):
             return LocalPlan(answer=masked, masked=True)
-        if (not self.plugins and not self.web and not self.withheld_tools and not self.policy.specialists
+        if (not self.plugins and not self.web and not self.withheld_tools
                 and (response := clarify(self.question_text))
                 and len(response.encode()) <= (self.opts.get("max_tokens") or 4096)):
             return LocalPlan(answer=response, waiting=response.endswith("?"))
@@ -555,6 +575,8 @@ class Reply:
         """Which server tools this reply offers. Returns a question if it is open which table an analysis is about."""
         messages, ctx = self.messages, self.ctx
         self.routing_messages = messages
+        if sql_turn.TOOL in self.plugins:
+            self.ctx.sql_request = _latest(messages)
         self.direct = self.standalone()
         self.adjusted = ""
         if self.direct:
@@ -593,6 +615,7 @@ class Reply:
         self.open_library()
         self.lookups = {tool.name: tool(self) for tool in LOOKUP_CLASSES if tool.offered(self)}
         self.choose_source_request()
+        self.choose_first_search()
         self.scope = self.table = None
         if auto_analysis and "analyze_table" in self.plugins:
             self.scope = analysis_scope(self.routing_messages, ctx)
@@ -600,7 +623,7 @@ class Reply:
                 return self.scope.question
             if (self.policy and self.policy.auto and self.policy.verify and not self.preview and not self.resuming
                     and self.policy.mode in ("standard", "deep") and getattr(ctx, "files", ())
-                    and not self.approved and not self.policy.specialists and not self.thinking
+                    and not self.approved and not self.thinking
                     and not self.office and not self.kb_collections
                     and not self.opts.get("response_format") and not self.opts.get("stop")
                     and not getattr(ctx, "database_only", False) and self.plugins["analyze_table"] is analyzer
@@ -620,7 +643,7 @@ class Reply:
         self.document = self.web_request = None
         self.web_results = []
         if (not self.lookups or self.direct or not self.policy or not self.policy.automatic()
-                or self.policy.specialists or not self.free_choice or self.thinking or self.office
+                or not self.free_choice or self.thinking or self.office
                 or self.opts.get("response_format") or self.opts.get("stop") or self.ctx.files
                 or getattr(self.ctx, "database_only", False)
                 or any(t.source != "built-in" or t.name not in TOOLS or t.requires == "database"
@@ -639,6 +662,21 @@ class Reply:
                 self.direct = LocalPlan("web_search", {"queries": [self.web_request.query]})
                 self.lookups = {"web_search": self.lookups["web_search"]}
                 self.plugins, self.withheld = {}, {}
+
+    def choose_first_search(self):
+        """A question about a fact is looked up before the model answers. It may still search for more, or use another tool."""
+        self.fact = ""
+        text = self.messages[-1].get("content") if self.messages and self.messages[-1].get("role") == "user" else None
+        if (not isinstance(text, str) or "web_search" not in self.lookups or not self.free_choice or self.direct or self.web_request
+                or self.kb_collections or self.steady or self.office or self.opts.get("response_format") or getattr(self.ctx, "files", ())
+                or getattr(self.ctx, "database_only", False)
+                or any(t.source != "built-in" for t in self.server_tools or ())):
+            return      # their documents, files or own tools may know better
+        fact = fact_question(text, company=any(t.requires == "database" for t in self.server_tools or ()))
+        if not self.policy:
+            self.fact = fact
+        elif fact and self.policy.automatic():
+            self.direct = LocalPlan("web_search", {"queries": [fact]})
 
     def open_library(self):
         """Whole documents and exact figures from the knowledge base, beside the search."""
@@ -663,7 +701,7 @@ class Reply:
         if self.steady or (self.free_choice and all(t.source in ("built-in", "documents") for t in offered)):
             offered.sort(key=lambda t: t.name)
         own = [t.definition() for t in self.lookups.values()] + \
-            [server_spec(t, [] if self.steady else self.routing_messages, self.ctx, self.scope) for t in offered]
+            [server_spec(t, [] if self.steady and t.requires != "database" else self.routing_messages, self.ctx, self.scope) for t in offered]
         if self.approved:
             allowed = set(plan_frame(self.approved)["plan_tools"]) - set(LOCAL)
             if allowed - {t["function"]["name"] for t in own}:
@@ -675,7 +713,7 @@ class Reply:
         self.calculator = "calculator" in self.plugins and self.plugins["calculator"].source == "built-in"
 
     def choose_checks(self):
-        """How the draft of a planned reply is checked, and by which roles."""
+        """How the draft of a planned reply is checked."""
         policy = self.policy
         if (policy and policy.infer_json_object and policy.automatic_output(self.own or self.client_tools)
                 and not self.thinking and not self.office and not self.opts.get("response_format")
@@ -686,25 +724,19 @@ class Reply:
                               if policy and policy.verify and not self.preview else None)
         if check and policy.automatic_output(self.own or self.client_tools) and not self.opts.get("response_format"):
             check.normalize_bullets = plain_turn(self.messages) and not self.thinking
-            if check.normalize_bullets and not self.direct and not self.policy.specialists and self.local_input():
+            if check.normalize_bullets and not self.direct and self.local_input():
                 check.choices = label_options(self.question_text)
         self.short = None
         self.retried = False
-        if (check and policy.continuations is None and not self.direct and not policy.specialists
+        if (check and policy.continuations is None and not self.direct
                 and self.local_input() and plain_turn(self.messages) and not self.own and not self.client_tools
                 and self.messages[-1]["content"].strip() == self.question_text):
             self.short = short_limit(self.question_text, check.choices)
             if self.short and (self.opts.get("max_tokens") or 4096) < self.short:
                 self.short = None
-        self.roles = None
-        if (policy and policy.specialists and not self.preview and not self.client_tools
-                and self.tool_choice in (None, "auto", "none")):
-            if not (check and (check.expected is not None or check.percentage)):
-                self.roles = select_roles(self.question_text, policy.mode,
-                                          bool(self.approved or self.resuming or self.ctx.files))
-        if self.roles and check:
-            check.specialists = True
-            check.ranking = self.roles.target
+        if (check and not self.direct and self.free_choice and not self.approved and not self.resuming
+                and not self.ctx.files and not check.response_format and plain_turn(self.messages)):
+            check.ranking = label_target(self.question_text)
         if check and self.deep:
             recent = text_only([m for m in self.messages if m.get("role") in ("user", "assistant")][-3:])
             check.context = [str(m.get("content") or "")[-500:] for m in recent[:-1]]
@@ -715,6 +747,8 @@ class Reply:
     def brief_model(self):
         """self.msgs: the messages for the engine, with what it should know about its tools."""
         self.msgs = [dict(m) for m in self.messages]
+        # The model is told to cite sources, so it does, also those that it doesn't have.
+        self.cites = bool(self.lookups) and not re.search(r"\[\d", request_text(self.messages) if self.messages else "")
         self.compact = bool("search_documents" in self.lookups and compact_model(getattr(self.backend, "name", "")) and not self.thinking)
         if self.own:  # only when the server offers tools: a pure pass-through leaves the messages alone
             self.instruct(" ".join(self.tool_notes()))
@@ -806,6 +840,10 @@ class Reply:
                 return STOP
         if self.cancel.is_set():
             return STOP
+        if self.sql and not rnd and not self.resuming and not self.approved and sql_turn.TOOL in schemas:
+            if follow := self.sql.followup():
+                yield from self.bound_calls(0, sql_turn.TOOL, schemas, follow)
+                return (yield from self.after_sql())
         if not rnd and self.table:
             return (yield from self.compute_table(schemas))
         if not rnd and self.direct:
@@ -818,6 +856,9 @@ class Reply:
                 return DONE
             if self.direct.answer:
                 return (yield from self.local_answer(self.direct.answer))
+        if not rnd and self.fact:
+            yield from self.bound_calls(0, "web_search", schemas, {"queries": [self.fact]})
+            return STOP if self.cancel.is_set() else AGAIN
         if self.web_request and self.web_results and not self.gap and not self.check.failed:
             pending = self.graph.missing()
             if not any(s.tool == "web_search" for s in pending):
@@ -845,10 +886,6 @@ class Reply:
         if self.resuming:
             self.steps = [f"[{s.tool}] {s.label}" for s in self.graph.steps if s.state == "pending"]
         prompt = with_plan(view, self.steps if self.guided else [], bool(self.approved or self.resuming), self.bullets)
-        if self.roles:
-            prompt = yield from self.assign_role(rnd, prompt, kw.get("tools", []))
-            if self.cancel.is_set():
-                return STOP
         forced = rnd == 0 and self.tool_choice == "required"
         calls, draft = yield from self.generate(prompt, kw, hold, answering, forced)
         self.charge(self.stats)
@@ -862,6 +899,8 @@ class Reply:
         if not calls:
             if forced:
                 raise ToolProtocolError("Backend did not return a required tool call")
+            if self.sql and not self.sql.verified:
+                return (yield from self.sql_response(self.sql.failure(), failed=True))
             return (yield from self.finish(rnd, prompt, draft, hold, schemas))
         self.check_calls(calls, schemas)
         mine = [c for c in calls if c["function"].get("name") in self.names]
@@ -870,8 +909,38 @@ class Reply:
             return DONE
         if rnd == TOOL_ROUNDS:  # no more server rounds
             return DONE
+        if self.sql:
+            calls = sql_turn.requested(calls, schemas.get(sql_turn.TOOL), self.sql.text)
         yield from self.use_tools(rnd, calls, schemas)
+        return (yield from self.after_sql()) if self.sql else AGAIN
+
+    def after_sql(self):
+        if self.cancel.is_set():
+            return STOP
+        if not self.sql.verified and (self.sql.timed_out or sql_turn.TOOL in self.recovery.closed):
+            return (yield from self.sql_response(self.sql.failure(), failed=True))
+        if (self.sql.direct and not self.opts.get("response_format") and not self.opts.get("stop")
+                and not (self.graph and self.graph.missing()) and not self.deep):
+            answer = self.sql.direct.text
+            if len(answer.encode()) <= (self.opts.get("max_tokens") or 4096):
+                self.sql.remember(answer, self.sql.direct.repeat)
+                return (yield from self.sql_response(answer))
         return AGAIN
+
+    def sql_response(self, answer, failed=False):
+        """A tool result or an explicit limitation, without asking a writer to invent missing data."""
+        if self.cancel.is_set():
+            return STOP
+        if failed and self.opts.get("response_format"):
+            raise ToolProtocolError("SQL mode could not verify the requested result")
+        self.stats = {"finish_reason": "stop"}
+        if self.check:
+            state = "insufficient" if failed else "done"
+            report = dict(state=state, confidence="limited" if failed else "matched", corrected=False,
+                          attempted=False, escalated=False, notes=[answer] if failed else [])
+            return (yield from self.assessed(answer, report, True))
+        yield answer
+        return DONE
 
     def offer(self, spent_up):
         """The tools that may still be called."""
@@ -900,6 +969,9 @@ class Reply:
                      if n not in self.withheld and (n not in self.plugins or n in self.fitting)]
         if self.approved:
             proposed, cost = list(self.approved), {}
+        elif self.sql and policy and policy.auto and not self.deep and sql_turn.TOOL in available:
+            label = "Tra cứu dữ liệu" if self.sql.vi else "Query the selected tables"
+            proposed, cost = ["[query_database] " + label], {}
         elif not rnd and self.table:
             vi = re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold())
             labels = (("Đọc bảng đã chọn", "Đọc bảng thứ hai") if vi else
@@ -907,18 +979,12 @@ class Reply:
             proposed, cost = ["[analyze_table] " + label for label in labels[:len(self.table.calls)]], {}
         elif policy and not rnd and (self.direct or policy.local_simple or policy.local_json_plan(self.question_text, offer)):
             # Local steps do not need model-generated labels or instructions for the writer.
-            if self.direct and self.roles:
-                yield {"stage": "specialist", "specialist": "planner", "local": True}
             proposed, cost = [], {}
         elif policy and self.calculator and arithmetic(self.question_text) is not None:
             proposed, cost = [], {}
         else:
-            if self.roles:
-                yield {"stage": "specialist", "specialist": "planner"}
-                if self.cancel.is_set():
-                    return STOP
             proposed, cost = draft_task_plan(self.backend, self.messages, self.cancel, available, self.steps, self.outcomes,
-                                             self.deep, specialists=bool(self.roles))
+                                             self.deep)
         self.guided = bool(proposed)
         if policy and not self.approved:
             proposed = policy.normalize(proposed, available, self.question_text, self.calculator, self.gap, self.direct)
@@ -943,41 +1009,26 @@ class Reply:
             yield {"plan": []}
         return AGAIN
 
-    def assign_role(self, rnd, prompt, tools):
-        """Who writes this round: a researcher, or the writer after an analyst's look at the evidence."""
-        roles, check = self.roles, self.check
-        pending = {s.tool for s in self.graph.missing() if s.state == "pending"}
-        if (roles.research and not (check and check.sources) and (not rnd and not self.resuming or pending & LOOKUPS)
-                and any(t["function"]["name"] in LOOKUPS for t in tools)):
-            yield {"stage": "specialist", "specialist": "researcher"}
-            return guide(prompt, "researcher")
-        if roles.target and check and not roles.attempted:
-            roles.attempted = True
-            yield {"stage": "specialist", "specialist": "analyst", "local": True}
-        elif (roles.can_analyze(check, self.backend) and not (self.resuming or self.approved)
-              and (not pending or (pending <= LOOKUPS and check.sources))):
-            yield {"stage": "specialist", "specialist": "analyst"}
-            if self.cancel.is_set():
-                return prompt
-            self.facts = roles.analyze_once(check, lambda data: _generate(self.backend, self.cancel, data, 144, self.charge))
-            if self.cancel.is_set():
-                return prompt
-        yield {"stage": "specialist", "specialist": "writer"}
-        return guide(prompt, "writer", self.facts, compare=roles.analyze)
+    def invents(self):
+        """Whether source numbers that nobody gave are simply taken out. With sources in hand, the check asks for a better text."""
+        return self.cites and not (self.check and self.sources)
 
     def generate(self, prompt, kw, hold, answering, forced):
         """Streams the model's text. Returns its tool calls and the text."""
         calls, draft, thinking, drafting = None, [], False, False
         options = self.opts if not self.short else {**self.opts, "max_tokens": self.short}
         pieces = _fitted(self.backend, prompt, self.cancel, self.sent, self.policy, **kw, **options)
-        for piece in _without_tool_text(pieces, self.cancel) if answering else pieces:
+        if answering:
+            pieces = _without_tool_text(pieces, self.cancel)
+        for piece in _with_real_sources(pieces, self.sources) if self.invents() else pieces:
             if isinstance(piece, dict):
                 if piece.get("tool_calls"):
                     calls = piece["tool_calls"]
                 else:
                     self.stats = piece
                 continue
-            if forced:
+            # Draft events are visible to clients too. Do not stream a single token before a successful read.
+            if forced or self.sql and not self.sql.verified:
                 continue
             if hold and not drafting:
                 if "<think>" in piece:
@@ -1100,7 +1151,8 @@ class Reply:
             return (yield from self.compute_pair(schemas))
         if name == "web_search":
             # Use the same source validation as a model-initiated search on the next round.
-            self.recovery.closed.add(name)
+            if self.web_request:
+                self.recovery.closed.add(name)
             return AGAIN
         if self.document and not self.check.failed:
             self.recovery.closed.add(name)
@@ -1179,15 +1231,13 @@ class Reply:
 
     def review(self, text, prompt, hold, missing, local=False, unresolved=""):
         """Checks the draft against the results, and yields the answer and what the check found."""
+        if self.invents():
+            text = real_sources(text, self.sources)
         check, deep = self.check, self.deep and not local
         escalate = bool(not self.retried and not unresolved and self.policy.auto and hold and not deep and
                         (missing or check.conflicts() or check.needs_review(text)))
         if escalate:
             yield {"stage": "escalating", "planning_mode": "deep"}
-        if self.roles:
-            yield {"stage": "specialist", "specialist": "reviewer", "local": not (deep or escalate)}
-            if self.cancel.is_set():
-                return STOP
         text, report = yield from check_answer(
             check, self.backend, self.cancel, text, deep or escalate, prompt, self.opts.get("max_tokens") or 4096,
             self.charge, plan_frame(self.steps)["plan"], repair=hold and not unresolved and not self.retried)
@@ -1231,6 +1281,10 @@ class Reply:
                 report["state"] = "insufficient"
                 report["notes"].append(issue)
         report["escalated"] = escalate
+        return (yield from self.assessed(text, report, hold, deep or escalate))
+
+    def assessed(self, text, report, hold, assessment_first=False):
+        """Finish the plan and emit the checked result in the order the stream expects."""
         for action in self.graph.steps:
             if action.tool in ("answer", "verify"):
                 action.state = report["state"]
@@ -1241,7 +1295,7 @@ class Reply:
             return STOP
         if report["state"] != "done" and report["confidence"] == "matched":
             report["confidence"] = "limited"
-        if hold and not deep and not escalate:
+        if hold and not assessment_first:
             yield text
             text = ""
         yield {"assessment": report}
@@ -1306,6 +1360,7 @@ class Reply:
         """One finished call: what the page shows about it, and what the model reads."""
         name, kind, succeeded = call["function"]["name"], ev["kind"], False
         lookup = self.lookups.get(name)
+        database = name == sql_turn.TOOL and self.plugins[name].source == "built-in"
         try:
             if error:
                 raise error
@@ -1317,6 +1372,10 @@ class Reply:
                 content = f"[{self.sources}] {content}"
             made = self.ctx.take_made() if hasattr(self.ctx, "take_made") else []
             succeeded = self.succeeded(name, kind, args, content, results, made)
+            if database and made:
+                if not self.policy:
+                    succeeded = succeeded and all(valid_output(self.ctx, f) for f in made)
+                self.recovery.closed.add(name)
             ran = self.ctx.take_statements() if hasattr(self.ctx, "take_statements") else []
             event = {**ev, "status": "done", "results": results, **({"files": made} if made else {}), **({"sql": ran} if ran else {})}
             if self.policy:
@@ -1330,6 +1389,12 @@ class Reply:
         except Exception as e:
             content = lookup.failed(e) if lookup else self.recovery.failure(name, self.plugins[name], e, rnd, args, self.messages, self.ctx)
             event = {**ev, "status": "error", "error": str(e)[:300]}
+        if database:
+            if self.sql:
+                self.sql.record(succeeded and bool(event.get("sql")), self.ctx.sql_answer, error, event.get("files"))
+            self.ctx.sql_answer = None
+            if not succeeded:
+                self.ctx.take_statements()
         if step:
             self.settle(step, event, args, content, alone=together == 1)
         if self.web_request and kind == "web" and succeeded:
@@ -1354,8 +1419,8 @@ class Reply:
             step.coverage = event["coverage"]
             if step.state == "partial":
                 content = content.rsplit("\n\nPart ", 1)[0]
-        if (self.roles and self.roles.research and not (self.approved or self.resuming) and event["kind"] == "web"
-                and step.state == "done" and alone):
+        if (self.policy.auto and self.free_choice and not (self.approved or self.resuming)
+                and event["kind"] == "web" and step.state == "done" and alone):
             # One web_search may run two independent queries. Keep a single source list.
             other = paired_lookup(self.graph, step, plan_queries(args, self.ctx.now(), self.ctx.user_text), event["results"])
             if other:

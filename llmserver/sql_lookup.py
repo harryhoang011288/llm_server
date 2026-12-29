@@ -16,7 +16,7 @@ from office_tools import _question
 from office_tools._tables import MAX_CELLS, create
 from office_tools.analyze_table import PERIODS, _date_span, listed, md_table, parse_where, ungrouped
 
-from . import state as shared
+from . import sql_turn, state as shared
 from .sql_server import MOST, SHOWN, Source, folded, naming, people, quoted, short_names
 
 IN_FILE = 50_000          # rows in an Excel file
@@ -94,12 +94,22 @@ def linked(where):
 
 def unjoined(where, tables):
     """Without the likes of HoaDon.MaKH = KhachHang.MaKH, from a query that somebody pasted: how the tables are linked is known."""
-    known = {f"{name}.{c.name}".casefold() for t in tables for name in (t.name, t.id) for c in t.columns}
+    where = re.sub(r"(?i)(?<!\S)1\s*=\s*1(?=\s+and\b|\s*$)", "", where)
+    if not JOIN.search(where):
+        return re.sub(r"(?i)^\s*and\b|\band\s*$", "", where).strip()
+    names = short_names(tables)
+    known = {f"{name}.{c.name}".casefold(): (t.id, c.name) for t in tables for name in (names[t.id], t.id) for c in t.columns}
+    links = {frozenset(((t.id, link.column), (link.table, link.key))) for t in tables for link in t.links}
 
     def drop(m):
-        return "" if {re.sub(r"[\[\]]", "", side).casefold() for side in (m[1], m[2])} <= known else m[0]
+        pair = frozenset(known.get(side.replace("[", "").replace("]", "").casefold()) for side in (m[1], m[2]))
+        if None in pair:
+            return m[0]
+        if pair not in links:
+            raise ValueError("where cannot compare two columns. Use a column and a value")
+        return ""
     return re.sub(r"(?i)^(?:\s*and\b)+\s*|(?:\s+and)+\s*$|\band\s+(?=and\b)", "",
-                  JOIN.sub(drop, re.sub(r"(?i)(?<!\S)1\s*=\s*1(?=\s+and\b|\s*$)", "", where)))
+                  JOIN.sub(drop, where))
 
 
 def cleaned(value):
@@ -131,7 +141,7 @@ def quarter(value):
 EXCEL = re.compile(r"\b(?:excel|xlsx)\b", re.I)
 COUNTED = {"count", "count(*)", "rows", "row", "number", "all", "1"}        # what models write in column to count rows
 JOIN = re.compile(r"((?:\[?\w+\]?\.){1,2}\[?\w+\]?)\s*=\s*((?:\[?\w+\]?\.){1,2}\[?\w+\]?)(?=\s+and\b|\s*$)", re.I)
-MEASURE = re.compile(r"\s*(?:sum|avg|average|count|min|max)\s*\((.*)\)\s*", re.I)      # Sum(TongTien) for a column
+MEASURE = re.compile(r"\s*(sum|avg|average|count|min|max)\s*\(([^()]+)\)\s*", re.I)      # Sum(TongTien) for a column
 OWED = re.compile(r"\b(?:overdue|past due|late (?:bills?|invoices?|payments?|payers?)|ow(?:e[sd]?|ing)|debts?|outstanding|quá hạn|trễ hạn|nợ|(?:qua|tre) han|(?:dang|con|cong) no)\b", re.I)
 SENT = re.compile(r"\b(?:deliver\w*|ship\w*|giao)\b", re.I)      # what is overdue then is no payment
 # The words for what is paid, without accents: as a value of a status, and as the name of a column with yes and no
@@ -139,12 +149,6 @@ SETTLED = re.compile(r"(?:da |fully )?(?:paid(?: in full)?|settled|(?:thanh toan
 VOID = re.compile(r"cancell?ed|void(?:ed)?|refunded|written off|(?:da |bi )?huy(?: (?:bo|don))?|(?:da )?hoan tien")      # nobody owes these
 PAID = re.compile(r"(?:is|da)?(?:fully)?(?:paid|settled|thanhtoan|tattoan|tra(?:no|du|het))|datra")
 STATE = re.compile(r"pay|paid|status|state|debt|trang ?thai|tinh ?trang|thanh ?toan|cong ?no")
-
-
-def vietnamese(typed):
-    """Whether somebody writes in Vietnamese, and not in English about Nguyễn Văn An."""
-    last = (typed.strip().splitlines() or [""])[-1]
-    return bool(_numbers.VIETNAMESE.search(typed)) and not re.search(r"\b(?:the|what|which|who|when|how|show|is|are|was|did|and|of|for|by|from|with)\b", last, re.I)
 
 
 class Select:
@@ -312,15 +316,24 @@ class Lookup:
 
     def __init__(self, db, tables, args, ctx):
         self.db, self.args, self.ctx, self.notes, self.careful, self.meant, self.conditions = db, args, ctx, [], "", None, []
-        self.dots, self.asked = vietnamese(getattr(ctx, "typed_text", "")), _question.last(ctx)
-        if m := MEASURE.fullmatch(str(args.get("across") or "")):
-            args = {**args, "across": None, "column": args.get("column") or m[1]}
-        if m := MEASURE.fullmatch(str(args.get("column") or "")):
-            args = {**args, "column": m[1]}
+        self.dots, self.asked = sql_turn.vietnamese(getattr(ctx, "typed_text", "")), _question.last(ctx)
+        for key in ("across", "column"):
+            if m := MEASURE.fullmatch(str(args.get(key) or "")):
+                func, column = m[1].casefold(), m[2].strip()
+                func = "average" if func == "avg" else func
+                if (args.get("function") not in (None, func) or key == "across" and args.get("column") not in (None, "", column)
+                        or args["operation"] not in ("total", "group") or not column):
+                    raise ValueError("Conflicting aggregate. Give the column and its function separately")
+                args = {**args, key: None, "column": column, "function": func}
         if args.get("across") and args["across"] == args.get("by"):
             args = {**args, "across": None}
         self.source = source = Source(pick(tables, args.get("table")), tables)
         self.args = args = self.grouped(args)
+        if args["operation"] == "top" and args.get("by") in source.header and not args.get("column") and not args.get("period"):
+            # Some models put the ranking measure under by. Only reinterpret it if the question names the grouping.
+            measure = source.find(args["by"])
+            if self.amounts([measure]) and self.best_of({**args, "column": args["by"]}):
+                self.args = args = {**args, "by": None, "column": args["by"]}
         if args["operation"] == "top" and args.get("by") in (None, "") and (grouping := self.best_of(args)):
             args = {**args, **grouping, "function": _question.added(args.get("function"))}
             self.notes.append(f"added up for each {grouping.get('period') or grouping['by']}. For single rows of {source.name}, use operation rows")
@@ -359,15 +372,48 @@ class Lookup:
             with suppress(ValueError):      # no date can be added up
                 if source.fields[source.find(args["column"])].column.kind == "date":
                     self.args = args = {**args, "column": None}
-        if args["operation"] in ("total", "group") and args.get("column") in (None, "", "*"):
-            self.args = {**args, "column": self.amount(args)}
+        if args["operation"] in ("total", "group"):
+            self.args = args = self.linked_count(args)
+            if args.get("column") in (None, "", "*"):
+                self.args = {**args, "column": self.amount(args)}
         if args["operation"] in ("total", "top", "rows") and args.get("period"):
             dates = self.dates()
             if dates and dates[0] not in {c[0] for c in self.conditions}:       # "this year" must not become every year
                 raise ValueError(f'period is for group only. For one year or month, put it in where, such as "{self.source.header[dates[0]]} = {dt.date.today().year}"')
         self.limit = max(1, min(int(args.get("limit") or SHOWN), MOST))
         self.file = bool(args.get("excel"))
+        self.request = getattr(ctx, "sql_request", None)
+        if self.request is None:
+            self.request = self.asked.casefold()
+        self.file_limit = None
+        if self.file:
+            self.check_export()
+            self.file_limit = sql_turn.export_limit(self.request, args, self.limit)
+            if self.file_limit == 0:
+                raise ValueError("An export limit must be positive")
         self.descending = self.ranked(args)
+
+    def linked_count(self, args):
+        """Count the named customers once even if a customer has several orders."""
+        if args.get("function") not in (None, "count_distinct") or not _question.counts(self.asked):
+            return args
+        column, columns = args.get("column"), args.get("columns") or []
+        # A distinct key in by can only give its place to a date actually named in the filter.
+        misplaced = (not column and not columns and args.get("function") == "count_distinct"
+                     and args.get("period") and not args.get("across") and args["operation"] == "group")
+        key = args.get("by") if misplaced else column or (columns[0] if len(columns) == 1 else None)
+        if not key:
+            return args
+        for link in self.source.table.links:
+            if (link.table in self.source.by_id and key.casefold() == link.column.casefold()
+                    and _question.counts_of(self.asked, self.source.by_id[link.table].name)):
+                if misplaced:
+                    dates = {i for i, _, _ in self.conditions if self.source.fields[i].column.kind == "date"}
+                    if len(dates) != 1:
+                        raise ValueError("Give the date filter in where and the key to count in column")
+                    args = {**args, "by": self.source.header[dates.pop()]}
+                return {**args, "column": key, "function": "count_distinct"}
+        return args
 
     def grouped(self, args):
         """What to group by can stand under across or column: "column": "OrderDate", "period": "month", "columns": ["Total"].
@@ -430,6 +476,11 @@ class Lookup:
     def whole(self, where):
         """A filter that is only a year, a month or a quarter is about the date of the table."""
         dates = self.dates()
+        # "2026 and OrderDate >= ..." can only qualify the explicit calendar column. Keep both predicates.
+        if self.args.get("period") and self.args.get("by") and (m := re.match(r"(?i)^(\d{4})\s+and\s+([\w.]+)\s*[<>=]", where)):
+            by = self.source.find(self.args["by"])
+            if by in dates and m[2].casefold() == self.source.header[by].casefold():
+                return f"[{self.source.header[by]}] = {where}"
         return f"[{self.source.header[dates[0]]}] = {where}" if dates and (quarter(where) or _date_span(where)) else where
 
     def dates(self):
@@ -510,9 +561,10 @@ class Lookup:
 
     def told(self, sql):
         """The rows that the answer rests on. In SQL mode the page shows the statement, a clause to a line."""
+        result = self.rows(sql)
         if getattr(self.ctx, "database_only", False):
             self.ctx.statements.append(CLAUSE.sub(lambda m: "\n" + m[1] if m[1] else m[0], self.db.written(sql, self.select.params))[:6000])
-        return self.rows(sql)
+        return result
 
     def other_value(self):
         """Asked without accents about "can tho", the 4B once looked for Đà Nẵng. Says so when the question names another value."""
@@ -567,6 +619,8 @@ class Lookup:
         self.file_hint()
         self.other_value()
         if self.careful:        # without the number of all rows
+            if getattr(self.ctx, "database_only", False):
+                self.ctx.sql_answer = None
             text = f"{self.source.name}{self.where}\n{self.careful}\n" + text.partition("\n")[2].partition("\n\nAll groups together")[0]
             self.notes = [n for n in self.notes if not n.startswith("showing ")]
         return text + ("\nNote: " + "; ".join(self.notes) + "." if self.notes else "")
@@ -609,14 +663,16 @@ class Lookup:
                 near = [v for v in found if folded(v) and (folded(v) in asked or asked in folded(v))]
                 shown = near or found
                 self.notes.append(f"{self.source.header[i]} has {'values like ' if len(shown) > 8 or near else 'only '}" + ", ".join(shown[:8]))
+        if getattr(self.ctx, "database_only", False):
+            self.ctx.sql_answer = sql_turn.Answer("Không có dòng nào phù hợp." if self.dots else "No matching rows.")
         return f"{self.head(0)}. Tell the user that nothing matches, or correct a value and call once more."
 
     # -------------------------------------------------------------- operations
     def describe(self):
         source, shown = self.source, list(self.source.own())[:60]
-        count = self.rows(f"SELECT COUNT_BIG({self.select.one()}){self.select.body()}")[0][0]
+        count = self.told(f"SELECT COUNT_BIG({self.select.one()}){self.select.body()}")[0][0]
         columns = ",".join(self.select.shown(i) for i in shown)
-        rows = self.rows(f"SELECT TOP ({SAMPLE}) {columns}{self.select.body()}")
+        rows = self.told(f"SELECT TOP ({SAMPLE}) {columns}{self.select.body()}")
         out = []
         for n, i in enumerate(shown):
             column, values = source.fields[i].column, [r[n] for r in rows if r[n] not in (None, "")]
@@ -643,6 +699,12 @@ class Lookup:
         func, i = self.args.get("function") or ("sum" if self.args.get("column") else "count"), self.column("column")
         if i is None and func != "count":
             raise ValueError(f"column is missing: which column to {func}? Columns: {', '.join(self.source.header[:40])}")
+        own = self.amounts(self.source.own())
+        meant = _question.amount(self.asked, [self.source.fields[n].column.name for n in own])
+        # A row count plus a single unambiguous amount share one query even when the model omitted the function.
+        if (getattr(self.ctx, "database_only", False) and i is None and func == "count" and meant is not None
+                and _question.counts(self.asked) and re.search(r"\b(?:and|va)\b.*\b(?:how much|sum|total|tong|bao nhieu tien)\b", folded(self.asked))):
+            func, i = "sum", own[meant]
         value, count, filled = self.measured(func, i)
         if not count:
             return self.nothing()
@@ -653,11 +715,31 @@ class Lookup:
             self.shares(True)
         self.bare(func, i)
         text = f"{self.head(count)}\n\n{what}: **{self.figure(func, i, value) or 'none'}**"
-        own = self.amounts(self.source.own())
-        meant = _question.amount(self.asked, [self.source.fields[n].column.name for n in own])
         if i is None and not self.args.get("function") and (len(own) == 1 or meant is not None):      # asked for "the total" only
             text += f"\nsum of {self.source.header[own[meant or 0]]}: **{self.say(self.measured('sum', own[meant or 0])[0]) or 'none'}**"
+        if direct := self.numeric(func, i, value, count, filled):
+            self.ctx.sql_answer = direct
         return text
+
+    def numeric(self, func, i, value, count, filled=None):
+        """Format a count or measure with its scope. Keep the validated arguments for a month-only change."""
+        if (getattr(self.ctx, "database_only", False) and not self.careful and value is not None
+                and (i is not None or func == "count" and self.args.get("function")) and isinstance(value, (int, float, Decimal))):
+            label = {"sum": "Tổng", "count": "Số lượng", "average": "Trung bình", "min": "Nhỏ nhất",
+                     "max": "Lớn nhất", "count_distinct": "Số giá trị khác nhau"}[func] if self.dots else func.replace("_", " ").capitalize()
+            column = self.source.header[i] if i is not None else None
+            target = self.source.name + ("." + column if column else "")
+            unit = "dòng" if self.dots else "row" if count == 1 else "rows"
+            detail = f"{self.many(count)} {unit}" if i is not None else ""
+            if filled is not None and filled < count and i is not None:
+                detail += f", {self.many(count - filled)} NULL"
+            scope = self.where.removeprefix(" where ")
+            caption = " · ".join(x for x in (target, scope, detail) if x).replace("`", "'")
+            direct = f"{label} **{self.figure(func, i, value)}**\n\n`{caption}`"
+            repeat = dict(operation="total", table=self.source.name, function=func, where=scope)
+            if column:
+                repeat["column"] = column
+            return sql_turn.Answer(direct, sql_turn.monthly(repeat, self.source, self.conditions))
 
     @property
     def owed(self):
@@ -761,7 +843,22 @@ class Lookup:
         # How many rows is said once, and not for the lines of bills: small models take 370 lines for 370 bills.
         lines = any(self.source.by_id[link.table].links for link in self.source.table.links)
         width = 2 if i is None or lines and func != "average" else 3
-        text = f"{self.head(count)}\n\n" + md_table([title, what, counted][:width], [[name(r[0]), self.figure(func, i, r[1]), self.many(r[2])][:width] for r in shown])
+        header = [title, what, counted][:width]
+        cells = [[name(r[0]), self.figure(func, i, r[1]), self.many(r[2])][:width] for r in shown]
+        text = f"{self.head(count)}\n\n" + md_table(header, cells)
+        if getattr(self.ctx, "database_only", False) and not self.file and not self.careful and groups == len(shown):
+            # A month filtered and grouped by that same date is still one monthly measure.
+            single = None
+            if period == "month" and groups == 1 and by in {c[0] for c in self.conditions}:
+                single = self.numeric(func, i, shown[0][1], count)
+            if single and single.repeat:
+                self.ctx.sql_answer = single
+            elif all(isinstance(r[1], (int, float, Decimal)) for r in shown):
+                # Table and column names and the group labels are data, never Markdown.
+                def literal(label):
+                    return "`" + str(label).replace("`", "'").replace("\r", " ").replace("\n", " ") + "`"
+                table = md_table([literal(h) for h in header], [[literal(k), *values] for k, *values in cells])
+                self.ctx.sql_answer = sql_turn.Answer(literal(self.source.name + self.where) + "\n\n" + table, grouped=True)
         if groups > len(shown):
             self.notes.append(f"showing {len(shown)} of {self.many(groups)} groups")
             if total is not None:       # the total of two years is not the one of the twelve months shown
@@ -872,8 +969,10 @@ class Lookup:
         if sort is not None:
             order = f" ORDER BY {self.select.value(sort)} {'DESC' if self.descending else 'ASC'}"
         top = min(IN_FILE, MAX_CELLS // len(cols) - 1) if self.file else self.limit
+        if self.file_limit:
+            top = min(top, self.file_limit)
         listed = ",".join(self.select.shown(c) for c in cols)
-        count = self.rows(f"SELECT COUNT_BIG({self.select.one()}){self.select.body()}")[0][0]
+        count = self.told(f"SELECT COUNT_BIG({self.select.one()}){self.select.body()}")[0][0]
         if not count:
             return self.nothing()
         rows = self.told(f"SELECT TOP ({top}) {listed}{self.select.body()}{order}")
@@ -901,12 +1000,25 @@ class Lookup:
             self.notes.append(f"for the {' or '.join(names[t.id] for t in behind)} of {'this row' if count == 1 else 'these rows'}, use that table with "
                               f"where {self.source.name}.{self.source.header[i]} {'starts with' if op == 'starts' else op} {value}")
 
+    def check_export(self):
+        if not sql_turn.wants_file(self.request):
+            raise ValueError("Excel requires an explicit file request in this message")
+        if self.args["operation"] not in ("rows", "top", "group"):
+            raise ValueError("Only rows, top or group can export a workbook")
+
     def save(self, header, rows, count):
-        """The Excel file, with every row and not only those the model sees."""
+        """The display limit does not truncate an explicit request for all matches."""
+        self.check_export()
+        if self.file_limit:
+            rows = rows[:self.file_limit]
         def keep(filename, _, data):
             return self.ctx.save_file(filename, data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         name = re.sub(r"[^\w -]+", " ", self.source.name).strip()[:60] or "Data"
         made = create(SimpleNamespace(save=keep), [header, *rows], f"{name} {self.ctx.now():%Y-%m-%d}.xlsx")
+        if getattr(self.ctx, "database_only", False):
+            size = self.many(len(rows)) if len(rows) == count else f"{self.many(len(rows))}/{self.many(count)}"
+            reply = f"Tệp Excel đã sẵn sàng với {size} dòng." if self.dots else f"The Excel workbook is ready with {size} rows."
+            self.ctx.sql_answer = sql_turn.Answer(reply)
         self.notes.append(f"saved {made['name']} with {'all ' if len(rows) == count else f'the first {self.many(len(rows))} of '}{self.many(count)} rows. The user sees "
                           "a download button for it under your reply, so say in a sentence that it's ready and don't call make_file")
 

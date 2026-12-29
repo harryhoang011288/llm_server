@@ -48,6 +48,7 @@ $("latest").onclick = followLatest;
 const barSizes = new ResizeObserver(() => {
   $("col").style.setProperty("--head", $("bars").offsetHeight + "px");
   $("col").style.setProperty("--foot", document.querySelector("footer").offsetHeight + "px");
+  if (!$("docsPop").hidden) showComposerMenu($("docsPop"), $("docs"));
   scrollDown();
 });
 barSizes.observe($("bars"));
@@ -145,8 +146,7 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (key === "escape" && !$("docsPop").hidden) {
-    $("docsPop").hidden = true;
-    $("docs").focus();
+    closeDocsPop(true);
   } else if (key === "escape" && $("sidebar").classList.contains("open")) closeSidebar();
   else if (key === "escape" && listening) cancelListening();
   else if (key === "escape" && messageEdit) cancelEdit();

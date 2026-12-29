@@ -219,7 +219,7 @@ def test_retry_after_incomplete_result():
 def test_on_always_plans_and_off_never_plans(make_server):
     from conftest import FAKE_ENGINE
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
-    options = dict(verify_answers=True, plan_checkpoint=True, plan_specialists=True)
+    options = dict(verify_answers=True, plan_checkpoint=True)
     for prompt in ("Hello", "Translate this sentence into English."):
         previous = len(server.engine_requests())
         _, events = server.stream(prompt, planning_mode="on", **options)
@@ -267,3 +267,46 @@ def test_preview_http(make_server):
     answer, events = server.stream("hello", **opts)
     assert "Hello" in answer and not any("plan" in e for e in events)
     assert len(server.engine_requests()) == 3
+
+
+def test_old_specialist_flag_is_ignored(make_server):
+    from conftest import FAKE_ENGINE
+    from llmserver.chat_service import ChatRequest
+
+    assert "plan_specialists" not in ChatRequest.model_json_schema()["properties"]
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    question = "Compare our results at 240 and 312 and calculate the increase."
+    for flags in ({}, {"plan_specialists": True}, {"plan_specialists": False}):
+        start = len(server.engine_requests())
+        text, events = server.stream(question, task_plan=True, planning_mode="standard", verify_answers=True, **flags)
+        assert text and len(server.engine_requests()) == start + 2
+        assert any(event.get("plan") for event in events) and any(event.get("assessment") for event in events)
+        assert not any({"specialist", "plan_specialists"} & event.keys() or event.get("stage") == "specialist"
+                       for event in events)
+
+
+def test_deep_search_keeps_review_without_an_extra_analysis_call(monkeypatch):
+    hits = [{"title": "Report", "url": "https://example.org", "snippet": "Costs were 240 then 312."}]
+    monkeypatch.setattr("llmserver.lookups.web_search", lambda plan: hits)
+    script = Script('["[web_search] Find costs","[answer] Compare costs"]', call("web_search", query="costs"),
+                    "Costs were 240 then 312 [1].", "[]")
+    events = run(script, "Research and compare costs from two sources.", mode="deep", web=True)
+    assert len(script.calls) == 4 and "tools" not in script.calls[-1][1]
+    assert "Audit the answer" in script.calls[-1][0][0]["content"]
+    assert not any("specialist" in piece for piece in events)
+    assert [e for e in events if isinstance(e, str)] == ["Costs were 240 then 312 [1]."]
+    assert events[-1]["usage"]["completion_tokens"] == 8
+
+
+def test_rejected_review_tool_call_still_counts_towards_the_budget():
+    tool = call("calculator", expression="2+3")
+    script = Script('["[answer] Compare both totals"]', "30%", tool)
+    question = "Compare our results at 240 and 312 and calculate the increase."
+    stream = list(stream_with_tools(script, messages(question), threading.Event(),
+                                    task_plan=PlanOptions("deep", tokens=600)))
+    assert script.calls[1][1]["max_tokens"] == 598
+    report = next(event["assessment"] for event in stream if "assessment" in event)
+    assert "Model review was inconclusive." in report["notes"]
+    assert [piece for piece in stream if isinstance(piece, str)] == ["30%"]
+    assert stream[-1]["usage"]["completion_tokens"] == 6
+    assert not any("search" in item for item in stream)

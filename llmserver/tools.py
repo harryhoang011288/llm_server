@@ -99,6 +99,8 @@ class ToolContext:
         self.inside = set()                             # people whom a question to the company's database named (sql_lookup.py)
         self.database_only = database_only              # SQL mode: the page shows the statements that ran (sql_lookup.py)
         self.statements: List[str] = []
+        self.sql_answer = None          # verified short answer and optional read-only follow-up arguments
+        self.sql_request = None         # only the latest typed message can authorize a workbook
         self._made_lock = threading.Lock()
         self.timezone = None                            # their time zone (from their browser), if known
         if timezone:

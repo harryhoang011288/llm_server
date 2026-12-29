@@ -329,6 +329,23 @@ def check_database(database) -> Optional[dict]:
     return item("database", "SQL Server", "fail", wrong, "Questions about its tables can't be answered. Look at Settings > SQL Server.")
 
 
+def check_web_search(searches) -> Optional[dict]:
+    """Whether DuckDuckGo answers this server. It turns some away: whole networks, or for a while."""
+    if not searches:
+        return None
+    now = searches.days("duckduckgo", 2)
+    asked, bad = sum(now.values()), max(now["refused"], now["failed"])
+    if not asked:
+        return None
+    said = f"DuckDuckGo answered {now['answered']} of {asked} searches since yesterday."
+    if bad < 3 or bad < asked / 2:
+        return item("web_search", "Web search", "ok", said)
+    if now["refused"] >= now["failed"]:
+        return item("web_search", "Web search", "warn", said + " It asks this server to prove that it is a human, so those searches found nothing.",
+                    "It often passes after some hours. A Brave Search key takes DuckDuckGo's place, under Settings > Tools and web search > Web search.")
+    return item("web_search", "Web search", "warn", said + " It couldn't be reached.", "Check this computer's internet connection, and whether it may open html.duckduckgo.com.")
+
+
 def run_all(checks: List[Callable[[], Optional[dict]]]) -> List[dict]:
     """Runs each check; a check that crashes becomes a warning instead of breaking the page."""
     out = []
