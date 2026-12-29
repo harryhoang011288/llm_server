@@ -1153,3 +1153,44 @@ def test_sql_distinct_buyers_never_invent_the_month_or_change_other_counts():
     for prompt, extra in [("How many orders?", {}), ("How many customers?", {"function": "count"})]:
         sql = looked_up(prompt, by="OrderDate", where="2026-11", columns=["CustomerId"], **extra, **query)[2][0]
         assert "COUNT_BIG(DISTINCT v)" not in sql
+
+
+def test_sql_count_request_for_the_only_linked_entity():
+    clients = Table("dbo", "KhachHang", (Column("MaKH", "int", key=True),), ())
+    bills = Table("dbo", "HoaDon", (Column("MaKH", "int", key=True), Column("NgayLap", "date")),
+                  (Link("MaKH", "dbo.KhachHang", "MaKH"),))
+    prompt = "Có bao nhiêu khách hàng đã mua hàng trong tháng 11 năm 2026?"
+    query = dict(operation="total", table="HoaDon", where="NgayLap >= '2026-11-01' AND NgayLap <= '2026-11-30'", function="count")
+    sql = looked_up(prompt, [clients, bills], **query)[2][0]
+    assert "COUNT_BIG(DISTINCT v)" in sql and "[MaKH] AS v" in sql and "[NgayLap]" in sql
+    for text in ("Có bao nhiêu hóa đơn?", "SELECT COUNT(*) FROM HoaDon"):
+        assert "COUNT_BIG(DISTINCT v)" not in looked_up(text, [clients, bills], **query)[2][0]
+    two = bills._replace(columns=(*bills.columns, Column("MaKH2", "int", key=True)),
+                         links=(*bills.links, Link("MaKH2", "dbo.KhachHang", "MaKH")))
+    with pytest.raises(ValueError, match="key"):
+        looked_up(prompt, [clients, two], **query)
+
+
+def test_sql_wrong_table_for_a_date_can_be_corrected(database, monkeypatch):
+    employees = Table("dbo", "Employees", (Column("EmployeeId", "int", key=True), Column("Name", "nvarchar")))
+    tables = [NAMED_CUSTOMERS, ORDERS, employees]
+    database._keep({**database.settings, "tables": [t.id for t in tables]}, tables)
+    tools = ToolRegistry(None, None)
+
+    class Dates(Sent):
+        def rows(self, sql, params=()):
+            if "FROM [dbo].[Employees] AS t0" in sql:
+                return [(0,)] if "COUNT_BIG" in sql else []
+            return [("2026-12-11", 1, 1)]
+
+    monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: sql_lookup.Lookup(Dates(), tables, a, ctx).run())
+    wrong = call("query_database", operation="rows", table="Employees", where="Name = 'Lê Thị Bình'", columns=["Name"], limit=1)
+    right = call("query_database", operation="total", table="Orders", function="max", column="OrderDate", where="Customers.TenKH = 'Lê Thị Bình'")
+    prompt = "When did Lê Thị Bình last order something?"
+    answer, events = sql_chat(tools, Script(wrong, right, "December 11, 2026"), prompt)
+    assert "December 11" in answer
+    assert [s["status"] for e in events if (s := e.get("search")) and s["status"] != "searching"] == ["error", "done"]
+    answer, _ = sql_chat(tools, Script(wrong, "999"), prompt)
+    assert "SQL" in answer and "999" not in answer and "No matching rows" not in answer
+    answer, _ = sql_chat(tools, Script(wrong), "Find the employee called Lê Thị Bình")
+    assert answer == "No matching rows."
