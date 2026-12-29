@@ -1954,7 +1954,8 @@ def test_large_text_and_accessibility_on_a_narrow_phone(browser, make_server):
     pg.keyboard.press("ArrowDown")
     result = pg.locator("#settingsResults button")
     sync_api.expect(result).to_be_focused()
-    assert result.evaluate("el => parseFloat(getComputedStyle(el).outlineOffset) < 0")
+    # Account loading can replace the focused result. Check the live button's inset.
+    sync_api.expect(result).to_have_css("outline-offset", "-3px")
     pg.keyboard.press("Enter")
     pg.select_option("#planningMode", "off")
     pg.click("#settingsBack")
@@ -2939,6 +2940,72 @@ def test_collapsed_plan_follows_the_active_step_and_can_pause(browser, make_serv
     assert panel.locator('li[data-state="paused"] .stepBadge path').count() == 1
     assert "Interrupted" not in panel.text_content()
     assert not pg.errors
+
+
+def test_long_answer_keeps_one_pause_and_a_way_back_to_the_plan(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"), width=320)
+    emit = start_step_stream(pg, "Write an installation guide")
+    label = "Draft the guide with prerequisites for Windows and Linux"
+    emit({"planning_mode": "standard", "estimate_ms": 60000})
+    emit({"plan": ["Read the request", label, "Check the guide"], "plan_id": "install",
+          "plan_tools": ["prepare", "answer", "verify"]})
+    dock = pg.locator("#planDock")
+    pause = pg.get_by_role("button", name="Pause plan", exact=True)
+    pause.focus()
+    assert dock.is_hidden()
+    emit({"type": "text.delta", "text": "Check the installation.\n\n" * 45})
+    dock.wait_for()
+    sync_api.expect(pause).to_be_focused()
+    assert pause.count() == 1 and pg.is_hidden(".planBar button")
+    assert label in dock.inner_text() and "1 of 3 complete" in dock.inner_text()
+    assert dock.evaluate("d => d.scrollWidth <= d.clientWidth")
+    spinner = dock.locator(".stepArc")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "stepSpin"
+    pg.emulate_media(reduced_motion="reduce")
+    assert spinner.evaluate("el => getComputedStyle(el).animationName") == "none"
+    pg.set_viewport_size({"width": 320, "height": 390})
+    pg.wait_for_function("""() => document.querySelector('#chat').clientHeight === 390 && followReply &&
+        document.querySelector('.assistant .md').getBoundingClientRect().bottom <=
+        document.querySelector('#planDock').getBoundingClientRect().top""")
+
+    # New tokens and step changes leave the reader's position alone.
+    chat = pg.locator("#chat")
+    top = chat.evaluate("el => el.scrollTop -= 200")
+    pg.wait_for_selector("#latest")
+    emit({"type": "text.delta", "text": "End of guide."})
+    emit({"stage": "checking"})
+    sync_api.expect(dock).to_contain_text("Check the guide")
+    assert "2 of 3 complete" in dock.inner_text() and chat.evaluate("el => el.scrollTop") == top
+    dock.get_by_role("button", name="Show plan", exact=False).press("Enter")
+    dock.wait_for(state="hidden")
+    sync_api.expect(pg.locator(".taskPlan > summary")).to_be_focused()
+    assert pause.count() == 1 and pg.is_visible(".planBar button")
+    pg.click("#latest")
+    dock.wait_for()
+    pause.click()
+    pg.get_by_role("button", name="Resume plan", exact=True).wait_for()
+    assert dock.is_hidden() and not pg.locator(".stepArc").count()
+    assert not pg.errors
+
+
+def test_long_plan_without_recovery_does_not_offer_pause(browser, make_server):
+    pg = page(browser, make_server("--model", "echo"))
+    emit = start_step_stream(pg, "List the steps")
+    emit({"plan": ["Write the steps"], "plan_tools": ["answer"]})
+    pg.click(".taskPlan > summary")
+    emit({"type": "text.delta", "text": "A detailed step.\n\n" * 45})
+    dock = pg.locator("#planDock")
+    dock.wait_for()
+    assert "Write the steps" in dock.inner_text() and dock.get_by_role("button").count() == 1
+    dock.get_by_role("button").click()
+    dock.wait_for(state="hidden")
+    assert pg.is_visible(".planCurrent")
+    pg.click("#latest")
+    dock.wait_for()
+    emit({"finish_reason": "stop"})
+    emit(None)
+    pg.wait_for_selector("#send.primary")
+    assert dock.is_hidden() and not pg.errors
 
 
 def test_plan_evidence_stays_open_as_answer_updates(browser, make_server):

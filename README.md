@@ -150,6 +150,8 @@ available if you cancel. A temporary connection error leaves **Resume plan** ava
 Open **Reply details** below a successful answer for its completed plan, token counts
 and timing. Active steps and plans needing attention stay above the answer.
 Collapse a running plan to keep the current step and **Pause plan** in view.
+As the plan scrolls out of view, progress and **Pause** appear above the message box.
+Select the current step to return to the plan.
 If a check flags a problem, choose **Show checks** for the step count and review notes.
 Expand a finished step to inspect its result, sources, files or warnings. An empty
 search shows **Insufficient evidence**. If the assistant needs clarification, reply in

@@ -53,6 +53,8 @@ const barSizes = new ResizeObserver(() => {
 });
 barSizes.observe($("bars"));
 barSizes.observe(document.querySelector("footer"));
+// A phone keyboard can shrink the viewport without changing either bar.
+barSizes.observe($("chat"), {box:"border-box"});
 
 let draftTimer = null;
 function draftKey(id) {
