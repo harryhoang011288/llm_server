@@ -32,7 +32,7 @@ def _is_heading(v):
     return isinstance(v, date) or isinstance(v, str) and not _is_number(v) or _number(v) in range(1990, 2101)
 
 
-def _header(rows):
+def header(rows):
     """The place of the header row: the first one with mostly text cells and about as many cells as the table has columns.
     Titles above it have fewer."""
     sizes = [_size(row) for row in rows[:50]]
@@ -97,7 +97,7 @@ def area(rows, merged=()):
         return Area(filled[0], names, filled[1:], columns)
     kept = {id(row) for row in _only_table([rows[i] for i in filled], filled)}
     places = [i for i in filled if id(rows[i]) in kept]
-    top, *places = places[_header([rows[i] for i in places]):]
+    top, *places = places[header([rows[i] for i in places]):]
     columns, found = used([top, *places])
     joined = {c - 1 for a, b, z, d in merged if b <= top + 1 <= d and z > a for c in range(a, z + 1)}
     columns = [c for c in columns if c in found or c not in joined]  # one name for two columns, but only one is in use
@@ -113,3 +113,9 @@ def area(rows, merged=()):
     left_out = [i for i in filled if places and i > places[-1] and _size(rows[i]) > 1 and any(map(_is_number, rows[i]))]
     note = f"Only the table in rows {top + 1}-{places[-1] + 1} was read, not the numbers below it" if left_out else ""
     return Area(top, names, places, columns, note)
+
+
+def single(rows, found):
+    """Whether this area is one table. Below a blank row, area() may also have taken the rows of a second one."""
+    places = [found.top, *found.rows]
+    return len(_only_table([rows[i] for i in places], places)) == len(places)

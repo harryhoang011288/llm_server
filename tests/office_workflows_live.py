@@ -99,8 +99,6 @@ def exercise(browser, server, tmp_path, site):
                        "document_translate ppt_speaker_notes", "Slides.pptx")
     first = Presentation(io.BytesIO(annotated["ppt_speaker_notes"])).slides[0]
     assert "bonjour" in first.shapes.title.text.lower() and first.notes_slide.notes_text_frame.text == "Merci"
-    summary, _ = ask("Summarize this email thread without sending anything.", "email_summarize_thread", "Thread.txt")
-    assert "When do we ship" in summary
     assert not failures, failures
     assert WORKFLOWS <= seen
     assert not pg.errors

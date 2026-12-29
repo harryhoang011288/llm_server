@@ -36,7 +36,7 @@ class OfficeTool(Tool):
 
         super().__init__(fn.__name__, inspect.getdoc(fn), schema, invoke, source="Office MCP",
                          requires="web" if fn.__name__.startswith("web_") else None)
-        self.writes = fn.writes
+        self.writes, self.most = fn.writes, fn.most
         self.validate = model.model_validate
 
 
@@ -331,7 +331,7 @@ def family(name, allowed):
 
     selected = OfficeFamily(name, DESCRIPTIONS[name], public_schema(name, allowed), dispatch,
                             source="Office MCP", requires=first.requires)
-    selected.writes = first.writes
+    selected.writes, selected.most = first.writes, max(operations()[op].most for op in allowed)
     return selected
 
 
@@ -348,7 +348,7 @@ def execute(selected, args, store):
         result = {"success": True, "data": data}
         if getattr(data, "checks", None):
             result["verification"] = data.checks
-        if len(json.dumps(result, ensure_ascii=False, allow_nan=False)) > 16000:
+        if len(json.dumps(result, ensure_ascii=False, allow_nan=False)) > selected.most:
             raise OfficeError("OUTPUT_TOO_LARGE", "Request fewer rows, columns or characters.")
         return result
     except ValidationError as exc:

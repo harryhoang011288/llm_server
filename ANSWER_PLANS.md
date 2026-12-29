@@ -185,6 +185,8 @@ During a continuation the chat shows **Continuing the answer…**. The server se
 
 For streaming API requests, use `task_plan: true` with `planning_mode: "on"`. Omit `plan_continuations` or send `null` for automatic completion. A positive integer caps extra calls across the plan. Zero disables them. Each call respects `max_tokens` or `max_completion_tokens`. Use `plan_tokens` for a single limit across the entire plan. All calls count toward usage, time and quota limits.
 
+A file cannot go on like text: the model writes it in one tool call, and half of it is no file. If the limit ends that call, the server has it written again once, with twice the room. If that is still too short, nothing is saved, the reply says so and its finish reason is `length`. **Resume plan** and **Continue** in the chat then start again with twice the output limit.
+
 Direct replies, client tool calls and engine-enforced JSON formats skip automatic continuation. The server stops if the draft no longer fits the context, the model stalls or repeats a cycle, or a budget prevents further writing. An unfinished answer keeps its `length` finish reason. You can stop generation at any time.
 
 For short prose, a repeated passage can also stop generation when recent phrases add no new words or numbers. This check is a heuristic. Requests for long writing, deliberate repetition, translation, lists or code keep the usual continuation rules.

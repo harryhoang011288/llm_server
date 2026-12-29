@@ -7,6 +7,7 @@ from pydantic import Field
 
 from llmserver.office_base import require, tool
 from llmserver.raw_files import MAX_FILE_BYTES, MAX_FILE_MB, TEXT_EXTS, decode_text
+from llmserver.word_text import Numbers, paragraph_text
 from . import _numbers
 from ._fields import FileId
 from ._mcp_archive import FileIds
@@ -26,7 +27,7 @@ def sections(store, fid):
             yield f"page {n}", page.extract_text() or ""
     elif ext == "docx":
         for n, par in enumerate(paragraphs(word(store, fid)), 1):
-            yield f"paragraph {n}", par.text
+            yield f"paragraph {n}", paragraph_text(par._p)
     elif ext == "pptx":
         for n, slide in enumerate(load(store, fid).slides, 1):
             info = slide_data(slide)
@@ -153,10 +154,12 @@ def office_check_document(store, file_id: FileId, required_sections: list[str] |
     last = 0
     if store.get(file_id)["name"].lower().endswith(".docx"):
         doc = word(store, file_id)
+        numbers = Numbers(doc)
         for n, p in enumerate(doc.paragraphs, 1):
-            level = re.fullmatch(r"Heading (\d+)", p.style.name)
+            level, label = re.fullmatch(r"Heading (\d+)", p.style.name), numbers(p._p)
             if level:
-                headings.add(p.text.strip().casefold())
+                text = paragraph_text(p._p).strip()
+                headings |= {text.casefold(), (label + text).casefold()}
                 current = int(level[1])
                 if current > last+1:
                     issues.append(f"Skipped heading level at paragraph {n}")

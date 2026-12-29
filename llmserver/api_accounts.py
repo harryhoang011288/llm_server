@@ -88,12 +88,13 @@ def register(app, deps):
 
     @app.get("/app/v1/conversations/{cid}")
     @app.get("/api/chats/{cid}")
-    def get_chat(cid: str, request: Request):
+    def get_chat(cid: str, request: Request, known: Optional[str] = None):
         c = auth.accounts.get_chat(user_of(request)["id"], cid)
         if c is None:
             raise HTTPException(status_code=404, detail="Chat not found")
         if request.url.path.startswith("/app/"):
-            c.setdefault("revision", "legacy")
+            if c.setdefault("revision", "legacy") == known:
+                return {"id": cid, "revision": known}  # the page has it already
         else:
             c.pop("revision", None)
         return c
@@ -176,6 +177,8 @@ def register(app, deps):
             raise HTTPException(status_code=400, detail="Turn off your own second step in Settings, with your password")
         try:
             fields = {k: body[k] for k in ("username", "limits", "role", "role_id", "disabled") if k in body}
+            if body.get("password"):
+                Accounts.check_new_password(body["password"])   # all of it is saved, or nothing
             auth.accounts.update(uid, by, **fields)
             if body.get("password"):
                 auth.accounts.set_password(uid, body["password"], by)

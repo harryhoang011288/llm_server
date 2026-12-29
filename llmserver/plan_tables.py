@@ -93,7 +93,7 @@ def _lookup(match, files):
         return
     f = targets[0]
     try:
-        _, columns, numeric = _metadata(f)
+        _, columns, numeric, _ = _metadata(f)
     except Exception:
         return
     if (len(columns) != 2 or len({c.casefold() for c in columns}) != 2 or len(numeric) != 1

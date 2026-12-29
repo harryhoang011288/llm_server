@@ -10,7 +10,10 @@ _VIEW = re.compile(r"\b(show|display|list|view|hiển thị|liệt kê|xem)\b")
 _FILTER = re.compile(r"\b(filter|lọc)\b")
 _EXPLAIN = re.compile(r"^(?:please\s+)?(?:rewrite|rephrase|paraphrase|explain (?:what|how)|"
                       r"viết lại|viết lịch sự|giải thích (?:công thức|cách))\b")
-_ANALYZE = re.compile(r"\b(?:sum|total|average|count|top \d+|group by|tổng|trung bình|đếm|nhóm theo)\b")
+# "Tổng quan", "tổng hợp" and "tổng thống" are an overview, a summary and a president. "Tổng thể tích" is a total volume.
+NOT_A_TOTAL = r"tổng (?:quan|quát|kết(?! quả)|hợp(?! đồng)|thể(?! tích)|thống|giám đốc|bí thư|công ty)\b"
+SUM = rf"(?!{NOT_A_TOTAL})tổng|sum(?! up\b)"
+_ANALYZE = re.compile(rf"\b(?:{SUM}|total|average|count|top \d+|group by|trung bình|đếm|nhóm theo)\b")
 # More than a question about a table: no single tool is sure to fit, so all of them stay on offer.
 _REARRANGE = re.compile(r"\b(?:sort|clean|deduplicate|remove duplicates|sắp xếp|làm sạch|xóa trùng)\b")
 _TABLE_WORK = re.compile(

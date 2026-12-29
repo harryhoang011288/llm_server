@@ -12,7 +12,7 @@ from pydantic import BaseModel, StrictBool
 from . import api_app
 from .api_errors import openai_error
 from .api_generation import GenerationResponse, collect, generation_error_response, generation_error_status, prepare
-from .backends import IncompleteGeneration
+from .backends import ContextOverflow, IncompleteGeneration
 from .chat_service import ChatRequest
 from .generation import Kind
 from .chat_tools import lookup_name
@@ -35,7 +35,9 @@ def completion_error(exc, application):
     if application:
         return {"message": str(exc), **({"type": kind} if kind else {})}
     status = generation_error_status(exc)
-    return openai_error(status, str(exc), kind=kind, code="insufficient_quota" if status == 429 else None)
+    # Apps made for OpenAI shorten the chat by themselves when they see the first of these codes.
+    code = "context_length_exceeded" if isinstance(exc, ContextOverflow) else "insufficient_quota" if status == 429 else None
+    return openai_error(status, str(exc), kind=kind, code=code)
 
 
 def register(app, deps):

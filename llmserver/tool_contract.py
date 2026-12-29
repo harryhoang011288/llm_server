@@ -11,6 +11,13 @@ class ToolProtocolError(ValueError):
     """The backend returned an unusable tool response."""
 
 
+class CutOff(ValueError):
+    """The token limit ended a tool call in the middle."""
+    def __str__(self):
+        return ("This is longer than the limit for one reply, so nothing was saved. "
+                "Ask for a shorter text or for one part at a time.")
+
+
 def check_choice(choice, clients, has_server):
     names = [t["function"]["name"] for t in clients or []]
     if len(names) != len(set(names)):

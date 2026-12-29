@@ -155,7 +155,10 @@ async function ensureMemory(chat, signal) {
   const {records, removed} = memoryRecords(chat, from, cut);
   const limit = memoryLimit();
   const prior = shorten(String(previous?.overview ?? previous?.text ?? ""), limit);
-  const transcript = memoryTranscript(chat, from, cut, Math.floor(info.ctx * 1.6) - prior.length);
+  const chars = Math.floor(info.ctx * 1.6) - prior.length;
+  let transcript = memoryTranscript(chat, from, cut, chars);
+  const share = info.ctx * 0.7 / estTok(prior + transcript);
+  if (share < 1) transcript = memoryTranscript(chat, from, cut, Math.floor(chars * share));  // full of numbers
   const prompt = (prior ? "Previous notes:\n" + prior + "\n" : "") + "Conversation:\n" + transcript;
   let overview, fallback = false;
   try {

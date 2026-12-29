@@ -77,7 +77,7 @@ def calculate(expr: str):
     text = text.replace("^", "**").replace("\u00d7", "*").replace("\u00f7", "/").replace("\u2212", "-")
     _check_dots(text)
     text = _drop_thousands(text)
-    text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])", r"(\1/100)", text)  # 15% -> (15/100)
+    text = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-z])", r"percent(\1)", text)
     tree = ast.parse(text, mode="eval")
     if sum(1 for _ in ast.walk(tree)) > 300:
         raise ValueError("expression too complex")
@@ -91,6 +91,12 @@ def calculate(expr: str):
             raise ValueError("the result is too large")
         return v
 
+    def share(n):
+        """15%, or a sum of such numbers."""
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub)):
+            return share(n.left) and share(n.right)
+        return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "percent"
+
     def ev(n):
         if isinstance(n, ast.Expression):
             return ev(n.body)
@@ -101,6 +107,11 @@ def calculate(expr: str):
             return v if isinstance(n.op, ast.UAdd) else -v
         if isinstance(n, ast.BinOp) and type(n.op) in bins:
             a, b = ev(n.left), ev(n.right)
+            # 200 + 15% is 230 on a calculator and 200.15 in a spreadsheet. For 1 + 15% they agree.
+            if isinstance(n.op, (ast.Add, ast.Sub)) and share(n.right) and not share(n.left) and a != 1:
+                sign = "+" if isinstance(n.op, ast.Add) else "-"
+                raise ValueError(f"unclear {sign} {b * 100:.12g}%: write (...) * (1 {sign} {b:.12g}) for {b * 100:.12g}% "
+                                 f"{'more' if sign == '+' else 'less'}, or {sign} {b:.12g} for that number itself")
             if isinstance(n.op, ast.Pow):
                 if abs(b) > 10000 or (abs(a) > 1 and abs(b) * math.log10(abs(a)) > 1000):
                     raise ValueError("the result is too large")
@@ -110,6 +121,8 @@ def calculate(expr: str):
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and not n.keywords:
             name = n.func.id
             args = [ev(a) for a in n.args]
+            if name == "percent" and len(args) == 1:
+                return args[0] / 100
             if name in ("abs", "min", "max", "round") and args:
                 return check({"abs": abs, "min": min, "max": max, "round": round}[name](*args))
             if name in _CALC_FUNCS:

@@ -91,7 +91,7 @@ def test_document_deadline_blocks_export_until_resume_covers_all_parts(tmp_path,
             return [dict(id="sales", name="Report.txt", collection="demo")]
 
         def whole(self, doc):
-            return [(i, "", f"Sales item {i}. " + "More about quantities. " * 100) for i in range(1, 3)]
+            return [(i, "", f"Sales item {i}. " + "More about quantities. " * 150) for i in range(1, 3)]
 
         def doc_file(self, doc):
             return __file__, "Report.txt"

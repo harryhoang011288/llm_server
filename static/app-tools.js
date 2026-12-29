@@ -24,7 +24,7 @@ const toolName = event => event.tool || (event.kind === "web" ? "web_search" : "
 function toolWords(event) {
   const q = event.query ? `: ${event.query}` : "";
   return event.kind !== "tool" && lookupWords[toolName(event)] || {
-    icon: "tool", running: x => `Using ${x.tool}${q}…`, done: x => `Used ${x.tool}${q}`, failed: x => `${x.tool} failed${q}: ${x.error}`,
+    icon: "tool", running: x => `Using ${x.tool}${q}… ${x.progress || ""}`.trimEnd(), done: x => `Used ${x.tool}${q}`, failed: x => `${x.tool} failed${q}: ${x.error}`,
   };
 }
 let myTools = [];   // [{name, description}] the server lets this account use

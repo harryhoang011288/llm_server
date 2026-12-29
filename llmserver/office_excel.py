@@ -430,11 +430,11 @@ _BOOK, _TEXT_TABLE = _named_source("xlsx"), _named_source("(?:csv|tsv)")
 
 
 def _trim(text):
-    from .office_excel_language import fold
+    from .office_excel_language import fold, names_someone
     text = text.strip().rstrip(".!?").rstrip()
     words = fold(mask_literals(text))
     start = m.end() if (m := _OPENING.match(words)) else 0
-    end = m.start() if (m := _CLOSING.search(words)) else len(text)
+    end = m.start() if (m := _CLOSING.search(words)) and not names_someone(text[m.start():], text) else len(text)
     return text[start:end].strip()
 
 
@@ -523,11 +523,62 @@ def bind(plan, files):
     return dict(options, file_id=sources[0]["id"])
 
 
+_TITLES = {"sum": "total", "mean": "average", "min": "lowest", "max": "highest", "count": "filled cells", "distinct": "different values",
+           "unique": "values", "duplicates": "repeated values", "current_total": "total now", "projected_total": "new total",
+           "projected_mean": "new average", "projected_min": "new lowest", "projected_max": "new highest"}
+
+
+def _show(value, pair=": "):
+    """A cell, a list of cells or a list of rows as plain text in Markdown. Numbers stay as they are: one may be a year or a code."""
+    if isinstance(value, list):
+        return ", ".join(pair.join(map(_show, v)) if isinstance(v, list) else _show(v) for v in value) or "none"
+    return re.sub(r"([\\\[\]!*<>#_\x60|])", r"\\\1", " ".join(str("" if value is None else value).split()))
+
+
+def _result(value):
+    """A calculated number, with up to four decimals."""
+    return f"{round(value, 4) or value:,}" if type(value) in (int, float) else _show(value, " × ")
+
+
+def _items(data):
+    for key, value in data.items():
+        title = f"- {key.replace('_', ' ')}: "
+        if isinstance(value, dict):
+            value = [value] if value else []
+        if isinstance(value, list) and value and isinstance(value[0], dict):
+            yield title
+            for item in value:
+                yield "  - " + ", ".join(f"{k.replace('_', ' ')}: {_show(v)}" for k, v in item.items() if v != [])
+        elif value != []:
+            yield title + _show(value)
+
+
 def answer(result):
+    """What the user reads instead of the raw result."""
+    def lines(title, values):
+        return f"{title}:\n\n" + "\n".join(f"- {_TITLES.get(k, k)}: {_result(v)}" for k, v in values.items())
+
+    kind = result.get("kind")
     if "value" in result and "column" in result:
-        unit = "%" if result.get("kind") in ("percentage", "growth") else ""
+        unit = "%" if kind in ("percentage", "growth") else ""
         return f"{result['column']} = {result['value']}{unit}"
-    return json.dumps(result, ensure_ascii=False, indent=2)
+    if kind == "range":
+        return lines(f"{_show(result['sheet'])}, {result['cell_range']}", result["statistics"])
+    if kind == "scenario":
+        cost = f" minus {_show(result['cost_column'])}" if "cost_column" in result else ""
+        return lines(f"{_show(result.get('column') or result['range'])} {result['percent']:+g}%{cost}",
+                     {k: result[k] for k in ("current_total", "projected_total", "change", "projected_mean", "projected_min", "projected_max")})
+    if kind == "lookup" and result["values"]:
+        return f"{_show(result['column'])}: {_show(result['values'])}"
+    if "preview_truncated" in result:
+        columns, rows = result.get("columns"), result.get("rows")
+        if not rows:
+            return {"duplicates": "No repeated values.", "unique": "No values."}.get(kind, "No matching rows.")
+        groups = "column" in result and kind not in ("duplicates", "unique")   # the last column is the result for each group
+        rows = [["---"] * len(columns)] + [[*map(_show, row[:-1]), (_result if groups else _show)(row[-1])] for row in rows]
+        return "\n".join("| " + " | ".join(row) + " |" for row in ([_show(c) for c in columns], *rows)) + (
+            "\n\nOnly the first rows are shown." if result["preview_truncated"] else "")
+    return "\n".join(_items(result))
 
 
 def ambiguous_number(question, writing=False):

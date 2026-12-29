@@ -89,6 +89,9 @@ def test_response_incomplete_and_failed_are_terminal(make_server):
     assert result["status"] == "failed" and "ended before completion" in result["error"]["message"]
     assert not any(e["type"] == "response.completed" for e in short + failed)
     assert s.get("/api/stats").json()["total"]["errors"] == 1
+    long = events(s.post(PATH, json={**body, "input": "word " * 20000}))[-1]
+    assert long["type"] == "response.failed" and long["response"]["error"]["code"] == "context_length_exceeded"
+    assert long["response"]["error"]["message"].startswith("This is too long for the model: 25,000 tokens")
 
 
 def test_response_overload_before_stream_and_disconnect(make_server):

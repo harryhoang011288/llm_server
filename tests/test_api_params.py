@@ -120,7 +120,11 @@ def test_bad_requests_are_client_errors(make_server):
     assert s.chat(n=1).is_success
     assert s.chat(logprobs=True).status_code == 400
     assert s.chat(response_format={"type": "xml"}).status_code == 400
-    assert s.post("/api/chat", json={"messages": [], "stream": False}).status_code == 400
+    for ask, empty in (("chat", {"message": {"role": "assistant", "content": ""}}), ("generate", {"response": ""})):
+        for more in ({}, {"messages": [], "prompt": ""}, {"stream": False, "keep_alive": 0}):   # Ollama's way to load a model
+            r = s.post(f"/api/{ask}", json=more).json()
+            assert r.pop("created_at") and r == {"model": "Qwen3-4B.gguf", **empty, "done": True, "done_reason": "load"}
+        assert s.post(f"/api/{ask}", json={"model": "remote/x"}).status_code == 404
     assert s.post("/api/chat", json={"messages": [{"role": "user", "content": "hi"}], "stream": False,
                                      "options": {"seed": 1.5}}).status_code == 400
     assert len(s.engine_requests()) == before + 1  # only the n=1 request reached the engine

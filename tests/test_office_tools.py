@@ -6,6 +6,7 @@ import datetime as dt
 import importlib.util
 import io
 import json
+import math
 import random
 import re
 import time
@@ -182,6 +183,132 @@ def test_make_pptx(mf):
     table_slide = p.slides[titles.index("Numbers by region")]
     assert any(sh.has_table for sh in table_slide.shapes)
     assert table_slide.notes_slide.notes_text_frame.text == "mention the hiring plan"
+
+
+LETTER = """**Người làm đơn:** [Tên của bạn]  
+Chức vụ: Kế toán
+
+# ĐƠN XIN NGHỈ PHÉP
+
+Địa chỉ: 12 Lê Lợi<br>Quận 1
+
+The quarterly report shows that sales in the north grew by twelve percent,
+while the south declined slightly because of the storm in September and had
+to close two shops.
+
+Ngày ____ tháng ____ năm ____
+*(Ký tên)*
+"""
+
+
+def test_word_keeps_the_lines_of_a_letter(mf):
+    """Addresses and signatures were joined to one long line. The chat page shows them line by line."""
+    import docx
+    s = Saver()
+    mf.run({"format": "docx", "title": "Đơn xin nghỉ phép", "content": LETTER}, s)
+    mf.run({"format": "docx", "title": "Cover Letter - ABC", "content": "# Cover Letter\n\nDear Ana,"}, s)
+    texts = [p.text for p in docx.Document(io.BytesIO(s.saved["Đơn xin nghỉ phép.docx"][0])).paragraphs]
+    assert texts == ["Người làm đơn: [Tên của bạn]\nChức vụ: Kế toán", "ĐƠN XIN NGHỈ PHÉP", "Địa chỉ: 12 Lê Lợi\nQuận 1",
+                     "The quarterly report shows that sales in the north grew by twelve percent, while the south declined "
+                     "slightly because of the storm in September and had to close two shops.",
+                     "Ngày ____ tháng ____ năm ____\n(Ký tên)"]
+    # one title, although the model gave the letter two
+    letter = docx.Document(io.BytesIO(s.saved["Cover Letter - ABC.docx"][0])).paragraphs
+    assert [(p.style.name, p.text) for p in letter] == [("Title", "Cover Letter"), ("Normal", "Dear Ana,")]
+
+
+@pytest.mark.parametrize("text, runs", [
+    ("***both*** and **bold *too***", [("both", "bi"), (" and ", ""), ("bold ", "b"), ("too", "bi")]),
+    ("_so_ in file_name_here", [("so", "i"), (" in file_name_here", "")]),
+    ("**[Site](https://x.vn/a_(b))**", [("Site", "b"), (" (https://x.vn/a_(b))", "b")]),
+    ("**60*120*75 cm**", [("60*120*75 cm", "b")]), ("60*120*75 cm", [("60*120*75 cm", "")]),
+    ("Name: ____ Date: ____", [("Name: ____ Date: ____", "")]),
+    ("5 \\* 3 = \\$15, C:\\Users, \\\\server\\share", [("5 * 3 = $15, C:\\Users, \\\\server\\share", "")]),
+    ("`a\\*b*c*` <br/>x", [("a\\*b*c*", "c"), ("\nx", "")]), ("****", [("****", "")]), ("", [("", "")]),
+])
+def test_marks_in_a_text(mf, text, runs):
+    assert [(t, "b" * b + "i" * i + "c" * c) for t, b, i, c in mf.inline_runs(text)] == runs
+
+
+def test_marks_in_a_long_text_are_read_quickly(mf):
+    start = time.monotonic()
+    for text in ("*x ", "**x *y ", "_x ", "[x", "[x](b(", "<br", " ", "*a **b** ", "\\*"):
+        mf.inline_runs(text * 30_000)
+    assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("spaces", [2, 3, 4])
+def test_nested_lists_keep_their_levels(mf, spaces):
+    """With two spaces per level, the third level became the second."""
+    text = "\n".join(" " * spaces * depth + f"- {depth}" for depth in (0, 1, 2, 1, 0, 1))
+    assert [(b[1], b[2]) for b in mf.parse_markdown(f"Points:\n{text}\n\n## Lập trình C#")[1:-1]] == [
+        (0, "0"), (1, "1"), (2, "2"), (1, "1"), (0, "0"), (1, "1")]
+    assert mf.parse_markdown("## Lập trình C#")[0][2] == "Lập trình C#" and mf.parse_markdown("# A ##")[0][2] == "A"
+
+
+def sheet(mf, content, **args):
+    import openpyxl
+    s = Saver()
+    mf.run({"format": "xlsx", "title": "T", "content": content, **args}, s)
+    return openpyxl.load_workbook(io.BytesIO(s.saved["T.xlsx"][0])).active
+
+
+@pytest.mark.parametrize("rows, column, formulas", [
+    # the model's own total, which can be wrong, and one it left empty
+    ("| Thuê nhà | 5.000.000đ |\n| Ăn uống | 3.500.000đ |\n| **Tổng cộng** | **8.000.000đ** |",
+     ["Thuê nhà", "Ăn uống", "Tổng cộng"], {"B4": "=SUM(B2:B3)"}),
+    ("| Thuê nhà | 5.000.000đ |\n| Ăn uống | 3.500.000đ |\n| Tổng | |",
+     ["Thuê nhà", "Ăn uống", "Tổng"], {"B4": "=SUM(B2:B3)"}),
+    # sums in between
+    ("| A | $10 |\n| B | $20 |\n| Subtotal | $30 |\n| C | $5 |\n| D | $6 |",
+     ["A", "B", "Subtotal", "C", "D", "Total"], {"B7": "=SUM(B2:B3,B5:B6)"}),
+    ("| A | $10 |\n| B | €20 |", ["A", "B"], {}),  # dollars and euros don't add up
+])
+def test_a_total_row_is_not_added_up(mf, rows, column, formulas):
+    ws = sheet(mf, "| Item | Price |\n|---|---|\n" + rows, totals=True)
+    assert [c.value for c in ws["A"]] == ["Item", *column]
+    assert {c.coordinate: c.value for r in ws for c in r if c.data_type == "f"} == formulas
+    total = bool(formulas)
+    assert ws.cell(ws.max_row, 1).font.bold is total and ws.auto_filter.ref == f"A1:B{ws.max_row - total}"
+
+
+def test_excel_shows_currencies_and_lines(mf):
+    ws = sheet(mf, "| Item | Dollar | Euro | Dong |\n|---|---|---|---|\n| 16GB<br>512GB | $1,250 | 30 € | 25.000đ |\n"
+                   "| B | -$40 | €7.50 | 1.200.000 VND |", totals=True)
+    assert ws["A2"].value == "16GB\n512GB" and ws["A2"].alignment.wrap_text and ws.column_dimensions["A"].width < 10
+    assert [c.value for c in ws[3]] == ["B", -40, 7.5, 1200000]
+    assert [c.number_format for c in ws[2][1:]] == ['"$"#,##0.00', '#,##0 "€"', '#,##0 "₫"']
+    assert ws["B4"].number_format == '"$"#,##0.00' and ws["D4"].value == "=SUM(D2:D3)"
+
+
+def test_slides_hold_their_text(mf):
+    """PowerPoint shows a text that is too long for its box below the slide's edge until somebody edits it."""
+    from pptx import Presentation
+    long = "Our customers are office workers and students within two kilometers who need a quiet place to work, " * 2
+    plan = "A plan for the first six months of the new coffee shop in the city center"
+    md = ("# Business plan\n\n## Market\n" + "\n".join(f"- {i} {long}" for i in range(9)) + "\n**Speaker notes:** slowly\n"
+          f"and clearly\n\n## {plan}\n### First\n1. Rent\n2. Hire\n\n## Costs\n| Item | Why | Sum |\n|---|---|---|\n" +
+          f"| x | {long} | $5<br>a month |\n" * 9 + "\n## Questions\n")
+    s = Saver()
+    mf.run({"format": "pptx", "title": "Coffee shop", "content": md}, s)
+    slides = list(Presentation(io.BytesIO(s.saved["Coffee shop.pptx"][0])).slides)
+    titles = [sl.shapes.title.text for sl in slides]
+    assert [t for t in titles if "(cont.)" not in t] == ["Coffee shop", "Market", plan, "Costs", "Questions"]
+    assert slides[0].placeholders[1].text == "Business plan"  # not an empty slide of its own
+    lines = [p for sl in slides[1:] for sh in sl.placeholders if sh.shape_id != sl.shapes.title.shape_id
+             for p in sh.text_frame.paragraphs]
+    assert [p.text[:1] for p in lines] == [*map(str, range(9)), "F", "1", "2"]
+    assert [bool(p._p.xpath(".//a:buNone")) for p in lines] == [False] * 9 + [True] * 3  # no bullet before a number
+    assert lines[-1].runs[0].font.size.pt == 24 and lines[0].runs[0].font.size.pt < 20
+    assert slides[1].notes_slide.notes_text_frame.text == "slowly\nand clearly"
+    assert len(slides[-1].placeholders) == 1  # a title without an empty box below it
+    tables = [sh.table for sl in slides for sh in sl.shapes if sh.has_table]
+    assert len(tables) > 1 and sum(len(t.rows) - 1 for t in tables) == 9 and tables[-1].cell(1, 2).text == "$5\va month"
+    for shape in (sh for sl in slides for sh in sl.shapes if sh.has_text_frame and sh.text_frame.text):
+        paragraphs = shape.text_frame.paragraphs
+        size = max((r.font.size.pt for p in paragraphs for r in p.runs if r.font.size), default=32)
+        letters = 72 * shape.width.inches / (0.44 * size)
+        assert sum(math.ceil(len(p.text) / letters) for p in paragraphs) * 1.2 * size <= 72 * shape.height.inches
 
 
 def test_make_file_errors(mf):

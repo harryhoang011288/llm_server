@@ -979,7 +979,9 @@ install_server_parts() {
     find "$DATA_DIR" -mindepth 1 -maxdepth 1 ! -name caddy -exec chmod -R go-rwx {} +
     chown -R llmcaddy:llmcaddy "$caddy_data"; chmod -R go-rwx "$caddy_data"
     if [ -n "$BACKUP_DIR" ]; then case "$BACKUP_DIR/" in "$DATA_DIR/"*) ;; *)
-        chown -R llmserver:llmserver "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR" ;; esac; fi
+        chown llmserver:llmserver "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
+        # It may hold other files too: only ours get a new owner.
+        local f; for f in "$BACKUP_DIR"/llm-backup-*; do [ ! -e "$f" ] || chown -R llmserver:llmserver "$f"; done ;; esac; fi
 
     # --- systemd services ------------------------------------------------------------------
     step "Writing the systemd services (llm-server, llm-caddy)"

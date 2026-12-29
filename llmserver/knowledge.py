@@ -127,6 +127,7 @@ class KnowledgeBase:
                 "SELECT id FROM docs WHERE status IN ('queued', 'indexing')")]
         for did in pending:
             self.queue.put(did)
+        self._incomplete = threading.Event()  # a document had to be indexed without the embedding model
         threading.Thread(target=self._worker, daemon=True).start()
         threading.Thread(target=self._upgrade, daemon=True).start()
 
@@ -139,28 +140,34 @@ class KnowledgeBase:
         return bool(self.embedder and self.embedder.status == "ok")
 
     def _upgrade(self):
-        """Indexes documents again that were split by an older version, or indexed without this embedding model."""
-        while self.embedder and not self._embed_ready(wait=900):
-            if self.embedder.status == "off" or getattr(self.embedder, "gave_up", False):
-                break
-            time.sleep(5)  # its watchdog is retrying a failed load
-        # Without the model, only those that have no vectors to lose.
-        model = self.embedder.name if self._embed_ready() else None
-        with self.lock:
-            stale = [r[0] for r in self.db.execute(
-                "SELECT id FROM docs WHERE status = 'ready' AND " + (
-                    "(ifnull(layout, 0) != ? OR ifnull(embed_model, '') != ?)" if model else
-                    "ifnull(layout, 0) != ? AND embed_model IS NULL"), (LAYOUT, model) if model else (LAYOUT,))]
-            # Scans from before the chat model could read them (December 2026): failed, or with a note in place of the text.
-            stale += [r[0] for r in self.db.execute(
-                "SELECT id FROM docs d WHERE id NOT IN (SELECT doc_id FROM scans) AND (status = 'error' AND ("
-                "error LIKE '%no text layer%' OR error LIKE '%OCR%') OR status = 'ready' AND EXISTS (SELECT 1 FROM chunks "
-                "WHERE doc_id = d.id AND (text LIKE '%[No text layer.%' OR text LIKE '%[OCR ·%')))") if r[0] not in stale]
+        """Indexes documents again that were split by an older version, or indexed without this embedding model.
+        At the start, and whenever a document came while the model was away."""
+        while True:
+            while self.embedder and not self._embed_ready(wait=900):
+                if self.embedder.status == "off" or getattr(self.embedder, "gave_up", False):
+                    break
+                time.sleep(5)  # its watchdog is retrying a failed load
+            self._incomplete.clear()
+            # Without the model, only those that have no vectors to lose.
+            model = self.embedder.name if self._embed_ready() else None
+            with self.lock:
+                stale = [r[0] for r in self.db.execute(
+                    "SELECT id FROM docs WHERE status = 'ready' AND " + (
+                        "(ifnull(layout, 0) != ? OR ifnull(embed_model, '') != ?)" if model else
+                        "ifnull(layout, 0) != ? AND embed_model IS NULL"), (LAYOUT, model) if model else (LAYOUT,))]
+                # Scans from before the chat model could read them (December 2026): failed, or with a note in place of the text.
+                stale += [r[0] for r in self.db.execute(
+                    "SELECT id FROM docs d WHERE id NOT IN (SELECT doc_id FROM scans) AND (status = 'error' AND ("
+                    "error LIKE '%no text layer%' OR error LIKE '%OCR%') OR status = 'ready' AND EXISTS (SELECT 1 FROM chunks "
+                    "WHERE doc_id = d.id AND (text LIKE '%[No text layer.%' OR text LIKE '%[OCR ·%')))") if r[0] not in stale]
+                for did in stale:
+                    self.db.execute("UPDATE docs SET status = 'queued' WHERE id = ?", (did,))
+                self.db.commit()
             for did in stale:
-                self.db.execute("UPDATE docs SET status = 'queued' WHERE id = ?", (did,))
-            self.db.commit()
-        for did in stale:
-            self.queue.put(did)
+                self.queue.put(did)
+            if not model:
+                return
+            self._incomplete.wait()
 
     # ---- collections and documents
     @staticmethod
@@ -598,6 +605,8 @@ class KnowledgeBase:
                 self._invalidate(coll)
                 for _, old_path in retired:
                     self._unlink(self._locate(old_path, coll, name))
+            if not use_emb:
+                self._incomplete.set()   # the model may come back
         except Exception as e:
             with self.lock:
                 self.db.execute("UPDATE docs SET status = 'error', error = ? WHERE id = ?", (str(e)[:300], did))

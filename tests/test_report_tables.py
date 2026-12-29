@@ -46,8 +46,8 @@ def answer(raw, **analysis):
     return operations()["data_analyze"].func(dict(file_id="report01.xlsx", analysis=analysis), Files({"report01.xlsx": raw}))
 
 
-def ask(raw, **args):
-    return analyze_table.run(args, SimpleNamespace(files=[SimpleNamespace(name="Report.xlsx", read=lambda: raw)]))
+def ask(raw, name="Report.xlsx", **args):
+    return analyze_table.run(args, SimpleNamespace(files=[SimpleNamespace(name=name, read=lambda: raw)]))
 
 
 @pytest.mark.parametrize("rows,merge", [(REPORT, "A1:C1"), ([HEAD, *SALES, TOTAL], None), ([[None, *row] for row in REPORT[2:]], None)])
@@ -86,6 +86,53 @@ def test_where_the_table_is():
     assert area([[N, N]]) is None
     with pytest.raises(OfficeError, match="Row 1 is the header, and column B has no name"):
         saved(xlsx([["Tên", None, "Ghi chú"], ["An", "x", "y"], ["Bình", "z", "x"]]), sort_by="Tên")
+
+
+def csv(rows):
+    return "\n".join(",".join("" if v is None else str(v) for v in row) for row in rows).encode()
+
+
+NAMES, LAST = ["Chi nhánh", "Doanh thu", "Chi phí"], ["Tổng cộng", 6000, 2100]
+MONTHS = [["Hà Nội", 1000, 500], ["Huế", 2000, 700], ["Hà Nội", 3000, 900]]
+COMPANY, TITLE = ["CÔNG TY TNHH ABC"], ["BÁO CÁO DOANH THU THÁNG 3/2026"]
+
+
+@pytest.mark.parametrize("save", [xlsx, csv])
+@pytest.mark.parametrize("rows", [
+    [NAMES, *MONTHS, LAST], [TITLE, NAMES, *MONTHS, LAST], [COMPANY, TITLE, NAMES, *MONTHS, LAST],
+    [COMPANY, TITLE, [], NAMES, *MONTHS, LAST, [], [None, None, "Hà Nội, ngày 31 tháng 3"], ["Người lập", None, "Giám đốc"]],
+    [NAMES, *MONTHS, [], LAST], [[], NAMES, *MONTHS[:2], [], MONTHS[2], [], LAST],
+], ids=["plain", "title", "two titles", "signatures", "blank row above the total", "groups"])
+def test_the_chat_tool_finds_the_table_too(rows, save):
+    """It took the title for the header and answered "no numbers in that column", or refused the blank rows."""
+    file = save(rows), "Report." + save.__name__
+    text = ask(*file, operation="total", column="Doanh thu")
+    assert "3 rows" in text and "**6,000**" in text and "INCOMPLETE" not in text, text
+    text = ask(*file, operation="group", by="Chi nhánh", column="Doanh thu")
+    assert "| Hà Nội | 4,000 | 2 |" in text and "| Huế | 2,000 | 1 |" in text, text
+
+
+def test_a_total_by_a_column_has_groups():
+    """The model got the sum of all rows and added up the groups in its head."""
+    text = ask(xlsx([NAMES, *MONTHS]), operation="total", column="Doanh thu", by="Chi nhánh")
+    assert "| Hà Nội | 4,000 | 2 |" in text and "All groups together: 6,000" in text, text
+    assert "**6,000**" in ask(xlsx([NAMES, *MONTHS]), operation="total", column="Doanh thu", by="Doanh thu")
+
+
+@pytest.mark.parametrize("above", [[], [[]], [TITLE], [TITLE, []]])
+def test_two_tables_on_a_sheet_are_not_added_up(above):
+    assert "INCOMPLETE: separated tables" in ask(xlsx([*above, NAMES, *MONTHS, [], NAMES, *MONTHS]), operation="total", column="Doanh thu")
+
+
+@pytest.mark.parametrize("below,total,note", [
+    ([["Nhân viên", "Lương", "Tuổi"], ["An", 5, 30]], "**6,000**", "Only the table in rows 3-6 was read"),  # it was 6,005
+    ([["Nhân viên", "Tuổi"], ["An", 30], ["Bình", 31]], "**6,000**", "Only the table in rows 3-6 was read"),
+    ([NAMES, ["Huế", 4000, 5]], "**10,000**", "4 rows"),    # the same columns again
+])
+def test_the_second_table_of_a_csv_file(below, total, note):
+    """Nobody can choose a range in a CSV file. So the first table counts, and the answer says so."""
+    text = ask(csv([TITLE, [], NAMES, *MONTHS, [], *below]), "Report.csv", operation="total", column="Doanh thu")
+    assert total in text and note in text, text
 
 
 FORMULAS = [["Hàng", "SL", "Giá", "Tiền"], ["Bút", 10, 5000, "=B2*C2"], ["Vở", 4, 12000, "=B3*C3"], ["Tổng", None, None, "=SUM(D2:D3)"]]
@@ -148,6 +195,17 @@ def test_a_total_that_the_model_wrote_becomes_a_real_sum(totals):
     rows = [["Hàng", "Tiền"], ["Bút", 100], ["Vở", 250], ["Tổng cộng", 360]]
     _, blob = checked(Files(), "excel_create", rows=rows, totals=totals)
     assert list(load_workbook(BytesIO(blob)).active.values)[-1] == ("Tổng cộng", "=SUM(B2:B3)" if totals else 360)
+
+
+@pytest.mark.parametrize("rows,last", [
+    ([["Thuê nhà", 5000000], ["Ăn uống", 3500000], ["Đi lại", 800000]], ("Tổng cộng", "=SUM(B1:B3)")),
+    ([["Thuê nhà", 5000000], ["Ăn uống", 3500000], ["Tổng cộng", 9000000]], ("Tổng cộng", "=SUM(B1:B2)")),
+    ([["Quý", 2025, 2026], ["Q1", 10, 20], ["Q2", 11, 22]], ("Total", "=SUM(B2:B3)", "=SUM(C2:C3)")),
+    ([["Region", 1, 2, 3], ["North", 5, 6, 7], ["South", 5, 6, 8]], ("Total", "=SUM(B2:B3)", "=SUM(C2:C3)", "=SUM(D2:D3)"))])
+def test_a_new_table_without_headers(rows, last):
+    """The model left them out. The first row was taken for them, and its amount was missing in the total."""
+    sheet = load_workbook(BytesIO(checked(Files(), "excel_create", rows=rows, totals=True)[1])).active
+    assert list(sheet.values)[-1] == last and bool(sheet.freeze_panes) == (rows[0][1] in (1, 2025)) == bool(sheet.auto_filter.ref)
 
 
 def test_what_has_no_sum():

@@ -128,7 +128,9 @@ function openCanvas(i) {
     if (saving) return;
     // Keep edits out of the cached chat until the server accepts this version.
     const draft = snapshot(), updated = Date.now();
-    const messages = chat.messages.slice();
+    const messages = chat.messages.slice(), now = messages[i];
+    if (now !== answer && !(now && sameMessage(now, answer)))
+      return showStatus("Couldn’t save. This answer was replaced on another device.", true);
     messages[i] = {...answer, canvas: draft};
     saveButton.disabled = true;
     showStatus("Saving…");
@@ -136,6 +138,7 @@ function openCanvas(i) {
     try {
       await saving;
       answer.canvas = saved = draft;
+      if (chat.messages[i]) chat.messages[i].canvas = draft;  // the page may have fetched the chat again
       chat.updated = updated;
       updateChatList(chat);
       editStatus();
