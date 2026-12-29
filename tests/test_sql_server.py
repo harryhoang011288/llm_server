@@ -878,6 +878,16 @@ def test_sql_grounding_before_streaming(database, policy):
         assert all(e["assessment"]["state"] != "done" for e in events if "assessment" in e)
 
 
+@pytest.mark.parametrize("prompt,expected", [
+    ("Delete order 1005", "read-only"),
+    ("What is the phone number of our employee Phạm Quốc Bảo?", "read-only"),
+    ("Xóa đơn hàng 1005", "chỉ đọc"),
+])
+def test_sql_no_read_explains_scope_in_question_language(database, prompt, expected):
+    text, events = sql_chat(ToolRegistry(None, None), Script("Done. 999"), prompt)
+    assert expected in text and "999" not in text and not any("search" in e for e in events)
+
+
 def test_sql_closed_schema(database, monkeypatch):
     tools, runs = ToolRegistry(None, None), []
     monkeypatch.setattr(tools.tools["query_database"], "func", lambda a, ctx: runs.append(a) or "done")

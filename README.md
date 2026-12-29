@@ -1154,7 +1154,8 @@ The server builds read-only queries from the selected tables. Pasted SQL is trea
 to see the statements that ran, including their filter values. They stay with the saved chat.
 
 - Each data answer needs a successful read in that turn. For simple totals the server can show the figure and row count directly.
-  When a lookup fails, the chat can ask for a clearer table or filter. A timeout and a successful lookup with no matches have different messages.
+  If no query runs, the chat explains what read-only mode allows. If a lookup fails, it can ask for a clearer table or filter.
+  A timeout and a successful lookup with no matches have different messages.
 - After a monthly total, try “What about October?” or “Còn tháng 10 thì sao?” A recent, unambiguous month filter can be changed
   while keeping the same year, measure and other filters. The server runs a fresh query.
 - Ask for a file in the current message. “Export the top 10 orders to Excel” limits the workbook to ten rows.

@@ -923,7 +923,7 @@ class Reply:
         if self.approved:
             proposed, cost = list(self.approved), {}
         elif self.sql and policy and policy.auto and not self.deep and sql_turn.TOOL in available:
-            label = "Tra cứu dữ liệu" if re.search(r"[đăâêôơưạ-ỹ]", self.sql.text) else "Query the selected tables"
+            label = "Tra cứu dữ liệu" if self.sql.vi else "Query the selected tables"
             proposed, cost = ["[query_database] " + label], {}
         elif not rnd and self.table:
             vi = re.search(r"[đăâêôơưạ-ỹ]", self.question_text.casefold())

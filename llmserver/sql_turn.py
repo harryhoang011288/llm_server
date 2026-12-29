@@ -8,6 +8,8 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
+from office_tools import _numbers
+
 from . import state as shared
 from .office_intent import allow_writers, mask_literals
 from .sql_server import QueryTimeout, folded
@@ -35,6 +37,12 @@ class Answer:
     text: str
     repeat: Optional[dict] = None
     grouped: bool = False
+
+
+def vietnamese(typed):
+    """Whether somebody writes in Vietnamese, and not in English about Nguyễn Văn An."""
+    last = (typed.strip().splitlines() or [""])[-1]
+    return bool(_numbers.VIETNAMESE.search(typed) or re.search(r"\btháng\b", last, re.I)) and not re.search(r"\b(?:the|what|which|who|when|how|show|is|are|was|did|and|of|for|by|from|with)\b", last, re.I)
 
 
 def wants_file(text):
@@ -124,7 +132,8 @@ class SqlTurn:
         plain = folded(self.text)
         self.simple = bool(plain and not COMPLEX.search(plain))
         self.breakdown = bool(BREAKDOWN.search(plain))
-        self.verified = self.timed_out = False
+        self.vi = vietnamese(self.text)
+        self.attempted = self.verified = self.timed_out = False
         self.direct = None
         self.count = 0
 
@@ -160,6 +169,7 @@ class SqlTurn:
                 return shifted(args, month)
 
     def record(self, success, answer, error, exported):
+        self.attempted = True
         self.timed_out = isinstance(error, (QueryTimeout, TimeoutError))
         self.verified = success
         self.direct = None
@@ -169,10 +179,12 @@ class SqlTurn:
         self.count += int(success)
 
     def failure(self):
-        vi = re.search(r"[đăâêôơưạ-ỹ]", self.text)
+        if not self.attempted:
+            return ("Chế độ SQL chỉ đọc dữ liệu từ các bảng đã chọn. Hãy tắt chế độ SQL để hỏi về chủ đề khác." if self.vi else
+                    "SQL mode is read-only. I can only answer questions about the selected tables. For other topics, turn off SQL mode.")
         if self.timed_out:
-            return ("Truy vấn SQL đã hết thời gian. Vui lòng thử lại hoặc chọn khoảng thời gian ngắn hơn." if vi else
+            return ("Truy vấn SQL đã hết thời gian. Vui lòng thử lại hoặc chọn khoảng thời gian ngắn hơn." if self.vi else
                     "The SQL query timed out. Please retry or choose a shorter period.")
-        if vi:
+        if self.vi:
             return "Tôi chưa xác minh được kết quả từ SQL Server. Vui lòng cho biết bảng, cột và điều kiện cần tra cứu."
         return "I couldn't verify an answer from the selected SQL Server tables. Please specify the table, measure and filters."

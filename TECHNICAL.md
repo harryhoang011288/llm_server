@@ -1719,7 +1719,8 @@ Closing Settings clears the password field. Reopening the pane waits for a pendi
   (`Lookup.settle()`), and otherwise gets a figure for each status (`Lookup.owed`, `careful`). From a query that somebody pastes, `unjoined()` drops the join of two linked tables.
 - **SQL mode** (`database_only`) accepts only the built-in database and calculator tools. The chat service rejects client tools and
   client tool results. The tool loop withholds model text, including drafts, until this turn has a successful read. A correctable
-  argument error gets one retry with different arguments. Timeouts, empty results and missing evidence have separate responses.
+  argument error gets one retry with different arguments. Without a database call, the reply explains the read-only scope.
+  Timeouts, empty results and failed calls have separate responses.
   `Lookup.told()` records successful answer statements including those for `describe`. The `sql` event field includes the values,
   displayed under the reply and saved with the chat. Failed calls carry a separate error event.
 - **Direct results.** For a simple aggregate, SQL returns the value, row count and non-null count together. The server can

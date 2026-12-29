@@ -151,12 +151,6 @@ PAID = re.compile(r"(?:is|da)?(?:fully)?(?:paid|settled|thanhtoan|tattoan|tra(?:
 STATE = re.compile(r"pay|paid|status|state|debt|trang ?thai|tinh ?trang|thanh ?toan|cong ?no")
 
 
-def vietnamese(typed):
-    """Whether somebody writes in Vietnamese, and not in English about Nguyễn Văn An."""
-    last = (typed.strip().splitlines() or [""])[-1]
-    return bool(_numbers.VIETNAMESE.search(typed) or re.search(r"\btháng\b", last, re.I)) and not re.search(r"\b(?:the|what|which|who|when|how|show|is|are|was|did|and|of|for|by|from|with)\b", last, re.I)
-
-
 class Select:
     """One SELECT over a table and the linked tables that it needs."""
 
@@ -322,7 +316,7 @@ class Lookup:
 
     def __init__(self, db, tables, args, ctx):
         self.db, self.args, self.ctx, self.notes, self.careful, self.meant, self.conditions = db, args, ctx, [], "", None, []
-        self.dots, self.asked = vietnamese(getattr(ctx, "typed_text", "")), _question.last(ctx)
+        self.dots, self.asked = sql_turn.vietnamese(getattr(ctx, "typed_text", "")), _question.last(ctx)
         for key in ("across", "column"):
             if m := MEASURE.fullmatch(str(args.get(key) or "")):
                 func, column = m[1].casefold(), m[2].strip()
