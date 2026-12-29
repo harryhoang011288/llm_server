@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The plan editor shows the eight-step limit and flags missing or invalid descriptions before approval. **Undo** restores the last tool you removed with its description and position.
 - Long answers keep the current step, progress and **Pause** above the message box while the plan is out of view. Select the step to return to the plan.
 - Switching chats asks before stopping a foreground reply. The chat list shows background work. Move an unsent follow-up to a new chat to keep the option to resume the paused reply.
 - Chat keeps your draft when a plan can’t resume. Edit the request or confirm a fresh start. Temporary connection errors leave Resume available.

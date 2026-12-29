@@ -2704,6 +2704,9 @@ notes and the recent unsummarized turns are unchanged.
 - Markdown via marked → DOMPurify (`REPLY_HTML`, §5.7) → highlight.js; links open in a new tab; code blocks get Copy.
 - Images resized to ≤1280 px JPEG (q 0.85) before upload; max 4 per message.
 - Reasoning shown collapsed/expanded/hidden; history sent back to the model contains answers only.
+- **Plan editor** checks all labels and any exact bullet count changes before enabling approval.
+  It holds the most recently removed tool row until Undo, another removal, reaching eight steps
+  or closing the editor. The server validates the submitted steps again.
 - **Reply details** reuses the completed plan so its evidence, revisions and keyboard focus survive
   the final redraw. A collapsed live plan shows the current step. The pause button sits outside
   the disclosure. When the plan scrolls behind the header, the footer shows the live step,
