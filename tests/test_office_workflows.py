@@ -154,7 +154,7 @@ def test_local_requests_and_partial_filenames():
         ("invoice_extract",), ("expense_reconcile",)]
 
 
-def test_research_approval(make_server):
+def test_automatic_research_plan(make_server):
     import json
     from test_office_chat import PLANNED
     with corpus() as site:
@@ -163,11 +163,11 @@ def test_research_approval(make_server):
                              env={**site.env, "FAKE_FUNCTIONS": json.dumps(replies)})
         prompt = 'Research "Atlas" on the web, save sources and write an executive report.'
         opts = dict(**PLANNED, web_search=True)
-        plan = server.chat(prompt, plan_preview=True, **opts).raise_for_status().json()
-        assert plan["plan_tools"] == [*replies, "answer"]
+        assert server.chat(prompt, plan_preview=True, **opts).status_code == 422
         assert not site.queries and not server.engine_requests()
-        approved = [dict(tool=n, label=l) for n, l in zip(plan["plan_tools"], plan["plan"])]
-        _, events = server.stream(prompt, approved_plan=approved, **opts)
+        _, events = server.stream(prompt, **opts)
+        plan = next(e for e in events if e.get("plan_id"))
+        assert plan["plan_tools"] == [*replies, "answer"]
         assert [e["tool"] for e in done(events)] == list(replies)
         assert len(site.queries) == 2
         assert len(done(events)[0]["results"]) == 3

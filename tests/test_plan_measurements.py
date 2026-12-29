@@ -82,8 +82,7 @@ def test_writer_comparison_keeps_local_labels_and_checks_each_answer():
 
 
 def test_local_json_eligibility_and_repair():
-    for opts in (dict(auto=False), dict(preview=True), dict(approved=("[answer] Answer",)),
-                 dict(verify=False), dict(checkpoint=type("Resumed", (), {"resume": True})())):
+    for opts in (dict(auto=False), dict(verify=False), dict(checkpoint=type("Resumed", (), {"resume": True})())):
         policy = PlanOptions("standard", local_json=True, **{"auto": True, **opts})
         assert not policy.local_json_plan(TYPED, [])
     assert not PlanOptions("deep", auto=True, local_json=True).local_json_plan(TYPED, [])

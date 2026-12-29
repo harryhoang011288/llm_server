@@ -497,14 +497,14 @@ def test_files_through_the_server(make_server, sales):
     args = json.dumps({"operation": "total", "sheet": "Sales", "column": "Units", "where": "Region = South"})
     s.chat(f"tool:analyze_table {args}", server_tools=["analyze_table"], file_ids=[j["id"], "nope"])
     want = sum(r[3] for r in rows if r[1] == "South")
-    assert f"**{want:,}**" in s.engine_requests()[-1]["tool_text"]
+    assert f"**{want:,}**" in s.tool_rounds()[-1]["tool_text"]
     # a tool makes a file; the event and the reply list it; only its owner can download it
     args = json.dumps({"format": "docx", "title": "Memo", "content": "# Memo\\n\\nHello **team**."})
     _, events = s.stream(f"tool:make_file {args}", server_tools=["make_file"])
     done = [e["search"] for e in events if e.get("search", {}).get("status") == "done"]
     f = done[0]["files"][0]
     assert f["name"] == "Memo.docx" and f["url"] == f"/api/files/{f['id']}"
-    assert "download button" in s.engine_requests()[-1]["tool_text"]
+    assert "download button" in s.tool_rounds()[-1]["tool_text"]
     d = s.get(f["url"])
     assert d.status_code == 200 and d.content[:2] == b"PK"
     assert "attachment" in d.headers["content-disposition"] and d.headers["x-content-type-options"] == "nosniff"
@@ -520,7 +520,7 @@ def test_files_through_the_server(make_server, sales):
     assert m.get(f["url"]).status_code == 404 and m.get("/api/files").json()["files"] == []
     args = json.dumps({"operation": "describe"})
     s.chat(f"tool:analyze_table {args}", client=m, server_tools=["analyze_table"], file_ids=[j["id"]])
-    assert "no Excel or CSV file is attached" in s.engine_requests()[-1]["tool_text"]
+    assert "no Excel or CSV file is attached" in s.tool_rounds()[-1]["tool_text"]
     assert s.remote().get(f["url"]).status_code in (401, 403)
     assert m.delete(f"/api/files/{f['id']}").status_code == 404
     assert s.client.delete(f"/api/files/{f['id']}").status_code == 200 and s.get(f["url"]).status_code == 404

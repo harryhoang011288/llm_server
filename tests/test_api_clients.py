@@ -11,6 +11,80 @@ import pytest
 from conftest import FAKE_ENGINE
 
 
+def test_chat_and_responses_plan_without_extensions(make_server):
+    from test_response_stream import events
+
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    prompt = "Reply with exactly the code Sky-123 and nothing else."
+    # This answer is computed and checked by the server's local plan. The
+    # scripted model would say "Hello from the engine." if called directly.
+    answer = s.chat(prompt).raise_for_status().json()
+    assert answer["choices"][0]["message"]["content"] == "Sky-123"
+    assert answer["usage"]["total_tokens"] == 0 and "verification" not in answer
+    text, chunks = s.stream(prompt, stream_options={"include_usage": False})
+    assert text == "Sky-123" and all(c["choices"] for c in chunks)
+    assert not any(set(c) & {"plan", "planning_mode", "stage", "draft", "verification", "assessment"} for c in chunks)
+    assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+    stats = s.get("/api/monitor").json()["planning"]["on"]
+    assert stats["checked"] == stats["complete"] == 1
+
+    path = "/v1/responses"
+    result = s.post(path, json={"input": prompt}).raise_for_status().json()
+    assert result["output"][0]["content"][0]["text"] == "Sky-123" and result["usage"]["total_tokens"] == 0
+    frames = events(s.post(path, json={"input": prompt, "stream": True}))
+    assert frames[-1]["type"] == "response.completed"
+    assert "".join(e["delta"] for e in frames if e["type"] == "response.output_text.delta") == "Sky-123"
+    assert not s.engine_requests()
+
+
+def test_openai_planner_accounts_for_model_work_and_preserves_limits(make_server):
+    from test_response_stream import events
+
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    prompt = "Compare the options."
+    for stream in (False, True):
+        for responses in (False, True):
+            start = len(s.engine_requests())
+            if responses:
+                result = s.post("/v1/responses", json=dict(input=prompt, stream=stream, max_output_tokens=2))
+                data = events(result)[-1]["response"] if stream else result.raise_for_status().json()
+                assert data["status"] == "incomplete" and data["incomplete_details"]["reason"] == "max_output_tokens"
+                assert data["output"][0]["content"][0]["text"] == "Hello from "
+                usage = data["usage"]
+            elif stream:
+                text, chunks = s.stream(prompt, max_completion_tokens=2)
+                assert text.endswith("Hello from ") and chunks[-2]["choices"][0]["finish_reason"] == "length"
+                usage = chunks[-1]["usage"]
+            else:
+                data = s.chat(prompt, max_tokens=2).raise_for_status().json()
+                assert data["choices"][0]["finish_reason"] == "length"
+                assert data["choices"][0]["message"]["content"].endswith("Hello from ")
+                usage = data["usage"]
+            planner, writer = s.engine_requests()[start:]
+            assert planner["system"].startswith("Create a public task plan.") and not planner["tools"]
+            assert writer["max_tokens"] == 2
+            assert usage["total_tokens"] == 55 + 128  # Counts reported by the planner and the writer.
+
+
+def test_automatic_planning_respects_client_tools_and_output_format(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    tool = {"type": "function", "function": {"name": "web_search", "parameters": {"type": "object"}}}
+    fmt = {"type": "json_object"}
+    for options in ({"tools": [tool]}, {"response_format": fmt}):
+        text, chunks = s.stream("Search the web and compare the options.", **options)
+        assert text.endswith("Hello from the engine.")
+        assert not any(set(c) & {"plan", "assessment", "search", "verification"} for c in chunks)
+    # Local plans check both replies, leaving the writer's tool choice and schema intact.
+    first, second = s.engine_requests()
+    assert first["tools"] == ["web_search"] and second["extras"]["response_format"] == fmt
+    assert s.get("/api/monitor").json()["planning"]["on"]["checked"] == 2
+
+    text, chunks = s.stream("Calculate 6*7", server_tools=["calculator"], verify_answers=True)
+    assert text == "42" and len(s.engine_requests()) == 2
+    assert next(c["verification"] for c in chunks if "verification" in c) == ["Calculator result: 42"]
+    assert not any("assessment" in c or "plan" in c for c in chunks)
+
+
 def test_bad_chat_shapes_stop_before_generation(make_server):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     for bad in (
@@ -114,6 +188,48 @@ def test_request_ids_and_shared_rate_window(make_server):
     with closing(sqlite3.connect(s.dir / "logs" / "stats.db")) as db:
         assert {row[0] for row in db.execute("SELECT operation FROM requests")} == {ids[0], ids[1], ids[4]}
         assert not db.execute("SELECT * FROM quota_holds").fetchall()
+
+
+def test_ollama_plans_without_options_and_ignores_opt_out(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    prompt = "Reply with exactly the code Sky-123 and nothing else."
+    disabled = {"planning_mode": "off", "task_plan": False, "verify_answers": False}
+    for path, body in (("/api/chat", {"messages": [{"role": "user", "content": prompt}]}),
+                       ("/api/generate", {"prompt": prompt})):
+        for extra in ({}, {"stream": False}, {**disabled, "options": disabled}):
+            response = s.post(path, json={**body, **extra}).raise_for_status()
+            if extra.get("stream", True):
+                assert response.headers["content-type"].startswith("application/x-ndjson")
+                chunks = [json.loads(line) for line in response.text.splitlines()]
+            else:
+                chunks = [response.json()]
+            assert [c["done"] for c in chunks] == [False] * (len(chunks) - 1) + [True]
+            assert not any(set(c) & {"plan", "planning_mode", "stage", "draft", "assessment", "verification"} for c in chunks)
+            text = "".join(c["message"]["content"] if path == "/api/chat" else c["response"] for c in chunks)
+            assert text == "Sky-123"
+            assert chunks[-1]["done_reason"] == "stop"
+            assert chunks[-1]["prompt_eval_count"] == chunks[-1]["eval_count"] == 0
+    # The server's local plan can copy and check the code without asking the writer.
+    assert not s.engine_requests()
+
+
+def test_ollama_planner_usage_and_output_limits(make_server):
+    s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
+    prompt = "Compare the options."
+    for path, body in (("/api/chat", {"messages": [{"role": "user", "content": prompt}]}),
+                       ("/api/generate", {"prompt": prompt})):
+        for stream in (True, False):
+            start = len(s.engine_requests())
+            r = s.post(path, json={**body, "stream": stream, "options": {"num_predict": 2}}).raise_for_status()
+            chunks = [json.loads(line) for line in r.text.splitlines()] if stream else [r.json()]
+            parts = [c["message"] for c in chunks] if path == "/api/chat" else chunks
+            assert "".join(p.get("thinking", "") for p in parts) == "Let me think."
+            assert "".join(p["content" if path == "/api/chat" else "response"] for p in parts) == "Hello from "
+            planner, writer = s.engine_requests()[start:]
+            assert planner["system"].startswith("Create a public task plan.") and not planner["tools"]
+            assert writer["max_tokens"] == 2 and chunks[-1]["done_reason"] == "length"
+            assert chunks[-1]["prompt_eval_count"] == 45 + 120
+            assert chunks[-1]["eval_count"] == 10 + 8
 
 
 def test_ollama_structured_output_reaches_engine(make_server):

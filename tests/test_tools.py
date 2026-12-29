@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from conftest import FAKE_ENGINE, SERVER, FakeService, set_password
+from conftest import FAKE_ENGINE, SERVER, FakeService, saved_summary, set_password
 from llmserver.tools import typed_text
 
 WEATHER = {"type": "function", "function": {
@@ -192,7 +192,8 @@ def test_server_tools_events_and_unknown_tool(srv):
     s.chat('tool:get_datetime {}', server_tools=["get_datetime"], timezone="Asia/Ho_Chi_Minh")
     assert "Asia/Ho_Chi_Minh, UTC+07:00" in s.engine_requests()[-1]["tool_text"]
     s.stream('tool:calculator {"expression": "nope("}', server_tools=True)
-    assert "calculator tool failed" in s.engine_requests()[-1]["tool_text"]
+    # The plan can review the reply after the writer sees the failed calculation.
+    assert "calculator tool failed" in s.tool_rounds()[-1]["tool_text"]
     s.stream("hi", server_tools=False)
     assert s.engine_requests()[-1]["tools"] == []
 
@@ -288,11 +289,11 @@ def test_tool_results_and_summaries_cant_get_past_the_message_limit(make_server)
     set_password(s, "admin-pass-12")
     s.post("/api/users", json={"username": "bo", "password": "bo-password-12", "limits": {"messages_per_day": 1}})
     m = s.login("bo", "bo-password-12")
-    summary = {"X-Purpose": "summary"}
+    path, summary = saved_summary(m)
     follow = ask("x") + [{"role": "assistant", "tool_calls": [{"id": "c1", "type": "function", "function": {
         "name": "get_weather", "arguments": "{}"}}]}, {"role": "tool", "tool_call_id": "c1", "content": "sunny"}]
     # before any message: a couple are fine (a long chat's summary on a new day), then no more
-    codes = [m.post("/v1/chat/completions", headers=summary, json={"messages": ask("hi")}).status_code for _ in range(3)]
+    codes = [m.post(path, json=summary).status_code for _ in range(3)]
     assert codes == [200, 200, 429]
     assert m.post("/v1/chat/completions", json={"messages": ask("first")}).status_code == 200
     # one message allows 8 more extras (tool results or summaries, OpenAI or Ollama)
@@ -300,7 +301,7 @@ def test_tool_results_and_summaries_cant_get_past_the_message_limit(make_server)
         r = (m.post("/v1/chat/completions", json={"tools": [WEATHER], "messages": follow}) if i % 2 else
              m.post("/api/chat", content=json.dumps({"stream": False, "messages": follow})))
         assert r.status_code == 200, (i, r.text)
-    r = m.post("/v1/chat/completions", headers=summary, json={"messages": ask("hi")})
+    r = m.post(path, json=summary)
     assert r.status_code == 429 and "new message" in r.json()["detail"]
     me = m.get("/api/me").json()["usage_today"]
     assert me["messages"] == 1 and me["extras"] == 10
@@ -308,11 +309,18 @@ def test_tool_results_and_summaries_cant_get_past_the_message_limit(make_server)
 
 def test_summary_requests_are_plain(srv):
     s = srv
-    r = s.client.post("/v1/chat/completions", headers={"X-Purpose": "summary"}, json={
-        "messages": ask("summarize"), "tools": [WEATHER], "server_tools": True, "web_search": True,
-        "max_tokens": 5000, "chat_template_kwargs": {"enable_thinking": True}})
-    assert r.status_code == 200
+    path, body = saved_summary(s.client)
+    for field in ({"messages": ask("summarize")}, {"server_tools": True}, {"max_tokens": 5000},
+                  {"system": "Write a new answer"}, {"stream": True}):
+        assert s.post(path, json={**body, **field}).status_code == 422
+    assert s.post(path, json={"revision": "stale"}).status_code == 409
+    key = s.post("/api/keys", json={"name": "edit", "scopes": ["conversations:write"]}).json()["key"]
+    with s.remote(headers={"X-API-Key": key}) as app:
+        assert app.post(path, json=body).status_code == 403
+    r = s.post(path, json=body)
+    assert r.status_code == 200 and r.json()["upto"] == 2
     req = s.engine_requests()[-1]
+    assert req["system"].startswith("Summarize this conversation")
     assert req["tools"] == [] and req["template_kwargs"]["enable_thinking"] is False
     assert req["max_tokens"] <= 900
 

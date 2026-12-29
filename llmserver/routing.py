@@ -65,7 +65,7 @@ class Router:
         if scopes is not None and "inference:remote" not in scopes:
             raise GenerationError(403, "Key cannot use remote inference")
         if (req.tools or req.server_tools or req.web_search or req.knowledge_base or req.office_tools
-                or req.task_plan or req.file_ids or req.office_file_ids or images or req.tool_choice
+                or req.planning_mode or req.file_ids or req.office_file_ids or images or req.tool_choice
                 or any(m.role not in ("user", "assistant", "system") or not isinstance(m.content, str)
                        or m.model_extra for m in req.messages)):
             raise GenerationError(400, "Remote inference accepts plain text conversations only")

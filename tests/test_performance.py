@@ -26,7 +26,8 @@ def test_controlled_summaries_use_distinct_accounting(make_server):
     assert all(not check_budget(run) for run in runs)
     with pytest.raises(ValueError, match="workload"):
         compare_baseline(*runs, 10)
-    assert [r["sampling"]["temperature"] for r in server.engine_requests()] == [0, 0]
+    assert [r["sampling"]["temperature"] for r in server.engine_requests()] == [0, 0.1]
+    assert not server.get("/app/v1/conversations").json()["chats"]
     db = sqlite3.connect(server.dir / "logs" / "stats.db")
     try:
         assert db.execute("SELECT endpoint FROM requests ORDER BY rowid").fetchall() == [("chat",), ("summary",)]

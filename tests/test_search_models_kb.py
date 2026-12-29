@@ -47,7 +47,9 @@ def test_web_search_duckduckgo_then_brave(searcher):
     month = dt.datetime.now().astimezone().strftime("%B %Y")  # "latest" -> month and year added
     assert done["kind"] == "web" and done["query"] == f"llama.cpp latest release {month}"
     assert done["results"][0]["title"].startswith("DDG & result 1") and done["results"][0]["url"].endswith("/page1")
-    assert text.count("<think>") == 2 and text.endswith("The answer is here [1].")  # one think block per round
+    # The plan holds the search draft. Only the final writer's text reaches the client.
+    assert text.count("<think>") == 1 and "I should search." not in text
+    assert text.endswith("The answer is here [1].")
     assert "release b9999" in tool_texts(s)[-1]        # the top pages were read
     assert s.post("/api/settings", json={"brave_api_key": "good-key"}).json()["search_provider"] == "brave"
     _, events = s.stream("any news?", web_search=True)
@@ -451,6 +453,6 @@ def test_failed_web_search_isnt_retried(make_server):
                     env={"DDG_ENDPOINT": dead + "/ddg", "BRAVE_ENDPOINT": dead + "/brave"})
     _, events = s.stream("any news?", web_search=True)
     assert [e["status"] for e in searches(events)] == ["searching", "error"]
-    reqs = s.engine_requests()
-    assert reqs[-2]["tools"] == ["web_search"] and reqs[-1]["tools"] == []
+    first, last = s.tool_rounds()
+    assert first["tools"] == ["web_search"] and last["tools"] == []
     assert "don't present guesses" in tool_texts(s)[-1]

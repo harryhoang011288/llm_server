@@ -51,6 +51,17 @@ def pytest_collection_modifyitems(config, items):
         items[:] = [item for item in items if item.path in mine]
 
 
+def saved_summary(client):
+    """Save a chat with an older exchange eligible for memory compaction."""
+    path = "/app/v1/conversations/memory"
+    messages = [{"role": "user", "text": "Port: 7211"},
+                {"role": "assistant", "answer": "start " + "x" * 20000 + " FINAL_TRACE", "reasoning": "PRIVATE_THINK"},
+                {"role": "user", "text": "Recent question"}, {"role": "assistant", "answer": "Recent reply"},
+                {"role": "user", "text": "Latest question"}]
+    saved = client.put(path, json={"messages": messages}).raise_for_status().json()
+    return path + "/summary", {"revision": saved["revision"]}
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -168,6 +179,10 @@ class Server:
             if line.startswith('{"event": "chat"'):
                 out.append(json.loads(line))
         return out
+
+    def tool_rounds(self) -> list:
+        """Requests that offer tools or return their results, excluding plan and review calls."""
+        return [r for r in self.engine_requests() if r["tools"] or r["role"] == "tool"]
 
     def stop(self):
         if self.proc.poll() is None:

@@ -9,7 +9,7 @@ import time
 import httpx
 import pytest
 
-from conftest import FAKE_ENGINE, set_password
+from conftest import FAKE_ENGINE, saved_summary, set_password
 
 
 def test_only_this_pc_until_something_is_set_up(make_server):
@@ -503,9 +503,12 @@ def test_member_permissions_and_limits(family, docs):
     with open(docs["handbook.txt"], "rb") as f:
         assert m.post("/v1/files/extract", files={"file": ("h.txt", f)}).status_code == 403
     # summaries don't count; 2 messages/day
+    path, body = saved_summary(m)
+    assert s.post(path, json=body).status_code == 404  # Another account cannot summarize this chat.
+    assert m.post(path, json=body).status_code == 200
+    # The old header on a normal prompt still uses the second message.
     assert m.post("/v1/chat/completions", headers={"X-Purpose": "summary"},
-                  json={"messages": [{"role": "user", "content": "s"}]}).status_code == 200
-    assert s.chat("two", client=m).status_code == 200
+                  json={"messages": [{"role": "user", "content": "two"}]}).status_code == 200
     r = s.chat("three", client=m)
     assert r.status_code == 429 and "limit of 2 messages" in r.json()["detail"]
     assert m.post("/api/chat", json={"stream": False, "messages": [{"role": "user", "content": "x"}]}).status_code == 429

@@ -1951,19 +1951,21 @@ def test_large_text_and_accessibility_on_a_narrow_phone(browser, make_server):
     assert pg.locator(".replyDetails dl").evaluate(fits)
     pg.keyboard.press("Control+,")
     pg.fill("#settingsSearch", "approval")
+    assert "No matching settings" in pg.inner_text("#settingsMatches")
+    pg.fill("#settingsSearch", "answer plan")
     pg.keyboard.press("ArrowDown")
     result = pg.locator("#settingsResults button")
     sync_api.expect(result).to_be_focused()
     # Account loading can replace the focused result. Check the live button's inset.
     sync_api.expect(result).to_have_css("outline-offset", "-3px")
     pg.keyboard.press("Enter")
-    pg.select_option("#planningMode", "off")
+    assert pg.is_visible("#planningHint")
     pg.click("#settingsBack")
-    sync_api.expect(pg.locator("#settingsSearch")).to_be_focused()
-    assert "Turn on Answer plan" in result.inner_text()
+    sync_api.expect(result).to_be_focused()
+    assert "Answer plan" in result.inner_text()
     pg.keyboard.press("Enter")
-    assert pg.is_visible("#planningMode") and pg.is_hidden("#reviewPlan")
-    assert "approve steps" in pg.inner_text("#planningHint")
+    assert not pg.locator("#planningMode, #reviewPlan").count()
+    assert "automatically plans every answer" in pg.inner_text("#planningHint")
     pg.click("#settingsBack")
     pg.keyboard.press("Escape")
     setting(pg, "#toolsBtn")
@@ -2178,6 +2180,28 @@ def test_answer_settings_and_budget(browser, make_server):
     assert not pg.errors
 
 
+def test_server_memory_then_planned_reply(browser, make_server):
+    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf", "--ctx", 8192)
+    pg = page(browser, server)
+    ready(pg)
+    pg.evaluate("""() => {
+      current.messages = [{role:'user',text:'Port: 7211'}, {role:'assistant',answer:'long '.repeat(4500)},
+                          {role:'user',text:'Next'}, {role:'assistant',answer:'Okay'}];
+    }""")
+    with pg.expect_response("**/app/v1/conversations/*/summary") as summary:
+        send(pg, "Which port?")
+    assert summary.value.status == 200
+    assert set(summary.value.request.post_data_json) == {"revision", "use_previews"}
+    pg.wait_for_function("!current._dirty")
+    chat = server.get("/app/v1/conversations/" + pg.evaluate("current.id")).json()
+    assert chat["memory"]["upto"] == 2 and not chat["memory"]["fallback"]
+    assert "7211" in chat["memory"]["text"]
+    assert [(step["tool"], step["state"]) for step in chat["messages"][-1]["progress"]] == [
+        ("answer", "done"), ("verify", "done")]
+    assert server.engine_requests()[0]["system"].startswith("Summarize this conversation")
+    assert not pg.errors
+
+
 def test_memory_rounds_and_reload(browser, make_server):
     s = make_server("--model", "echo")
     pg = page(browser, s)
@@ -2188,14 +2212,15 @@ def test_memory_rounds_and_reload(browser, make_server):
     def summary(route):
         requests.append(route.request.post_data_json)
         note = "Earlier setup used 7211.\nKeep file tests." if len(requests) == 2 else "Keep file tests."
-        route.fulfill(json={"choices": [{"message": {"content": note}, "finish_reason": "stop"}]})
+        route.fulfill(json={"text": note, "finish_reason": "stop", "upto": 2 if len(requests) == 1 else 6})
 
-    pg.route("**/app/v1/chat/completions", summary)
+    pg.route("**/app/v1/conversations/*/summary", summary)
     compact = r"""async text => {
       if (current.messages.length) current.messages.pop();
       current.messages.push({role:'user',text},
         {role:'assistant',answer:'long '.repeat(3900) + 'FINAL_TRACE', reasoning:'PRIVATE_THINK'},
         {role:'user',text:'Next'}, {role:'assistant',answer:'Okay'}, {role:'user',text:'Which port?'});
+      save(current);
       const stop = new AbortController();
       const first = ensureMemory(current, stop.signal);
       const second = ensureMemory(current, new AbortController().signal);
@@ -2206,7 +2231,7 @@ def test_memory_rounds_and_reload(browser, make_server):
     first = pg.evaluate(compact, "Goal: keep data\nDecision: stay offline\nPort: 7211\nMã lỗi: E-450")
     assert len(requests) == 1
     assert first["version"] == 2 and first["upto"] == 2
-    assert "FINAL_TRACE" in str(requests[0]) and "PRIVATE_THINK" not in str(requests)
+    assert set(requests[0]) == {"revision", "use_previews"} and requests[0]["revision"]
     second = pg.evaluate(compact, "Đính chính: Port = 9327\nOpen question: Which driver?")
     assert second["upto"] == 6 and len(requests) == 2
     assert all(v in second["text"] for v in ["9327", "keep data", "stay offline", "E-450", "Which driver?"])
@@ -2238,7 +2263,7 @@ def test_memory_failure_abort_and_legacy(browser, make_server):
       try { await ensureMemory(current, abort.signal); } finally { window.fetch = original; }
     }""")
     assert pg.evaluate("current.memory") == {"upto": 2, "text": "Legacy topic"}
-    pg.route("**/app/v1/chat/completions", lambda route: route.fulfill(status=503))
+    pg.route("**/app/v1/conversations/*/summary", lambda route: route.fulfill(status=503))
     pg.evaluate("async () => { await ensureMemory(current,new AbortController().signal); renderMessages(); }")
     mem = pg.evaluate("current.memory")
     assert mem["fallback"] and "Legacy topic" in mem["text"] and "4010" in mem["text"]
@@ -2375,7 +2400,7 @@ def test_chat_header_readiness(browser, make_server):
     assert not pg.errors
 
 
-def test_compact_replies_and_direct_answer_details(browser, make_server):
+def test_compact_replies_and_persistent_answer_details(browser, make_server):
     pg = page(browser, make_server("--model", "echo"), width=360)
     ready(pg)
     send(pg, "Hello")
@@ -2387,11 +2412,8 @@ def test_compact_replies_and_direct_answer_details(browser, make_server):
     pg.keyboard.press("Enter")
     assert details.locator("ol").is_visible() and "Context" in details.inner_text()
     assert details.evaluate("el => el.scrollWidth <= el.clientWidth")
-    setting(pg, "answers")
-    pg.select_option("#planningMode", "off")
-    close_settings(pg)
     send(pg, "Again")
-    assert reply.locator(".taskPlan").is_hidden()
+    assert reply.locator(".taskPlan").is_visible()
     details.locator(":scope > summary").click()
     pg.evaluate("renderMessages()")
     assert details.locator("dl").is_visible() and "echo" in details.inner_text()
@@ -3034,7 +3056,7 @@ def test_plan_evidence_stays_open_as_answer_updates(browser, make_server):
     assert evidence.locator("a").is_visible() and not pg.errors
 
 
-def test_answer_plan_default_migration_and_background_opt_out(browser, make_server):
+def test_answer_plan_always_on_with_legacy_preferences(browser, make_server):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     pg = page(browser, server, width=375)
     ready(pg)
@@ -3044,220 +3066,57 @@ def test_answer_plan_default_migration_and_background_opt_out(browser, make_serv
     assert pg.locator(".assistant .taskPlan").last.is_visible()
     assert len(server.engine_requests()) == 1  # Local plan, no extra model call.
     pg.wait_for_function("!current._dirty")
-    for previous in ("auto", "standard", "deep", "unknown", "fast"):
+    for previous, background in (("fast", False), ("off", True)):
         pg.evaluate("mode => localStorage.setItem('llm_planning_mode', mode)", previous)
         pg.reload()
         ready(pg)
-        expected = "off" if previous == "fast" else "on"
-        assert pg.input_value("#planningMode") == expected
-        assert pg.evaluate("localStorage.getItem('llm_planning_mode')") == expected
-    setting(pg, "answers")
-    pg.check("#backgroundRuns")
-    close_settings(pg)
-    with pg.expect_request("**/app/v1/runs") as req:
-        send(pg, "Research the history of apples.")
-    body = req.value.post_data_json
-    assert body["planning_mode"] == "off" and body["task_plan"] is False
-    assert not any(k.startswith("plan_") for k in body)
-    # A permitted tool can still run or request clarification with planning off.
-    calls = server.engine_requests()[1:]
-    assert calls and all("Create a public task plan" not in (r["system"] or "") for r in calls)
-    assert not pg.locator(".assistant").last.locator(".taskPlan").is_visible()
+        setting(pg, "answers")
+        assert not pg.locator("#planningMode").count()
+        pg.set_checked("#backgroundRuns", background)
+        close_settings(pg)
+        url = "**/app/v1/runs" if background else "**/app/v1/chat/completions"
+        with pg.expect_request(url) as req:
+            send(pg, "Research the history of apples.")
+        body = req.value.post_data_json
+        assert body["planning_mode"] == "on" and body["task_plan"] and body["verify_answers"]
+        assert body["plan_checkpoint"]
+        assert pg.locator(".assistant").last.locator(".taskPlan").is_visible()
+        assert pg.evaluate("current.messages.at(-1).runMode") == "deep"
+        pg.wait_for_function("!current._dirty")
     pg.reload()
     ready(pg)
-    assert pg.input_value("#planningMode") == "off"
-    assert pg.locator(".assistant").first.locator(".taskPlan").is_visible()
-    assert not pg.locator(".assistant").last.locator(".taskPlan").is_visible()
+    assert pg.locator(".assistant .taskPlan:visible").count() == 3
     assert not pg.errors
 
 
-def test_plan_editor_approval_and_modes(browser, make_server):
+@pytest.mark.parametrize("background", [False, True])
+def test_server_managed_plan_ignores_old_review_preference(browser, make_server, background):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
-    pg = page(browser, server, width=390)
+    pg = page(browser, server, width=375)
+    ready(pg)
+    pg.evaluate('localStorage.setItem("llm_review_plan", "on")')
+    pg.reload()
     ready(pg)
     setting(pg, "answers")
-    assert pg.input_value("#planningMode") == "on"
-    assert pg.locator("#planningMode option").all_text_contents() == ["On", "Off"]
     assert pg.locator('[data-view="answers"] select, [data-view="answers"] input').evaluate_all(
-        "fields => fields.map(f => f.id)") == ["planningMode", "reviewPlan", "backgroundRuns"]
-    pg.check("#reviewPlan")
-    pg.select_option("#planningMode", "off")
-    assert pg.is_hidden("#reviewPlan") and pg.is_hidden("#planRetention")
-    assert pg.is_visible("#backgroundRuns")
+        "fields => fields.map(f => f.id)") == ["backgroundRuns"]
+    assert not pg.locator("#planningMode, #planEditor, #reviewPlan, #approvePlan").count()
+    assert pg.is_visible("#planRetention") and "automatically" in pg.inner_text("#planningHint")
+    pg.set_checked("#backgroundRuns", background)
     close_settings(pg)
-    with pg.expect_request("**/app/v1/chat/completions") as request:
-        send(pg, "Compare apples and pears")
-    assert request.value.post_data_json["task_plan"] is False
-    assert request.value.post_data_json["planning_mode"] == "off"
-    disabled = {"plan_checkpoint", "plan_specialists", "plan_preview", "approved_plan", "resume_plan"}
-    assert not disabled & request.value.post_data_json.keys()
-    assert pg.locator(".taskPlan:visible").count() == 0
+    requests = []
+    pg.on("request", lambda r: requests.append(r) if r.url.endswith(("/chat/completions", "/runs")) and r.method == "POST" else None)
+    send(pg, "Hello")
+    request, = requests
+    assert request.url.endswith("/runs" if background else "/chat/completions")
+    body = request.post_data_json
+    assert body["stream"] and body["task_plan"] and body["planning_mode"] == "on"
+    assert not {"plan_preview", "approved_plan", "require_approval", "resume_plan"} & body.keys()
     assert len(server.engine_requests()) == 1
-    setting(pg, "answers")
-    pg.select_option("#planningMode", "on")
-    assert pg.is_visible("#reviewPlan") and pg.is_checked("#reviewPlan")
-    assert pg.is_visible("#planRetention")
-    close_settings(pg)
-    pg.fill("#input", "Any news?")
-    pg.press("#input", "Enter")
-    pg.wait_for_selector("#planEditor[open]")
-    assert pg.locator("#planEditor").evaluate("d => d.scrollWidth <= d.clientWidth")
-    assert len(server.engine_requests()) == 2
-    assert not server.get("/health").json()["active"]
-    pg.locator("#planRows textarea").first.press("Enter")
-    assert pg.locator("#planEditor[open]").count() and len(server.engine_requests()) == 2
-    pg.click("#cancelPlan")
-    pg.wait_for_selector("#send.primary")
-    assert len(server.engine_requests()) == 2
-    assert "Plan cancelled" in pg.locator(".user").last.inner_text()
-    pg.click('.user [aria-label="Retry"]')
-    pg.wait_for_selector("#planEditor[open]")
-    assert pg.locator(".user").count() == 2 and "Plan cancelled" not in pg.inner_text("#messages")
-    pg.click("#addAction")
-    pg.locator("#planRows button").last.click()
-    assert pg.locator('#planRows [data-tool="answer"] textarea:focus').count()
-    pg.locator("#planRows button").first.click()
-    pg.locator('#planRows [data-tool="answer"] textarea').fill("Write a short response")
-    with pg.expect_request("**/app/v1/chat/completions") as request:
-        pg.click("#approvePlan")
-    pg.wait_for_selector("#send.primary")
-    assert request.value.post_data_json["approved_plan"][0] == {"tool":"answer", "label":"Write a short response"}
-    plan = pg.locator(".taskPlan").last
-    if not plan.evaluate("p => p.open"):
-        plan.locator(":scope > summary").click()
-    assert "Approved plan" in plan.inner_text()
-    assert "Write a short response" in plan.inner_text()
-    assert len(server.engine_requests()) == 4
-    assert not any(r["tool_text"] for r in server.engine_requests() if r.get("tool_text"))
-    pg.reload()
-    ready(pg)
-    assert pg.input_value("#planningMode") == "on" and pg.is_checked("#reviewPlan")
-    pg.fill("#input", "Summarize caching in 2 bullets.")
-    pg.press("#input", "Enter")
-    pg.wait_for_selector("#planEditor[open]")
-    pg.locator('#planRows [data-tool="answer"] textarea').fill("Write 3 bullet points")
-    assert "asked for 2" in pg.inner_text("#planCount")
-    assert "Approve 3 bullets" in pg.inner_text("#approvePlan")
-    pg.locator('#planRows [data-tool="verify"] textarea').fill("Check 4 bullets")
-    assert pg.is_disabled("#approvePlan")
-    pg.click("#addAction")
-    pg.locator("#planRows button").last.click()
-    assert pg.is_disabled("#approvePlan") and "one bullet count" in pg.inner_text("#planCount")
-    pg.locator('#planRows [data-tool="verify"] textarea').fill("Check 3 bullets")
-    assert pg.is_enabled("#approvePlan")
-    pg.click("#undoTool")
-    assert pg.is_disabled("#approvePlan") and "Approve 3 bullets" in pg.inner_text("#approvePlan")
-    pg.click("#cancelPlan")
-    pg.get_by_role("button", name="Discard edits").click()
-    pg.wait_for_selector("#send.primary")
+    plan = pg.locator(".assistant .taskPlan").last
+    assert plan.is_visible() and "Approved plan" not in plan.text_content()
+    assert not plan.locator("input, textarea, select, button").count()
     assert not pg.errors
-
-
-def test_plan_editor_on_a_narrow_phone(browser, make_server):
-    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
-    ctx = browser.new_context(viewport={"width": 320, "height": 640}, is_mobile=True, has_touch=True)
-    pg = page(browser, server, ctx=ctx)
-    ready(pg)
-    setting(pg, "answers")
-    pg.check("#reviewPlan")
-    close_settings(pg)
-    pg.fill("#input", "Any news?")
-    pg.press("#input", "Enter")
-    pg.wait_for_selector("#planEditor[open]")
-    answer = pg.locator('#planRows [data-tool="answer"] textarea')
-    label = "Compare both releases and flag breaking changes before recommending the safer one to install."
-    answer.fill(label.replace(" and ", "\nand "))
-    assert answer.input_value() == label
-    assert answer.evaluate("el => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth && el.clientHeight > 60")
-    for _ in range(3):
-        pg.click("#addAction")
-        pg.fill("#planRows textarea:focus", "Check the changelog")
-    body = pg.locator("#planEditor .body")
-    assert body.evaluate("b => b.scrollHeight > b.clientHeight && b.scrollWidth <= b.clientWidth")
-    for pos in [0, 10000]:
-        body.evaluate("(b, pos) => b.scrollTop = pos", pos)
-        sync_api.expect(pg.locator("#approvePlan")).to_be_in_viewport(ratio=1)
-    pg.keyboard.press("Escape")
-    keep = pg.get_by_role("button", name="Keep editing")
-    sync_api.expect(keep).to_be_focused()
-    keep.click()
-    assert answer.input_value() == label
-    pg.click("#cancelPlan")
-    pg.get_by_role("button", name="Discard edits").click()
-    pg.wait_for_selector("#send.primary")
-    assert len(server.engine_requests()) == 1
-    assert "Plan cancelled" in pg.locator(".user").last.inner_text()
-    assert not pg.errors
-
-
-def test_editor_requires_labels_and_restores_removed_tools(browser, make_server):
-    server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
-    pg = page(browser, server, width=320)
-    ready(pg)
-    setting(pg, "answers")
-    pg.check("#reviewPlan")
-    close_settings(pg)
-    pg.fill("#input", "Any news on the latest release?")
-    pg.press("#input", "Enter")
-    pg.wait_for_selector("#planEditor[open]")
-    fields = pg.locator("#planRows textarea")
-    add, approve = pg.locator("#addAction"), pg.locator("#approvePlan")
-    count = pg.locator("#planSteps")
-    assert count.inner_text() == f"{fields.count()} of 8 steps"
-    add.click()
-    new = pg.locator("#planRows textarea:focus")
-    assert new.get_attribute("aria-invalid") == "true"
-    hint = pg.locator("#" + new.get_attribute("aria-describedby"))
-    assert hint.is_visible() and "description" in hint.inner_text()
-    assert approve.is_disabled()
-    new.press("Enter")
-    assert new.input_value() == ""
-    new.fill("   ")
-    fields.first.fill("")
-    assert pg.locator('#planRows textarea[aria-invalid="true"]').count() == 2
-    fields.first.fill("Check <draft>")
-    assert "plain text" in pg.inner_text("#planRows")
-    fields.first.fill("Check release history")
-    assert approve.is_disabled()
-    pg.locator('#planRows textarea[aria-invalid="true"]').fill("Search for known issues")
-    assert approve.is_enabled() and "23 of 120" in hint.inner_text()
-
-    for i in range(8 - fields.count()):
-        add.click()
-        new.fill(f"Find changes in package {i}")
-    assert add.is_disabled() and count.inner_text() == "8 of 8 steps"
-    limit = pg.locator("#" + add.get_attribute("aria-describedby"))
-    assert limit.is_visible() and "Remove a tool" in limit.inner_text()
-    assert pg.locator("#planEditor .body").evaluate("el => el.scrollWidth <= el.clientWidth")
-    sync_api.expect(approve).to_be_in_viewport(ratio=1)
-
-    def steps():
-        return pg.locator("#planRows > div").evaluate_all(
-            "rows => rows.map(r => [r.dataset.tool, r.querySelector('textarea').value])")
-
-    tool = pg.locator("#planRows select").nth(1)
-    tool.select_option(index=1)
-    before = steps()
-    pg.locator("#planRows button").nth(1).click()
-    assert add.is_enabled() and count.inner_text() == "7 of 8 steps" and limit.is_hidden()
-    undo = pg.get_by_role("button", name="Undo", exact=True)
-    sync_api.expect(undo).to_be_in_viewport(ratio=1)
-    undo.click()
-    assert steps() == before and tool.input_value() == before[1][0]
-    assert new.input_value() == "Search for known issues"
-    assert undo.is_hidden() and add.is_disabled() and approve.is_enabled()
-    pg.locator("#planRows button").first.click()
-    add.click()
-    assert fields.count() == 8 and undo.is_hidden() and approve.is_disabled()
-    pg.set_viewport_size({"width": 320, "height": 390})
-    pg.evaluate('document.documentElement.style.fontSize = "21px"')
-    fields.last.fill(" ")
-    sync_api.expect(pg.locator("#" + fields.last.get_attribute("aria-describedby"))).to_be_in_viewport(ratio=1)
-    sync_api.expect(approve).to_be_in_viewport(ratio=1)
-    pg.keyboard.press("Escape")
-    pg.get_by_role("button", name="Discard edits").click()
-    pg.wait_for_selector("#send.primary")
-    assert len(server.engine_requests()) == 1 and not pg.errors
 
 
 def test_deep_progress_states_and_results(browser, make_server):
@@ -3317,9 +3176,9 @@ def test_concurrent_plan_and_admin_quality(browser, make_server):
     ready(pg)
     send(pg, "hello")
     pg.evaluate("openUsage()")
-    table = pg.locator('table[aria-label="Answer plans by requested mode"]')
+    table = pg.locator('table[aria-label="Answer plan statistics"]')
     table.wait_for()
-    assert table.locator("th").all_text_contents() == ["Answer plans", "On", "Off"]
+    assert table.locator("th").all_text_contents() == ["Answer plans", "Planned replies"]
     assert "1/1" in table.inner_text()
     assert "Corrections accepted" in table.inner_text() and "First token" in table.inner_text()
     assert table.evaluate("t => t.getBoundingClientRect().right <= window.innerWidth")
@@ -3510,18 +3369,14 @@ def test_unavailable_plan_preserves_draft_and_confirms_restart(browser, make_ser
     restart.click()
     answer_question(pg, "Keep draft")
     assert "Partial answer" in pg.inner_text(".assistant") and not server.engine_requests()
-    setting(pg, "answers")
-    pg.check("#reviewPlan")
-    close_settings(pg)
     restart.click()
     with pg.expect_request("**/app/v1/chat/completions") as request:
         answer_question(pg, "Start new plan")
     body = request.value.post_data_json
-    assert "resume_plan" not in body and body["plan_preview"]
-    pg.wait_for_selector("#planEditor[open]")
-    pg.click("#cancelPlan")
+    assert body["task_plan"] and body["planning_mode"] == "on"
+    assert not {"resume_plan", "plan_preview", "approved_plan", "require_approval"} & body.keys()
     pg.wait_for_selector("#send.primary")
-    assert pg.inner_text(".assistant .md") == "Partial answer" and not pg.errors
+    assert pg.inner_text(".assistant .md") != "Partial answer" and not pg.errors
 
 
 def test_background_recovery_refusals(browser, make_server):
@@ -3546,15 +3401,12 @@ def test_background_recovery_refusals(browser, make_server):
     assert not pg.errors
 
 
-def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_search):
+def test_read_only_steps_and_pause_resume_after_reload(browser, make_server, fake_search):
     s = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf",
                     env={"BRAVE_ENDPOINT": fake_search.url + "/brave", "DDG_ENDPOINT": fake_search.url + "/ddg",
                          "LLM_FETCH_ALLOW_PRIVATE": f"127.0.0.1:{fake_search.port}"})
     pg = page(browser, s, width=375)
     ready(pg)
-    setting(pg, "answers")
-    pg.select_option("#planningMode", "on")
-    close_settings(pg)
     # Keep the first transport open long enough to pause after the plan frame.
     pg.evaluate("""() => {
         const original = window.fetch;
@@ -3578,36 +3430,26 @@ def test_pause_cancel_step_and_resume_after_reload(browser, make_server, fake_se
     panel = pg.locator(".taskPlan").last
     search = panel.locator('li:has-text("Find release news")')
     search.locator("summary").click()
-    assert search.locator(".planTools button").all_inner_texts() == ["Cancel step"]
+    assert not panel.locator("li button, li input, li textarea, li select").count()
     assert pg.get_by_role("button", name="Pause plan", exact=True).count() == 1
-    with pg.expect_request("**/app/v1/chat/completions") as req:
-        search.get_by_role("button", name="Cancel step").click()
-    command = req.value.post_data_json["resume_plan"]
-    assert command["action"] == "cancel" and command["step"] == "1"
-    pg.wait_for_selector('.taskPlan li[data-state=skipped]:has-text("Find release news")')
     pg.get_by_role("button", name="Pause plan", exact=True).click()
     resume = pg.get_by_role("button", name="Resume plan", exact=True)
     resume.wait_for()
     assert "Paused" in panel.inner_text() and "Interrupted" not in panel.inner_text()
     assert "reuse completed work" in pg.inner_text(".planRecovery")
     pg.wait_for_function("!current._dirty")
-    setting(pg, "answers")
-    pg.select_option("#planningMode", "off")
-    close_settings(pg)
-    assert resume.count() == 0
+    pg.evaluate("localStorage.setItem('llm_planning_mode', 'off')")
     pg.reload()
     ready(pg)
-    assert resume.count() == 0
-    assert "Answer plan is off" in pg.inner_text(".planRecovery")
-    pg.get_by_role("button", name="Turn on Answer plan").click()
-    sync_api.expect(resume).to_be_focused()
-    assert pg.input_value("#planningMode") == "on" and pg.evaluate("!controller")
+    assert resume.is_visible() and pg.evaluate("!controller")
+    assert not pg.get_by_role("button", name="Turn on Answer plan").count()
     with pg.expect_request("**/app/v1/chat/completions") as req:
         pg.get_by_role("button", name="Resume plan", exact=True).click()
     assert req.value.post_data_json["resume_plan"]["action"] == "resume"
+    assert "step" not in req.value.post_data_json["resume_plan"]
     assert "plan_specialists" not in req.value.post_data_json
     pg.wait_for_function("!controller && !!current.messages.at(-1).answer")
-    assert search.get_attribute("data-state") == "skipped"      # a cancelled step stays cancelled
+    assert search.get_attribute("data-state") == "done"
     if not panel.evaluate("p=>p.open"):
         panel.locator(":scope > summary").click()
     for summary in panel.locator("li details summary").all():
@@ -3834,12 +3676,7 @@ def test_plan_survives_reload(browser, make_server, background):
         assert status.title() in pg.locator(".taskPlan").last.inner_text()
         resume = pg.get_by_role("button", name="Resume run" if background else "Resume plan", exact=True)
         assert resume.is_visible()
-        setting(pg, "answers")
-        pg.select_option("#planningMode", "off")
-        close_settings(pg)
-        assert resume.count() == 0
-        pg.get_by_role("button", name="Turn on Answer plan").click()
-        sync_api.expect(resume).to_be_focused()
+        assert not pg.get_by_role("button", name="Turn on Answer plan").count()
         assert pg.evaluate("!controller && current.messages.at(-1).status") == status
     assert not pg.errors
 

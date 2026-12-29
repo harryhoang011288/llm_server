@@ -120,6 +120,7 @@ def test_mixed_workload_member_can_find_synthetic_document(make_server):
     s = make_server("--model", "echo")
     keys, doc = fixtures(s, 2)
     assert request(s.client, {"X-API-Key": keys[0]}, "knowledge", 0, doc, {})[0]
+    assert request(s.client, {"X-API-Key": keys[1]}, "summary", 1, doc, {})[0]
 
 
 def test_plain_cpu_probe_requires_a_complete_reply():

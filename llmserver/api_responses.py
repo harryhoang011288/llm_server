@@ -53,6 +53,11 @@ class ResponseRequest(BaseModel):
         history = previous.history() if previous else []
         # Validate pending function calls and their results as a single conversation.
         messages = input_messages(history + items, message)
+        # Stored inputs were already balanced by input_messages. Only calls in
+        # the server's own output can be pending here. A stateless call/output
+        # pair, a new instruction or any other new item still needs a plan.
+        continuation = (previous is not None and not self.instructions and not self.tools and not self.text
+                        and all(item.get("type") == "function_call_output" for item in items))
         inputs = None
         if self.store:
             inputs = encode(history + normalize_items(items))
@@ -65,7 +70,7 @@ class ResponseRequest(BaseModel):
                            response_format=response_format(self.text),
                            **tool_options(self.tools, self.tool_choice, self.parallel_tool_calls),
                            **self.model_dump(include={"temperature", "top_p"}, exclude_none=True))
-        return chat, inputs
+        return chat, inputs, continuation
 
 
 def message(item):
@@ -258,8 +263,8 @@ def register(app, deps):
     async def create_response(req: ResponseRequest, request: Request):
         write = store.writer(owner(request)) if req.store else None
         previous = lookup(request, req.previous_response_id) if req.previous_response_id is not None else None
-        chat, inputs = await asyncio.to_thread(req.turn, previous)
-        generation = (await prepare(deps, chat, request, "responses")).generation
+        chat, inputs, continuation = await asyncio.to_thread(req.turn, previous)
+        generation = (await prepare(deps, chat, request, "responses", continuation=continuation)).generation
         body = response_body(req, generation)
         mid = "msg_" + uuid.uuid4().hex
         save = partial(write, inputs=inputs) if write else None

@@ -15,6 +15,12 @@ _POLITE = re.compile(
     r"(?:cho|xin|cho phép) (?:mình |tôi |em |anh |chị |tớ )?hỏi(?: là| rằng)?|(?:hãy )?cho (?:mình |tôi |em |anh |chị )?biết(?: là| rằng)?|"
     r"(?:bạn )?có biết|(?:mình |tôi |em )?muốn (?:hỏi|biết)(?: là| rằng)?)[ ,:]+", re.I)
 _ENDING = re.compile(r"(?:\s+(?:please|vậy|thế|ạ|nhỉ|không ạ|vậy ạ|thế ạ))*[\s?.!]*$", re.I)
+# A complete output instruction is separate from the question. Never send a
+# second question, a suggested answer or arbitrary trailing text to search.
+_ONE_WORD = re.compile(
+    r"[?!.;,]\s+(?:(?:(?:answer|respond|reply|give|return|output)(?: only)?(?: in| with)? |in )?"
+    r"(?:(?:just|only|exactly) )?(?:one|1|a single) word(?: only)?|"
+    r"(?:chỉ )?(?:trả lời|ghi|trả về)(?: bằng)? (?:một|1) từ)[.!]?$", re.I)
 # About the people who talk, something that was shown or said before, or a job to do.
 _NOT = re.compile(
     r"\b(?:i|i'?m|i'?ve|me|my|mine|we|us|our|ours|you|your|yours|yourself|he|she|they|him|her|his|their|them|it|its|this(?! (?:week|weekend|month|year)\b)|that|these|those|above|below|"
@@ -22,18 +28,18 @@ _NOT = re.compile(
     r"write|rewrite|translate|summari[sz]e|explain|compare|calculate|compute|convert|solve|draw|draft|create|generate|make|build|design|plan|list|"
     r"code|function|script|query|regex|formula|error|exception|bug|file|document|attached|spreadsheet|table|column|image|picture|photo|poem|story|essay|email|button|settings?|"
     r"sales|customers?|clients?|invoices?|orders?|revenue|employees?|staff|inventory|doanh (?:thu|số)|khách hàng|nhân viên|đơn hàng|tồn kho|công nợ|"
-    r"how much is \d|what time is|today'?s date|(?:day|date) is today|thứ mấy|mấy giờ rồi|bây giờ là|hôm nay (?:là )?ngày|"
+    r"how much is \d|plus|minus|multiplied by|divided by|what time is|today'?s date|(?:day|date) is today|thứ mấy|mấy giờ rồi|bây giờ là|hôm nay (?:là )?ngày|"
     r"tôi|mình|em|chị|bạn|tớ|chúng ta|chúng tôi|họ|nó|này|kia|ở trên|bên dưới|vừa rồi|nên|hay hơn|tốt nhất|tốt hơn|ý kiến|"
     r"đặt|hẹn|nhắc|gửi|remind|book|schedule|send|viết|dịch|tóm tắt|giải thích|so sánh|tính (?!từ)|soạn|vẽ|lập trình|mã nguồn|hàm|câu lệnh|công thức|lỗi|sửa|tệp|tập tin|đính kèm|bảng tính|hình ảnh|bài thơ|bài văn)\b"
     r"|\b(?:ông|bà|anh|cô) (?:ấy|ta)\b|(?<!nước )(?<!tiếng )(?<!quốc )(?<!người )\banh (?=có|là|thích|muốn|nghĩ)|[`{}<>=]|```", re.I)
-_FACT = (r"capital|population|area|height|elevation|length|width|depth|distance|weight|mass|size|speed|temperature|density|currency|"
+_FACT = (r"capital|population|area|height|elevation|length|width|depth|distance|weight|mass|size|speed|temperature|density|currency|colou?r|"
          r"(?:boiling|melting|freezing) point|atomic (?:number|weight|mass)|date|year|name|nationality|birthday|birthplace|age|author|writer|composer|inventor|founder|"
          r"director|president|prime minister|king|queen|mayor|ceo|chairman|price|cost|fee|salary|minimum wage|tax rate|exchange rate|interest rate|rate|deadline|"
          r"time zone|time difference|area code|zip code|postal code|phone number|address|opening hours|official language|national (?:anthem|animal|flower|day)|"
          r"record|score|result|winner|version|release date")
 _ENGLISH = re.compile(
     r"^(?:who|whom|whose|when|where)(?:'s)?\b(?! to\b)|^(?:in |on |at |from |to |by )?(?:what|which) (?:year|day|date|month|century|country|countries|city|state|continent|team|"
-    r"river|mountain|ocean|sea|lake|planet|language|currency|company|president|king|queen|person|woman|man|time zone|animal|element)\b|"
+    r"river|mountain|ocean|sea|lake|planet|language|currency|company|president|king|queen|person|woman|man|time zone|animal|element|colou?r)\b|"
     r"^which\b.{3,80}\b(?:most|\w+est|first|last|largest|won|wins|has|have|is|are|was|were)\b|"
     r"^how (?:many|much|tall|high|long|old|big|large|deep|fast|far|heavy|hot|cold|wide|often)\b(?! (?:to|can)\b)|"
     r"^what(?:'s| is| are| was| were) (?:the |a )?(?:current |latest |new |average |total |official |exact |full |first |last )*(?:" + _FACT + r"|\w+est|most \w+)\b|"
@@ -45,7 +51,7 @@ _VIETNAMESE = re.compile(
     r"\b(?:khi nào|bao giờ|lúc nào|(?:năm|ngày|tháng|thế kỷ|nước|quốc gia|tỉnh|thành phố|châu lục|con sông|ngọn núi|đội|hãng|công ty|vị vua|triều đại) nào|ở đâu|bao nhiêu|bao xa|bao lâu|"
     r"mấy (?:nước|quốc gia|tỉnh|thành phố|người|tuổi|năm|tháng|ngày|giờ|km|mét|bang|đảo|huyện|quận|phường|loại|chương|điều)|được mấy|"
     r"là ngày (?:nào|bao nhiêu|mấy)|còn (?:có )?(?:tên|gọi) (?:gì|là gì)|tên (?:thật |đầy đủ )?là gì|viết tắt của|"
-    r"thủ đô|dân số|diện tích|chiều cao|độ cao|đơn vị tiền tệ|tác giả|nhạc sĩ nào|(?:lớn|cao|dài|nhỏ|sâu|rộng|đông|đông dân|giàu|nghèo|nhiều|ít|cổ|lâu đời) nhất (?:ở |của )?(?:việt nam|thế giới|châu|đông nam á|nước)|"
+    r"thủ đô|dân số|diện tích|chiều cao|độ cao|màu gì|đơn vị tiền tệ|tác giả|nhạc sĩ nào|(?:lớn|cao|dài|nhỏ|sâu|rộng|đông|đông dân|giàu|nghèo|nhiều|ít|cổ|lâu đời) nhất (?:ở |của )?(?:việt nam|thế giới|châu|đông nam á|nước)|"
     r"lương tối thiểu|lương cơ sở|mức (?:lương|phạt|đóng|hưởng|giảm trừ|thuế|phí|trợ cấp)|thuế suất|lãi suất|lệ phí|học phí|phạt nguội|"
     r"thời hạn|hạn nộp|điều kiện hưởng|hồ sơ (?:thành lập|xin|đăng ký)|thủ tục|số ngày nghỉ|nghỉ (?:phép|thai sản)|làm thêm giờ|thử việc|bảo hiểm (?:xã hội|y tế|thất nghiệp)|thuế (?:thu nhập|gtgt|giá trị gia tăng)|hóa đơn điện tử|nghị định|thông tư|bộ luật|theo luật|quy định (?:về|của|mới)|"
     r"tỷ giá|tỉ giá|giá (?:vàng|xăng|dầu|usd|điện|nước|vé|nhà|đất|bạc|cà phê|tiêu|lúa|gạo|heo|lợn|iphone|samsung|bitcoin)|thời tiết|dự báo|nhiệt độ|"
@@ -68,13 +74,17 @@ _PUBLIC = re.compile(
     r"lịch nghỉ|xổ số|bảng xếp hạng|cách nấu)\b", re.I)
 
 
+def one_word_request(text):
+    return len(text) <= LONGEST and _ONE_WORD.search(text.strip()) is not None
+
+
 def fact_question(text: str, company: bool = False) -> str:
     """The question to look up, without its polite words, or "" if the model should decide.
     company: the company's database can be asked too, so only what can't be in there counts."""
     text = text.strip()
     if len(text) > LONGEST or "\n" in text:
         return ""
-    asked = text
+    asked = _ONE_WORD.sub("", text).strip()
     while (shorter := _POLITE.sub("", asked, count=1)) != asked:
         asked = shorter
     asked = _ENDING.sub("", asked).strip()
@@ -86,3 +96,28 @@ def fact_question(text: str, company: bool = False) -> str:
             or asked.isascii() and _PLAIN.search(unaccented(asked.casefold()))):
         return asked
     return ""
+
+
+_WORD = re.compile(r"[^\W_]+(?:[-'’][^\W_]+)*")
+
+
+def single_word(text):
+    """Allow a terminal period or emphasis, but never pick a word out of a list."""
+    value = text.strip().removesuffix(".").rstrip()
+    if value.startswith("**") and value.endswith("**"):
+        value = value[2:-2]
+    if _WORD.fullmatch(value):
+        return value
+
+
+def stated_value(question, text):
+    """Extract one explicit value for the exact subject, never an unrelated bold word."""
+    subject = re.fullmatch(r"what (?:colou?r )?(is|are) (.+)", question, re.I)
+    if not subject or len(text) > 500:
+        return None
+    statement = re.fullmatch(re.escape(subject[2]) + " " + subject[1] +
+                             r" (?:(?:typically|usually|generally|commonly) )?(.+)", text.strip(), re.I)
+    if statement:
+        value = single_word(statement[1])
+        if value and value.casefold() not in ("not", "unknown", "uncertain", "unclear"):
+            return value

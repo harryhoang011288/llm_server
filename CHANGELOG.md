@@ -2,14 +2,16 @@
 
 ## Unreleased
 
-- The plan editor shows the eight-step limit and flags missing or invalid descriptions before approval. **Undo** restores the last tool you removed with its description and position.
 - Long answers keep the current step, progress and **Pause** above the message box while the plan is out of view. Select the step to return to the plan.
 - Switching chats asks before stopping a foreground reply. The chat list shows background work. Move an unsent follow-up to a new chat to keep the option to resume the paused reply.
 - Chat keeps your draft when a plan can’t resume. Edit the request or confirm a fresh start. Temporary connection errors leave Resume available.
 - SQL mode checks for a fresh query before answering and can show totals, row counts and requested workbooks directly. A follow-up such as “What about October?” can reuse a recent monthly filter and run it again. Invalid filters and conflicting aggregates raise errors. Excel exports respect the requested row limit.
-
+- Fixed automatic continuation when a chat already ends with an assistant prefix. The writer now receives one growing assistant message.
+- Short factual answers without supporting evidence now show **Limited evidence**. The server can retry a missed one-word instruction once and keeps the warning if the answer still lacks supporting evidence.
+- Closed two Answer Plan bypasses. Clients cannot skip planning by setting a summary header or ending a transcript with a non-user message. The server builds memory summaries from saved history and verifies continuations before reusing a prior turn.
 - See the specific problem above an answer that needs review. Open **Show checks** for the step count and remaining notes.
-- Read and edit long step labels on a phone, keep the approval button in view and confirm before discarding edits. Paused plans offer a way to turn planning back on before you resume.
+- Answer Plan runs automatically for new user turns in web chat, `/v1/chat/completions`, `/v1/responses`, `/api/chat` and `/api/generate`. OpenAI and Ollama clients need no planning options. Standard streams keep their usual format and output limits. Planning and review calls count toward usage.
+- The server ignores old Off and Fast preferences, including for retries and background replies. In chat you can inspect steps and results, pause, resume or stop the reply. The plan editor, approval prompt and individual step cancellation are gone. API clients should remove `plan_preview`, `approved_plan` and `require_approval`.
 - Answer plan now marks finished steps with a gray check, the current step with a rotating ring and upcoming steps with dashed circles. The ring stays still when you prefer reduced motion. Collapsing the plan keeps the active step, progress count and **Pause plan** in view.
 - Removed Specialist mode and its extra analysis call. **Reply details** still shows plan steps, sources and answer checks. Older clients can still send `plan_specialists`, which the server ignores.
 - Read full sheet titles and starter prompts with larger text on small phones. Keyboard focus and selected sources are easier to see in both themes.

@@ -5,36 +5,25 @@ function repeatedEnding(text) {
   const lines = text.slice(-3000).trim().split(/\n+/).slice(-3).map(v => v.trim());
   return lines.length === 3 && lines[0].length >= 24 && new Set(lines).size === 1;
 }
-// cont: an assistant message to continue (it was cut off at max tokens).
-async function changePlan(m, action, row = null) {
-  if (!planningOn() || m !== current?.messages.at(-1) || m.recoveryIssue || !m.planId || (controller && !m._pause)) return;
-  const command = {id:m.planId, action};
-  if (row) command.step = row.id;
-  // Abort frees the slot. The server commits evidence before announcing it.
-  if (m._pause) await m._pause();
-  if (action === "pause" || controller || m !== current?.messages.at(-1)) return;
-  await generate(null, null, {previous:m, command});
+function resumePlan(m) {
+  if (controller || m !== current?.messages.at(-1) || m.recoveryIssue || !m.planId) return;
+  return generate(null, null, m);
 }
 
+// cont: an assistant message to continue (it was cut off at max tokens).
 async function generate(cont = null, maxOverride = null, recovery = null, reconnect = null) {
   followLatest();
   const chat = current;  // the reply belongs to this chat even if you switch away
-  const planning = !cont && planningOn();
-  if (recovery && !planning) return;
-  const review = planning && !reconnect && !recovery && $("reviewPlan").checked;
   const m = cont || { role: "assistant", createdAt: Date.now(), answer: "", reasoning: null, stats: null };
   const base = cont ? { answer: m.answer, completion: (m.stats && m.stats.completion) || 0 } : null;
   // Retry and plan recovery replace a turn. Keep the answer if the new request never gets going.
   const last = chat.messages.at(-1);
   const previous = !cont && !reconnect && last?.role === "assistant" ? last : null;
-  if (last?.role === "user") delete last._planCancelled;
   if (previous && reading?.message === previous) stopReading();
   if (reconnect) {
     m.runId = m.messageId = m.backgroundRun = reconnect;
-    m.approved = last.approved;
     chat.messages[chat.messages.length - 1] = m;
   } else if (previous) {
-    if (recovery) m.approved = previous.approved;
     chat.messages[chat.messages.length - 1] = m;
   } else if (!cont) chat.messages.push(m);
   if (cont) taskProgress.answering(m);
@@ -45,9 +34,8 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
   const background = reconnect || (!cont && $("backgroundRuns").checked);
   const started = performance.now();
   const active = controller = new AbortController();
-  let release, paused = false;
-  const stopped = new Promise(resolve => { release = resolve; });
-  if (!cont) m._pause = () => { paused = true; active.abort(); return stopped; };
+  let paused = false;
+  if (!cont) m._pause = () => { paused = true; active.abort(); };
   setBusy(true);
   renderMessages();
   replyStatus("Waiting for reply…");
@@ -102,7 +90,9 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     // Leave the template's reasoning mode to the model for ordinary replies.
     if (cont || !(isAdmin() || lim().thinking)) {
       options.chat_template_kwargs = { enable_thinking: false };
-    } else if (!options.quality_profile) {
+    }
+    if ((isAdmin() || lim().thinking) && !options.quality_profile) {
+      // Keep the same system prompt when continuing a server-issued partial answer.
       // A new system message would suppress the server's answer profile.
       const guidance = "Answer straightforward questions directly. Use deeper reasoning only when the task needs it.";
       system = system ? system + "\n\n" + guidance : guidance;
@@ -111,9 +101,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     const request = {
         conversation_id: chat.id, revision: chat.revision, continuation: !!cont, system,
         use_previews: tableToolOn(),
-        stream: true, queue_updates: true, task_plan: planning,
-        planning_mode: cont ? undefined : recovery?.previous.runMode || (planning ? "on" : "off"),
-        verify_answers: !cont,
+        stream: true, queue_updates: true,
         ...options,
         ...(sql && { database_only: true }),
         web_search: !cont && !sql && canSearchWeb(),
@@ -125,31 +113,12 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
         file_ids: chatFileIds(chat),
         max_tokens: maxOverride || parseInt($("maxTokens").value) || 4096,
     };
-    if (planning && !reconnect) {
+    if (!cont && !reconnect) {
+      request.task_plan = true;
+      request.planning_mode = recovery?.runMode || "on";
+      request.verify_answers = true;
       request.plan_checkpoint = !!recovery || planCheckpoints;
-      if (recovery) request.resume_plan = recovery.command;
-    }
-    if (review) {
-      replyStatus("Preparing plan…");
-      const proposed = await fetch("/app/v1/chat/completions", {
-        method: "POST", headers: headers(), signal: active.signal,
-        body: JSON.stringify({...request, stream: false, plan_preview: true}),
-      });
-      if (needSignIn(proposed)) return;
-      if (!proposed.ok) throw new Error((await proposed.json()).detail || "Plan preview unavailable");
-      const preview = await proposed.json();
-      if (!preview.plan?.length) throw new Error("No plan received. Nothing was run.");
-      if (controller !== active || chat !== current || active.signal.aborted) return;
-      replyStatus("Waiting for approval");
-      const edited = await taskProgress.review(preview, active.signal);
-      if (!edited || active.signal.aborted || controller !== active || chat !== current) {
-        if (!edited && !active.signal.aborted && last?.role === "user") last._planCancelled = true;
-        return;
-      }
-      request.approved_plan = edited;
-      request.planning_mode = preview.mode;
-      m.approved = true;
-      replyStatus("Starting approved plan…");
+      if (recovery) request.resume_plan = {id: recovery.planId, action: "resume"};
     }
     let r;
     if (background) {
@@ -234,7 +203,7 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
           m.planningMode = j.planning_mode;
           m.runMode ||= j.planning_mode;
           if (j.estimate_ms) m.estimateEnd = Date.now() + j.estimate_ms;
-          if (controller === active) replyStatus(j.planning_mode === "fast" ? "Generating…" : "Planning…");
+          if (controller === active) replyStatus("Planning…");
         }
         if (j.limit) m.limit = j.limit;
         if (j.stage || j.assessment) {
@@ -303,7 +272,6 @@ async function generate(cont = null, maxOverride = null, recovery = null, reconn
     }
     chat._generating = false;
     delete m._pause;
-    release();
     clearTimeout(timer);
     if (!raw && draft) {  // stopped or cut off before the check: keep what you saw
       raw = draft;

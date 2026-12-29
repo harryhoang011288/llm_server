@@ -38,7 +38,7 @@ def test_filter_report_dependencies():
     text = "filter sales.xlsx to revenue over 1000, create a chart and a word report with a pdf copy."
     messages = [{"role": "user", "content": text}]
     chat = OfficeChat.from_inputs(messages, operations(), [dict(id="source123", name="Sales.xlsx")], False)
-    _, plan = chat.prepare(PlanOptions("standard", preview=True))
+    _, plan = chat.prepare(PlanOptions("standard"))
     assert [s["output"] for s in plan["steps"][:-1]] == ["xlsx", "png", "docx", "converted copy"]
     assert plan["steps"][3]["depends_on"] == ["1", "2", "3"]
     chat.results["data_filter"] = dict(file_id="filtered", saved_rows=2, matched_rows=2, columns=["A", "B"])
@@ -48,7 +48,7 @@ def test_filter_report_dependencies():
     assert not route("do not create a report or filter the rows", {"xlsx"})
 
 
-def test_worksheet_recovery_and_approval(make_server):
+def test_automatic_worksheet_recovery(make_server):
     server = make_server("--llama-server", FAKE_ENGINE, "--model", "m.gguf")
     book = load_workbook(BytesIO(sales()))
     book.create_sheet("Budget").append(["Cost"])
@@ -62,10 +62,6 @@ def test_worksheet_recovery_and_approval(make_server):
     text, events = server.stream("Read cells A1:B2 on worksheet sales.", **opts)
     assert '"Design"' in text and done(events)[0]["retry"]
     text, events = server.stream("Profile missing values in Results.xlsx.", **opts)
-    assert "Specify one sheet" in text and not done(events)
-    plan = server.chat(prompt, plan_preview=True, **opts).raise_for_status().json()
-    approved = [dict(tool=n, label=l) for n, l in zip(plan["plan_tools"], plan["plan"])]
-    text, events = server.stream(prompt, approved_plan=approved, **opts)
     assert "Specify one sheet" in text and not done(events)
     assert not server.engine_requests()
 

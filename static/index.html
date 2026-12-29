@@ -276,15 +276,8 @@
         </div>
 
         <div data-view="answers" data-title="Answers" hidden>
+          <p id="planningHint" class="note" tabindex="-1">The server automatically plans every answer. Expand a plan to see each step and its results.</p>
           <section class="cells">
-            <label class="row"><span>Answer plan</span>
-              <select id="planningMode" aria-describedby="planningHint">
-                <option value="on" selected>On</option><option value="off">Off</option>
-              </select></label>
-          </section>
-          <p id="planningHint" class="note"></p>
-          <section class="cells">
-            <label class="row"><span>Edit and approve before running</span><input type="checkbox" class="switch" id="reviewPlan"></label>
             <label class="row"><span>Keep working when I leave this chat
               <small>Reopen this chat to follow progress.</small></span>
               <input type="checkbox" class="switch" id="backgroundRuns"></label>
@@ -673,29 +666,6 @@ GRANT SELECT ON dbo.Customers TO llm_reader;</pre>
         Q4_K_M is a good balance of size and quality.</p>
     </div>
   </div>
-</dialog>
-
-<dialog id="planEditor" class="sheet small" aria-labelledby="planTitle" aria-describedby="planHelp">
-  <form method="dialog" id="planForm" class="panel">
-    <div class="head">
-      <button id="cancelPlan" class="round close" type="button" aria-label="Cancel"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
-      <h2 id="planTitle">Review your plan</h2>
-      <span id="planSteps" role="status"></span>
-    </div>
-    <div class="body">
-      <div id="planRows" class="cells"></div>
-      <section class="cells"><button id="addAction" class="row action" type="button" aria-describedby="planLimit">Add tool</button></section>
-      <p class="note" id="planHelp"><span id="planLimit" hidden></span>Only listed tools can run. The assistant may skip unnecessary steps.</p>
-    </div>
-    <div class="planActions">
-      <div id="toolUndo" hidden>
-        <span id="removedTool" role="status"></span>
-        <button id="undoTool" type="button" aria-describedby="removedTool">Undo</button>
-      </div>
-      <p class="note" id="planCount" role="status" hidden></p>
-      <button class="primary wide" id="approvePlan" value="approve">Approve and run</button>
-    </div>
-  </form>
 </dialog>
 
 <dialog id="canvas" class="sheet full" aria-labelledby="canvasHeading">

@@ -13,8 +13,7 @@ const settingsTopics = {
     ["Keyboard shortcuts", "searchKey", "keys hotkeys search chats canvas"]
   ],
   answers: [
-    ["Answer plan", "planningMode", "planning"],
-    ["Edit and approve", "reviewPlan", "approval review plan"],
+    ["Answer plan", "planningHint", "planning"],
     ["Background work", "backgroundRuns", "keep working leave chat"]
   ],
   style: [
@@ -70,11 +69,10 @@ function searchSettings() {
     const name = key === "account" ? "Account" : row.textContent;
     const before = results.childElementCount;
     for (const [title, id, aliases = ""] of settingsTopics[key] || []) {
-      const needsPlan = id === "reviewPlan" && !planningOn();
-      const target = needsPlan ? $("planningMode") : $(id);
+      const target = $(id);
       if (id !== "webSearch" && target.closest("[hidden]:not([data-view])")) continue;
       if (!matches(title + " " + aliases)) continue;
-      results.append(settingResult(row, needsPlan ? "Answers · Turn on Answer plan" : name, title, target));
+      results.append(settingResult(row, name, title, target));
     }
     let aliases = settingsAliases[key] || "";
     if (key === "account" && me && me.via !== "key") aliases += " password security" + (me.user.has_password ? " second step authenticator 2fa" : "");
@@ -344,39 +342,9 @@ $("checkUpdate").onclick = async () => {
 // Checkpoints are automatic. Respect earlier opt-outs on this device.
 const planCheckpoints = store.get("llm_keep_plan", "on") !== "off";
 
-function planningOn() {
-  return $("planningMode").value === "on";
-}
-
-function loadPlanning() {
-  const mode = $("planningMode"), review = $("reviewPlan");
-  $("backgroundRuns").checked = store.get("llm_background", "off") === "on";
-  $("backgroundRuns").onchange = () => store.set("llm_background", $("backgroundRuns").checked ? "on" : "off");
-  // Fast was the only previous setting that always skipped the planner.
-  mode.value = ["off", "fast"].includes(store.get("llm_planning_mode", "on")) ? "off" : "on";
-  review.checked = store.get("llm_review_plan", "off") === "on";
-  const update = () => {
-    const enabled = planningOn();
-    review.closest("label").hidden = !enabled;
-    review.disabled = !enabled;
-    $("planRetention").hidden = !enabled || !planCheckpoints;
-    $("planningHint").textContent = enabled
-      ? "Plan every answer, including short replies."
-      : "Answer directly. Tools remain available. " + (review.checked
-          ? "Turning Answer plan back on will also restore approval before running."
-          : "Turn on Answer plan to review and approve steps before running.");
-    store.set("llm_planning_mode", mode.value);
-    store.set("llm_review_plan", review.checked ? "on" : "off");
-  };
-  review.onchange = update;
-  mode.onchange = () => {
-    update();
-    if ($("settingsSearch").value) searchSettings();
-    renderMessages();  // Refresh recovery actions on the last message.
-  };
-  update();
-}
-loadPlanning();
+$("planRetention").hidden = !planCheckpoints;
+$("backgroundRuns").checked = store.get("llm_background", "off") === "on";
+$("backgroundRuns").onchange = () => store.set("llm_background", $("backgroundRuns").checked ? "on" : "off");
 
 // Keep sampling overrides local to this chat model, separate from saved assistants.
 const samplingIds = ["top_k", "min_p", "repeat_penalty", "kb_min_similarity"];

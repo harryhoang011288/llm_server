@@ -34,161 +34,6 @@ const taskProgress = (() => {
   const local = tool => ["answer", "prepare", "verify"].includes(tool);
   const human = tool => lookupWords[tool]?.name || {answer:"Answer", verify:"Check", prepare:"Prepare"}[tool] || tool.replaceAll("_", " ");
 
-  function review(preview, signal) {
-    const dialog = $("planEditor"), rows = $("planRows"), add = $("addAction");
-    const tools = preview.available.filter(t => !local(t));
-    const maxSteps = 8, limit = $("planLimit");
-    let removed = null, serial = 0;
-    rows.replaceChildren();
-    function updateApproval() {
-      const notice = $("planCount"), approve = $("approvePlan");
-      const counts = new Set();
-      if (preview.bullets) {
-        for (const input of rows.querySelectorAll('[data-tool="answer"] textarea,[data-tool="verify"] textarea')) {
-          const text = input.value.replace(/```[\s\S]*?```/g, "");
-          const hits = [...text.matchAll(/\b([1-9]\d?)\s+(?:bullet(?:s| points?)?|gạch đầu dòng)\b/gi)];
-          if (hits.length !== 1) continue;
-          const [hit] = hits;
-          if (/(?:\d\s*(?:[-–]|to|đến)|\b(?:at least|at most|up to|no more than|about|tối đa|ít nhất|khoảng))\s*$/i.test(text.slice(0, hit.index))
-              || /^\s+(?:per|each|for each|mỗi|cho mỗi)\b/i.test(text.slice(hit.index + hit[0].length))) continue;
-          if (+hit[1] !== preview.bullets) counts.add(+hit[1]);
-        }
-      }
-      notice.hidden = !counts.size;
-      approve.disabled = counts.size > 1 || !!rows.querySelector("textarea:invalid");
-      const [count] = counts;
-      notice.textContent = counts.size > 1 ? "Use one bullet count for the answer and its check."
-        : counts.size ? "Your request asked for " + preview.bullets + " bullets. Approval changes both writing and review to " + count + "." : "";
-      approve.textContent = counts.size === 1 ? "Approve " + count + (count === 1 ? " bullet" : " bullets") + " and run" : "Approve and run";
-    }
-    rows.oninput = updateApproval;
-    // Older browsers lack field-sizing. Refit on edits and width changes.
-    function fit(field) {
-      if (CSS.supports("field-sizing", "content") || !field.clientWidth) return;
-      field.style.height = "auto";
-      field.style.height = field.scrollHeight + "px";
-    }
-    const resize = new ResizeObserver(() => rows.querySelectorAll("textarea").forEach(fit));
-    const refresh = () => {
-      const full = rows.children.length >= maxSteps;
-      $("planSteps").textContent = rows.children.length + " of " + maxSteps + " steps";
-      add.disabled = !tools.length || full;
-      limit.hidden = !add.disabled;
-      limit.textContent = !tools.length ? "No tools are available for this request." :
-        full ? "Remove a tool to add another." : "";
-      if (full) removed = null;  // A new tool used the last slot.
-      $("toolUndo").hidden = !removed;
-      $("removedTool").textContent = removed ? human(removed.row.dataset.tool) + " removed" : "";
-      for (const [i, row] of Array.from(rows.children).entries()) {
-        row.querySelector("textarea").setAttribute("aria-label", "Step " + (i + 1));
-        row.querySelector("select")?.setAttribute("aria-label", "Allowed tool for step " + (i + 1));
-        row.querySelector("button")?.setAttribute("aria-label", "Remove tool from step " + (i + 1));
-      }
-      updateApproval();
-    };
-    function insert(label, tool, before = null) {
-      const row = document.createElement("div"), title = document.createElement("textarea");
-      row.dataset.tool = tool;
-      title.rows = 1;
-      title.value = label;
-      title.placeholder = "Describe this step";
-      title.maxLength = 120;
-      title.required = true;
-      const hint = document.createElement("small");
-      hint.id = "stepHint" + ++serial;
-      title.setAttribute("aria-describedby", hint.id);
-      function validate() {
-        const label = title.value.trim();
-        const error = !label ? "Add a description before approval." :
-          label.includes("<") ? "Use plain text without the < character." :
-          /\p{C}|[^\S ]/u.test(label) ? "Use plain text on one line." : "";
-        title.setCustomValidity(error);
-        title.setAttribute("aria-invalid", String(!!error));
-        hint.textContent = error || title.value.length + " of " + title.maxLength;
-        hint.title = error ? "" : hint.textContent + " characters";
-      }
-      validate();
-      // Enter in a label must not implicitly approve the plan and start tool calls.
-      title.onkeydown = e => {
-        if (e.key !== "Enter" || e.isComposing) return;
-        e.preventDefault();
-        if (title.validity.valid) (row.nextElementSibling?.querySelector("textarea") ||
-          rows.querySelector("textarea:invalid") || $("approvePlan")).focus();
-      };
-      title.oninput = () => {
-        // Labels may wrap visually, but the server accepts a single line.
-        if (title.value.includes("\n")) title.value = title.value.replaceAll("\n", " ");
-        validate();
-        fit(title);
-        if (!title.validity.valid) hint.scrollIntoView({block:"nearest"});
-      };
-      if (local(tool)) {
-        const type = document.createElement("span");
-        type.textContent = human(tool);
-        row.append(type, title);
-      } else {
-        const select = document.createElement("select");
-        for (const name of tools) select.add(new Option(human(name), name));
-        select.value = tool;
-        select.onchange = () => { row.dataset.tool = select.value; };
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.textContent = "×";
-        remove.onclick = () => {
-          const next = row.nextElementSibling || row.previousElementSibling;
-          removed = {row, index:[...rows.children].indexOf(row)};
-          row.remove();
-          refresh();
-          (next?.querySelector("textarea") || add).focus();
-        };
-        row.append(select, title, remove);
-      }
-      row.append(hint);
-      rows.insertBefore(row, before);
-      refresh();
-      return title;
-    }
-    preview.plan.forEach((text, i) => insert(text, preview.plan_tools[i]));
-    const steps = () => Array.from(rows.children, row => ({
-      tool: row.dataset.tool, label: row.querySelector("textarea").value.trim()
-    }));
-    const original = JSON.stringify(steps());
-    $("undoTool").onclick = () => {
-      if (!removed) return;
-      const {row, index} = removed;
-      removed = null;
-      rows.insertBefore(row, rows.children[index] || null);
-      refresh();
-      const field = row.querySelector("textarea");
-      fit(field);
-      field.focus();
-    };
-    add.onclick = () => insert("", tools[0], rows.querySelector('[data-tool="answer"]')).focus();
-    return new Promise(resolve => {
-      dialog.returnValue = "";
-      const cancel = () => dialog.close("cancel");
-      $("cancelPlan").onclick = async () => {
-        if (JSON.stringify(steps()) !== original && !await ask({
-          title: "Discard plan edits?", message: "Your changes will be lost and the plan won’t run.",
-          action: "Discard edits", cancel: "Keep editing", danger: true
-        })) return;
-        if (!signal.aborted) cancel();
-      };
-      signal.addEventListener("abort", cancel, {once:true});
-      dialog.onclose = () => {
-        signal.removeEventListener("abort", cancel);
-        resize.disconnect();
-        removed = null;
-        $("undoTool").onclick = null;
-        const edited = steps();
-        rows.replaceChildren();
-        resolve(dialog.returnValue === "approve" ? edited : null);
-      };
-      dialog.showModal();
-      if (!CSS.supports("field-sizing", "content")) resize.observe(rows);
-    });
-  }
-
   function select(rows, current) {
     for (const row of rows) {
       if (row === current) row.state = "active";
@@ -443,22 +288,13 @@ const taskProgress = (() => {
       }
     } else if (row.tool === "answer" && m.finish && m.answer) lines.push(shorten(m.answer, 320));
     else if (row.tool === "prepare" && row.state === "done") lines.push("Request reviewed. Work started.");
-    const canCancel = !local(row.tool) && available(row) && planningOn() && m.planId && !m.recoveryIssue && row.id &&
-      !messageEdit && m === current?.messages.at(-1) && (m._pause || !controller) &&
-      m.progress.findLast(r => r.id === row.id) === row;
-    if (!lines.length && !canCancel) return null;
+    if (!lines.length) return null;
     title.append(label);
     box.append(title);
     for (const line of lines) {
       const p = document.createElement("div");
       p.append(line);
       box.append(p);
-    }
-    if (canCancel) {
-      const bar = document.createElement("div");
-      bar.className = "planTools";
-      bar.append(btn("Cancel step", () => changePlan(m, "cancel", row)));
-      box.append(bar);
     }
     return box;
   }
@@ -526,7 +362,7 @@ const taskProgress = (() => {
 
   // Keep Pause outside the disclosure so it stays available when the list is closed.
   function pauseControls(panel, m) {
-    if (!planningOn() || !m.planId || !m._pause || m !== current?.messages.at(-1)) {
+    if (!m.planId || !m._pause || m !== current?.messages.at(-1)) {
       panel._pauseBar?.remove();
       delete panel._pauseBar;
       return;
@@ -535,7 +371,7 @@ const taskProgress = (() => {
       const bar = document.createElement("div");
       bar.className = "planBar";
       bar._step = m;
-      bar.append(btn("Pause plan", () => changePlan(m, "pause")));
+      bar.append(btn("Pause plan", () => m._pause?.()));
       panel.after(bar);
       panel._pauseBar = bar;
     }
@@ -580,7 +416,7 @@ const taskProgress = (() => {
     title.focus({preventScroll:true});
     (step || title).scrollIntoView({block:"center"});
   };
-  pause.onclick = () => report(() => changePlan(livePlan._step, "pause"));
+  pause.onclick = () => livePlan?._step?._pause?.();
   function clearDock() {
     livePlan?._pauseBar?.classList.remove("docked");
     livePlan = null;
@@ -654,7 +490,7 @@ const taskProgress = (() => {
     const title = document.createElement("summary");
     const count = m.progress ? done + " of " + rows.length + " complete" :
       rows.length + (rows.length === 1 ? " step" : " steps");
-    const prefix = version ? "Updated plan" : m.approved ? "Approved plan" : "Plan";
+    const prefix = version ? "Updated plan" : "Plan";
     const notice = m.limit ? " · " + (m.limit === "time" ? "Time limit" : "Token limit") :
       m.status === "interrupted" ? " · Interrupted" :
       m.planId && (m.finish === "paused" || (!m.finish && !m._pause)) ? " · Paused" : "";
@@ -733,6 +569,6 @@ const taskProgress = (() => {
     if (current?._generating && m === current.messages.at(-1)) trackPlan(panel, count);
     refocus?.();
   }
-  return {revise, toolEvent, answering, finish, update, review, stage, rememberFocus, clearDock};
+  return {revise, toolEvent, answering, finish, update, stage, rememberFocus, clearDock};
 })();
 

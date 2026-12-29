@@ -1,5 +1,4 @@
 """Check that cited numerical answers come only from matching, complete evidence."""
-from dataclasses import replace
 import threading
 
 import pytest
@@ -77,11 +76,8 @@ def test_ambiguous_or_sensitive_history_cannot_supply_the_subject(previous):
     assert not document_number(history + messages("its capacity" + CONTRACT))
 
 
-def test_approvals_and_preview_remain_authoritative(manuals):
-    policy = PlanOptions("standard", auto=True, preview=True)
-    _, events = planned(Script('["[answer] Write"]'), messages(FACT), policy)
-    assert not any("search" in e for e in events)
-    _, events = planned(Script("No data"), messages(FACT), replace(policy, preview=False, approved=("[answer] Write",)))
+def test_document_plan_respects_tool_opt_out(manuals):
+    _, events = planned(Script('["[answer] Write"]', "No data"), messages(FACT), tool_choice="none")
     assert not any("search" in e for e in events)
 
 

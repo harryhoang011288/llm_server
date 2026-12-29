@@ -1,6 +1,7 @@
 """OpenAI compatibility and the shared completion response renderer."""
 import base64
 from contextlib import aclosing
+from io import StringIO
 import struct
 import time
 import uuid
@@ -12,14 +13,18 @@ from pydantic import BaseModel, StrictBool
 from . import api_app
 from .api_errors import openai_error
 from .api_generation import GenerationResponse, collect, generation_error_response, generation_error_status, prepare
-from .backends import IncompleteGeneration
 from .chat_service import ChatRequest
+from .conversations import PendingAnswers
 from .generation import Kind
 from .chat_tools import lookup_name
 from .plan_metrics import PlanMetrics, Sample
 from .planning import plan_frame
 from .app_events import sse
 from .tool_contract import ToolProtocolError
+
+
+# Fields in the original server-tool extension. Office has its own event format.
+SEARCH_FIELDS = {"query", "kind", "tool", "status", "results", "error", "files", "sql", "note", "part", "coverage"}
 
 
 class StreamOptions(BaseModel):
@@ -40,6 +45,7 @@ def completion_error(exc, application):
 
 def register(app, deps):
     service = deps.generation
+    pending = PendingAnswers()
     app.state.plan_metrics = PlanMetrics()
     app.state.plans = service.plans
     embedder, do_embed = deps.embedder, deps.do_embed
@@ -80,14 +86,19 @@ def register(app, deps):
         # This option controls the wire format only. Always collect usage for accounting.
         return await complete(req, request, include_usage=req.stream_options.include_usage if req.stream_options else None)
 
-    async def complete(req, request, application=False, durable=False, include_usage=None):
+    async def complete(req, request, application=False, durable=False, include_usage=None, *, summary=False):
         started = time.perf_counter()
         background = durable and not getattr(request.state, "foreground_turn", False)
-        prepared = await prepare(deps, req, request, "web" if application else "openai", background)
+        saved = (deps.user_of(request)["id"], req.conversation_id) if application and req.conversation_id else None
+        continuation = bool(saved and pending.take(saved, req))
+        prepared = await prepare(deps, req, request, "web" if application else "openai", background,
+                                 summary=summary, continuation=continuation)
         generation = prepared.generation
         backend = generation.scheduler.backend
         checker, receipt = prepared.checker, prepared.receipt
         mode, estimate, key = prepared.mode, prepared.estimate, prepared.key
+        # Standard SDK clients get the checked text without extra plan chunks.
+        show_plan = application or req.planning_mode is not None
         cid = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         created = int(time.time())
 
@@ -124,29 +135,16 @@ def register(app, deps):
                     "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
                     "usage": None, "tokens_per_second": None}
 
-        if req.plan_preview:
-            # Return the slot to the queue while the user reviews. Never run an answer or a tool here.
-            try:
-                result = await collect(request, generation)
-            except IncompleteGeneration as exc:
-                raise HTTPException(502, str(exc)) from exc
-            if not result.plan:
-                raise HTTPException(status_code=503, detail="Plan preview unavailable")
-            plan = result.plan
-            return {**plan_frame(plan["plan"]), "available": plan["available"], "steps": plan["steps"],
-                    "mode": mode, "bullets": plan.get("bullets", 0), "usage": result.stats.get("usage")}
-
         if req.stream:
             async def events(pieces):
-                # Off records direct-reply timings without emitting a plan or training the planner.
-                sample = Sample(started, mode or "off") if mode or req.planning_mode == "off" else None
+                sample = Sample(started, mode) if mode else None
+                partial = StringIO() if saved else None
                 actions = []
                 stats, ok = {}, False
                 try:
                     yield frame("run.started", role="assistant")
-                    if mode:
-                        yield frame("plan.mode", planning_mode=mode, estimate_ms=estimate,
-                                    approved=bool(req.approved_plan))
+                    if mode and show_plan:
+                        yield frame("plan.mode", planning_mode=mode, estimate_ms=estimate)
                     async for item in pieces:
                         piece = item.data
                         if item.kind == Kind.DRAFT:  # only the page shows drafts: apps get the checked answer
@@ -160,6 +158,10 @@ def register(app, deps):
                         if checker:
                             checker.add(piece)
                         if item.kind != Kind.TEXT:
+                            if not show_plan and item.kind in (Kind.PLAN, Kind.STAGE, Kind.CHECK):
+                                if item.kind == Kind.CHECK and req.verify_answers:
+                                    yield frame("answer.checked", verification=piece["assessment"]["notes"])
+                                continue
                             if item.kind == Kind.PLAN:
                                 yield frame("plan.updated", **{**piece, **plan_frame(piece["plan"])})
                             elif item.kind == Kind.CHECK:
@@ -173,18 +175,27 @@ def register(app, deps):
                                     if name:
                                         actions.append((name, event.get("outcome") == "done", event.get("elapsed_ms", 0)))
                                 kind = {"searching": "tool.started", "done": "tool.completed"}.get(event["status"], "tool.failed")
+                                if not show_plan and "selection" not in event:
+                                    event = {k: v for k, v in event.items() if k in SEARCH_FIELDS}
                                 yield frame(kind, search=event)
                             elif item.kind == Kind.CALLS:  # calls to the app's own tools
                                 yield frame("tool.calls", tool_calls=openai_calls(piece["tool_calls"], True))
                             else:
                                 stats = piece
                             continue
+                        if partial is not None:
+                            if partial.tell() + len(piece) <= pending.MAX_CHARS:
+                                partial.write(piece)
+                            else:
+                                partial = None  # large replies can still continue with a local plan
                         yield frame("text.delta", text=piece)
                     if checker:
                         notes = checker.report()
                         if sample:
                             sample.observe({"verification": notes})
                         yield frame("answer.checked", verification=notes)
+                    if partial is not None and stats.get("finish_reason") == "length":
+                        pending.remember(saved, req, partial.getvalue())
                     ok = True
                     yield frame("answer.finished", finish_reason=stats.get("finish_reason", "stop"))
                     if stats and include_usage is not False:
@@ -195,10 +206,13 @@ def register(app, deps):
                     yield {"error": completion_error(e, application), **({"type": "run.failed"} if application else {})}
                 finally:
                     if sample:
-                        if key and ok and sample.checked and not sample.waiting and stats.get("finish_reason", "stop") == "stop":
+                        # Keep the warning in metrics, but missing evidence alone
+                        # cannot be fixed by promoting later turns to a deeper audit.
+                        if (key and ok and sample.checked and not sample.waiting and not sample.unsourced_fact
+                                and stats.get("finish_reason", "stop") == "stop"):
                             service.strategies.remember(key, mode, not sample.incomplete and not sample.escalated,
                                                 round(1000 * (time.perf_counter() - started)), actions)
-                        app.state.plan_metrics.record(req.planning_mode, sample,
+                        app.state.plan_metrics.record(req.planning_mode or "on", sample,
                                                       ok and stats.get("finish_reason", "stop") == "stop")
 
             if durable:
@@ -222,23 +236,28 @@ def register(app, deps):
             raise
         except Exception as e:
             return generation_error_response(e, completion_error(e, application))
+        if saved and stats.get("finish_reason") == "length":
+            pending.remember(saved, req, text)
         message = {"role": "assistant", "content": text}
         if calls:
             message = {"role": "assistant", "content": text if text.strip() else None,
                        "tool_calls": openai_calls(calls)}
+        checks = {}
+        if result.verification is not None and (show_plan or req.verify_answers):
+            checks["verification"] = result.verification
         if application:
             return {"version": 1, "type": "answer.finished", "run_id": cid, "model": backend.name,
                     "text": text, "finish_reason": stats.get("finish_reason", "stop"),
                     "usage": stats.get("usage"), "tokens_per_second": stats.get("tokens_per_second"),
                     **({"tool_calls": message["tool_calls"]} if calls else {}),
-                    **({"verification": checker.report()} if checker else {}), **({"files": made} if made else {})}
+                    **checks, **({"files": made} if made else {})}
         return {"id": cid, "object": "chat.completion", "created": created,
                 "model": backend.name,
                 "choices": [{"index": 0, "message": message,
                              "finish_reason": stats.get("finish_reason", "stop")}],
                 "usage": stats.get("usage"),
                 "tokens_per_second": stats.get("tokens_per_second"),
-                **({"verification": checker.report()} if checker else {}),
+                **checks,
                 **({"files": made} if made else {})}
 
     api_app.register(app, deps, complete)

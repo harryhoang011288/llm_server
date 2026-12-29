@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.background import BackgroundTask
 
 from .chat_service import ChatRequest, Message
-from .conversations import transcript
+from .conversations import memory_messages, transcript
 from .plan_store import fingerprint
 from .turns import user_message
 from .api_generation import prepare_input
@@ -21,7 +21,6 @@ class AppRequest(ChatRequest):
     system: str = ""
     continuation: bool = False
     use_previews: bool = False
-    require_approval: bool = False
 
 
 class TurnRequest(AppRequest):
@@ -31,8 +30,10 @@ class TurnRequest(AppRequest):
     background: bool = True
 
 
-class Approval(BaseModel):
-    approved_plan: Optional[List[dict[str, str]]] = Field(None, min_length=1, max_length=8)
+class SummaryRequest(BaseModel):
+    model_config = {"extra": "forbid", "strict": True}
+    revision: str
+    use_previews: bool = False
 
 
 def register(app, deps, complete):
@@ -42,6 +43,17 @@ def register(app, deps, complete):
     @app.get("/app/v1/models")
     def capabilities():
         return {"models": app.state.router.models()}
+
+    @app.post("/app/v1/conversations/{cid}/summary")
+    async def summarize(cid: str, body: SummaryRequest, request: Request):
+        ctx = deps.backend.ctx or 4096
+        messages, cut = await asyncio.to_thread(memory_messages, deps.auth.accounts, deps.user_of(request)["id"],
+                                                cid, body.revision, ctx, body.use_previews)
+        req = AppRequest(messages=messages, temperature=0.1, max_tokens=max(1, min(512, ctx // 6)))
+        result = await complete(req, request, application=True, summary=True)
+        if isinstance(result, dict):
+            result["upto"] = cut
+        return result
 
     async def admit(request, body, build):
         # Deduplicate before validating the old revision or reserving daily
@@ -92,32 +104,31 @@ def register(app, deps, complete):
 
     @app.post("/app/v1/runs/{rid}/resume", status_code=202)
     @app.post("/app/v1/runs/{rid}/retry", status_code=202)
-    @app.post("/app/v1/runs/{rid}/approve", status_code=202)
-    async def recover(rid: str, request: Request, body: Optional[Approval] = None):
+    async def recover(rid: str, request: Request, body: Optional[dict] = None):
+        if body:
+            raise HTTPException(400, "Run recovery uses the saved request and accepts no overrides")
         action = request.url.path.rsplit("/", 1)[-1]
-        plan = body.approved_plan if body else None
 
         async def build():
             args = await asyncio.to_thread(journal.recovery, deps.user_of(request)["id"], rid, action)
-            if plan:
-                if action != "approve":
-                    raise HTTPException(400, "Only approval accepts a plan")
-                args.update(approved_plan=plan, task_plan=True, planning_mode="standard", plan_checkpoint=True)
             request.state.parent_run = rid
-            return await submit(AppRequest.model_validate(args), request, True)
+            try:
+                req = AppRequest.model_validate(args)
+            except ValidationError as exc:
+                raise HTTPException(409, "This saved request is no longer supported. Start a new request.") from exc
+            return await submit(req, request, True)
 
-        return await admit(request, [rid, action, plan], build)
+        # Keep the existing signature for idempotent retries across upgrades.
+        return await admit(request, [rid, action, None], build)
 
     @app.post("/app/v1/chat/completions")
     async def web_chat(req: AppRequest, request: Request):
-        if req.require_approval:
-            raise HTTPException(400, "Approval requires a background run")
         return await submit(req, request, False)
 
     async def submit(req, request, durable):
         if durable:
-            if req.plan_preview or req.tools or request.headers.get("x-purpose"):
-                raise HTTPException(400, "Preview separately and use only server tools for background runs")
+            if req.tools or request.headers.get("x-purpose"):
+                raise HTTPException(400, "Use only server tools for background runs")
             request.state.run_source = req.model_dump(exclude_unset=True)
         if req.conversation_id is not None:
             if req.messages is not None:

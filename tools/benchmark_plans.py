@@ -21,7 +21,7 @@ if __package__ in (None, ""):
 from llmserver.plan_metrics import Sample, p95
 
 
-MODES = ("fast", "auto", "standard", "deep")
+MODES = ("auto", "standard", "deep")
 QUICK = (
     ("en-copy", "Reply with exactly the code KITE-721 and nothing else.", "KITE-721"),
     ("vi-copy", "Chỉ trả lời đúng mã KITE-721, không thêm gì khác.", "KITE-721"),

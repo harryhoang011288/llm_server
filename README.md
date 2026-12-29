@@ -17,7 +17,7 @@ and installs from a single script. The examples below use the v1.1.0 release fil
   - Markdown and code highlighting (works offline)
   - saved chats per account, with search
   - image input
-  - adaptive answer plans, optional approval and expandable step results
+  - automatic answer plans with expandable step results
   - model-managed reasoning for permitted accounts, with controls for displaying reasoning
   - edit, retry, copy and **Continue** buttons
   - a speed and context meter
@@ -128,23 +128,25 @@ belong to one chat and are saved and backed up with it.
 
 ### Answer planning
 
-Choose **Settings → Answers → Answer plan**. The browser remembers the choice on this device.
+Answer Plan is always on in web chat, the OpenAI-compatible APIs
+(`/v1/chat/completions` and `/v1/responses`) and the Ollama-compatible APIs
+(`/api/chat` and `/api/generate`). The server plans every new user turn, including
+retries and background replies in chat. It builds the steps locally for simple
+requests and chooses how much review other requests need. Earlier Off and Fast
+settings no longer apply.
 
-| Setting | What happens |
-| --- | --- |
-| **On** (default) | Plan every new answer, including short replies. The server chooses how much review the task needs. |
-| **Off** | Answer directly without creating or resuming a plan. Permitted tools and local checks remain available. |
+The server checks whether a follow-up belongs to a previous generation. If it
+cannot verify that link, it builds a local plan for the latest user question.
+A summary header, a continuation flag or a trailing message from another role
+cannot switch planning off.
 
-With **On**, select **Edit and approve before running** to change labels or add and remove tools.
-Plans can include up to eight steps. Use **Undo** to restore the last tool you removed.
-Fill in each highlighted description before approving.
-Press **Enter** in a step label to move to the next label or the approval button.
-Choose **Approve and run** to start.
-Only the listed tools can run after approval. A listed tool can run more than once.
-If you close a changed plan, choose **Keep editing** or **Discard edits**. Cancelling leaves
-the request unanswered. Switching **Off** keeps earlier plans in chat history. On a paused
-reply, choose **Turn on Answer plan**, then **Resume plan** or **Resume run** to continue.
-Turning planning on by itself leaves the work paused.
+OpenAI and Ollama clients can keep sending their usual requests. The server runs
+the plan internally and honors output limits. To see plan steps in a Chat Completions
+stream, include `planning_mode: "on"`. See [Answer plans](ANSWER_PLANS.md) for
+details on checks, usage and automatic continuation.
+
+In web chat you can inspect each step and its results. To change the task, edit and resend
+your message. On a paused reply, choose **Resume plan** or **Resume run** to continue.
 If the saved plan has expired, **Edit request** reopens your question. **Start new plan**
 asks before starting over because tools could run again. The original draft remains
 available if you cancel. A temporary connection error leaves **Resume plan** available.
@@ -157,8 +159,8 @@ Select the current step to return to the plan.
 If a check flags a problem, choose **Show checks** for the step count and review notes.
 Expand a finished step to inspect its result, sources, files or warnings. An empty
 search shows **Insufficient evidence**. If the assistant needs clarification, reply in
-the chat. Unapproved automatic plans can update once after a problem. Approved plans
-keep their scope. Checks can miss errors and source passages may be incomplete.
+the chat. The server can revise the plan once after a problem. Checks can miss errors
+and source passages may be incomplete.
 
 ### Answer quality
 
@@ -518,7 +520,8 @@ python tools/benchmark_memory.py --port 8000 --reference --output before.json
 python tools/benchmark_memory.py --port 8000 --baseline before.json --output after.json
 ```
 
-The script intercepts chat saves. Four summaries and 24 answers count toward usage.
+The script creates two temporary chats and removes them on exit.
+Four summaries and 24 answers count toward usage.
 English and Vietnamese chats put labeled facts before long logs, then correct two
 values per chat. The check requires four successful summary responses, all expected
 values in memory and prompts, no superseded values in the corresponding prompts,
@@ -744,9 +747,8 @@ For a long report, enable **Keep working when I leave this chat** in **Settings 
 Once the server accepts the run, you can close the tab. The server saves the
 reply directly into the chat, even if no browser reconnects. Reopen it on any
 signed-in device to see progress or the saved answer. Stop cancels the run.
-A tool that already saved a file
-may have finished, so check your files before starting over. Use plan approval and
-pause as usual. Continue uses a foreground connection.
+A tool may have finished saving a file, so check your files before starting over.
+You can pause and resume a planned reply. Continue uses a foreground connection.
 
 The server keeps temporary recovery inputs, generated text and tool results in
 `runs.db` alongside the usage database. Completed runs can be replayed for up to
@@ -811,9 +813,10 @@ there by itself:
 
 Request `remote/<identifier>` explicitly on `/v1/chat/completions`. A scoped client key
 also needs `inference:remote`. The complete submitted text, including system instructions,
-goes to the peer. The peer has its own one-slot queue. Images, tool workflows and
-planning are unavailable on that route. Web Chat and Ollama continue using the local
-engine.
+goes to the peer. The peer has its own one-slot queue. The gateway builds and checks
+the plan locally. This route accepts plain text only and excludes images, tool
+workflows and explicit planning options. Web Chat and Ollama continue using the
+local engine.
 
 ## Watchdog and start before login
 
@@ -973,7 +976,9 @@ beyond the tolerance. Use `--max-ttft-ms` for an absolute chat limit. Client tim
 transport and API processing. Keep the mode, clients, requests and warmup count identical.
 
 The default `summary` uses normal chat sampling. Use `summary-greedy` to set temperature
-to zero or `memory` to send the same prompt with the app's `X-Purpose: summary` header.
+to zero. The `memory` workload creates a temporary saved chat and measures the
+server's memory summary request. Its first content arrives with the full reply.
+The script removes the temporary chat when the run ends.
 Both use separate warm-up prompts. Compare completion token totals, alternate which build
 runs first and repeat in pairs to reduce bias from cached prompts and variable reply lengths.
 

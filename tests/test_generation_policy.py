@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from conftest import set_password
+from conftest import saved_summary, set_password
 from llmserver import workers
 from llmserver.admission import AGING_SECONDS, Rotation, Ticket, WORKLOADS, estimate_tokens
 from llmserver.chat_context import budget_history, OversizedTurn, select_notes
@@ -169,7 +169,8 @@ def test_route_permissions_workloads_and_ollama_target(make_server):
     assert s.post("/api/generate", json={"model": "remote/missing", "prompt": "hi"}).status_code == 404
     body.pop("model")
     assert s.post("/api/chat", json=body).is_success
-    assert s.post("/app/v1/chat/completions", json=body, headers={"X-Purpose": "summary"}).is_success
+    summary_path, summary = saved_summary(s.client)
+    assert s.post(summary_path, json=summary).is_success
     rid = s.post("/app/v1/runs", json=body).json()["run_id"]
     assert s.get(f"/app/v1/runs/{rid}/events").is_success
     m = s.get("/app/v1/monitor").json()
